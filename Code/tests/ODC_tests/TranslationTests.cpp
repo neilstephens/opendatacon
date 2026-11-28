@@ -79,6 +79,22 @@ auto Bytes(const std::string& s)
 }
 }
 
+TEST_CASE(SUITE("Template datetime options round trip"))
+{
+	TranslationConfig config;
+	config.DateTimeOptionsOverride = DateTimeOptions{"America/New_York","%FT%T%Ez",DateTimeFormatStyle::Chrono};
+	TemplateSerialiser ser("<DATETIME>", config);
+	TemplateDeserialiser des("<DATETIME>", config);
+
+	auto event = MakeAnalog(7, 123.5, "SrcPort", 1705320000123);
+	auto bytes = ser.Serialise(event, "", {});
+	CHECK(Str(bytes) == "2024-01-15T07:00:00.123-05:00");
+
+	auto got = des.Deserialise(bytes.data(), bytes.size(), KeyContext());
+	REQUIRE(got);
+	CHECK(got->GetTimestamp() == 1705320000123);
+}
+
 TEST_CASE(SUITE("Template round trip"))
 {
 	TranslationConfig config;
@@ -218,7 +234,25 @@ TEST_CASE(SUITE("Settings parsing"))
 	CHECK(s.Config.OctetStringFormat == DataToStringMethod::Hex);
 	CHECK(s.Config.DateTimeFormat == "%Y");
 	CHECK(s.Config.DateTimeIsUTC);
+	const auto legacy_datetime = s.Config.GetDateTimeOptions();
+	CHECK(legacy_datetime.zone == "UTC");
+	CHECK(legacy_datetime.style == DateTimeFormatStyle::Legacy);
 	CHECK_FALSE(s.Config.RegexEscapeTemplates);
+
+	ParseTranslationSettings(ParseJSON(R"({
+		"DateTimeOptions": {
+			"Zone": "+05:45",
+			"Format": "%FT%T%Ez",
+			"Style": "chrono",
+			"Ambiguous": "latest"
+		}
+	})"), s);
+	const auto datetime_options = s.Config.GetDateTimeOptions();
+	CHECK(datetime_options.zone == "+05:45");
+	CHECK(datetime_options.format == "%FT%T%Ez");
+	CHECK(datetime_options.style == DateTimeFormatStyle::Chrono);
+	CHECK(datetime_options.ambiguous == AmbiguousTimePolicy::Latest);
+	CHECK(since_epoch_to_datetime(1784118896123,datetime_options) == "2026-07-15T18:19:56.123+05:45");
 
 	CHECK_THROWS(ParseTranslationSettings(ParseJSON(R"({"DefaultCBORStructure": "[ nope"})"), s));
 }

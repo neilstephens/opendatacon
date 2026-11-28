@@ -39,7 +39,7 @@ public:
 	std::string FindNonStaticElement(SourceLookupMethod lookup) const override;
 
 	//Expand a template to a string
-	static std::string Fill(const std::string& template_str, const std::shared_ptr<const EventInfo>& event, const std::string& SenderName, const ExtraPointFields& extra_fields, const std::string& dt_fmt, const bool utc, const DataToStringMethod D2S);
+	static std::string Fill(const std::string& template_str, const std::shared_ptr<const EventInfo>& event, const std::string& SenderName, const ExtraPointFields& extra_fields, const DateTimeOptions& date_time_options, const DataToStringMethod D2S);
 
 private:
 	const std::string Template;

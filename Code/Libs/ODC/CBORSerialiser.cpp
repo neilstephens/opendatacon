@@ -333,8 +333,7 @@ void CBORSerialiser::CheckForPlaceholder(const std::string_view& str, bool isKey
 
 std::vector<uint8_t> CBORSerialiser::Serialise(const std::shared_ptr<const EventInfo>& event, const std::string& SenderName, const ExtraPointFields& extra_fields) const
 {
-	const auto& dt_fmt = Config.DateTimeFormat;
-	const bool utc = Config.DateTimeIsUTC;
+	const auto date_time_options = Config.GetDateTimeOptions();
 	const auto D2S = Config.OctetStringFormat;
 	auto StringIt = Strings.begin();
 	auto UIntIt = UInts.begin();
@@ -361,7 +360,7 @@ std::vector<uint8_t> CBORSerialiser::Serialise(const std::shared_ptr<const Event
 				encoder.uint64_value(event->GetTimestamp());
 				break;
 			case EncodeOps::DATETIME:
-				encoder.string_value(odc::since_epoch_to_datetime(event->GetTimestamp(),dt_fmt,utc));
+				encoder.string_value(odc::since_epoch_to_datetime(event->GetTimestamp(),date_time_options));
 				break;
 			case EncodeOps::QUALITY:
 				encoder.string_value(ToString(event->GetQuality()));

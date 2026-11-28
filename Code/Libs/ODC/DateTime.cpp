@@ -1,4 +1,5 @@
 #include <opendatacon/util.h>
+#include <json/json.h>
 #include <chrono>
 #include <cctype>
 #include <iomanip>
@@ -299,6 +300,43 @@ msSinceEpoch_t ParseDate(std::string text, const DateTimeOptions& options)
 	return result;
 }
 } // namespace
+
+DateTimeOptions datetime_options_from_json(const Json::Value& config)
+{
+	if(!config.isObject())
+		throw std::invalid_argument("DateTimeOptions must be an object");
+
+	DateTimeOptions options;
+	auto read_string = [&](const char* name, std::string& value)
+				 {
+					 if(!config.isMember(name))
+						 return;
+					 if(!config[name].isString())
+						 throw std::invalid_argument(std::string("DateTimeOptions.") + name + " must be a string");
+					 value = config[name].asString();
+				 };
+
+	read_string("Zone",options.zone);
+	read_string("Format",options.format);
+
+	std::string style;
+	read_string("Style",style);
+	if(style == "legacy")
+		options.style = DateTimeFormatStyle::Legacy;
+	else if(!style.empty() && style != "chrono")
+		throw std::invalid_argument("DateTimeOptions.Style must be 'chrono' or 'legacy'");
+
+	std::string ambiguous;
+	read_string("Ambiguous",ambiguous);
+	if(ambiguous == "earliest")
+		options.ambiguous = AmbiguousTimePolicy::Earliest;
+	else if(ambiguous == "latest")
+		options.ambiguous = AmbiguousTimePolicy::Latest;
+	else if(!ambiguous.empty() && ambiguous != "reject")
+		throw std::invalid_argument("DateTimeOptions.Ambiguous must be 'reject', 'earliest' or 'latest'");
+
+	return options;
+}
 
 std::string since_epoch_to_datetime(msSinceEpoch_t ms, const DateTimeOptions& options)
 {

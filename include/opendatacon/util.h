@@ -30,6 +30,8 @@
 #include <opendatacon/spdlog.h>
 #include <spdlog/async.h>
 
+namespace Json { class Value; }
+
 namespace odc
 {
 
@@ -76,6 +78,8 @@ struct DateTimeOptions
 	DateTimeFormatStyle style = DateTimeFormatStyle::Chrono;
 	AmbiguousTimePolicy ambiguous = AmbiguousTimePolicy::Reject;
 };
+
+DateTimeOptions datetime_options_from_json(const Json::Value& config);
 
 std::string since_epoch_to_datetime(msSinceEpoch_t milliseconds, const DateTimeOptions& options);
 msSinceEpoch_t datetime_to_since_epoch(std::string date_str, const DateTimeOptions& options);

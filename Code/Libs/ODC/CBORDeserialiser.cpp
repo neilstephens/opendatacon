@@ -803,7 +803,7 @@ std::shared_ptr<EventInfo> CBORDeserialiser::DoDeserialise(const uint8_t* record
 				auto datetime_str = cbor_event.get<std::string>();
 				try
 				{
-					timestamp = odc::datetime_to_since_epoch(datetime_str, Config.DateTimeFormat, Config.DateTimeIsUTC);
+					timestamp = odc::datetime_to_since_epoch(datetime_str, Config.GetDateTimeOptions());
 				}
 				catch(const std::exception& e)
 				{

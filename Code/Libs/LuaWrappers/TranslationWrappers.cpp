@@ -73,7 +73,7 @@ bool Translate(lua_State* const L, Kind kind, std::string& err)
 
 		if(kind == Kind::Template)
 		{
-			auto str = odc::TemplateSerialiser::Fill(std::string(spec, spec_len), event, sender, extra, pConf->DateTimeFormat, pConf->DateTimeIsUTC, pConf->OctetStringFormat);
+			auto str = odc::TemplateSerialiser::Fill(std::string(spec, spec_len), event, sender, extra, pConf->GetDateTimeOptions(), pConf->OctetStringFormat);
 			lua_pushlstring(L, str.data(), str.size());
 		}
 		else

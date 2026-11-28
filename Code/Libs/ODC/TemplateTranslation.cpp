@@ -81,7 +81,7 @@ TemplateSerialiser::TemplateSerialiser(const std::string& template_str, const Tr
 	Config(config)
 {}
 
-std::string TemplateSerialiser::Fill(const std::string& template_str, const std::shared_ptr<const EventInfo>& event, const std::string& SenderName, const ExtraPointFields& extra_fields, const std::string& dt_fmt, const bool utc, const DataToStringMethod D2S)
+std::string TemplateSerialiser::Fill(const std::string& template_str, const std::shared_ptr<const EventInfo>& event, const std::string& SenderName, const ExtraPointFields& extra_fields, const DateTimeOptions& date_time_options, const DataToStringMethod D2S)
 {
 	std::string message = template_str;
 	auto find_and_replace = [&](const std::string& fnd, const auto& gen_replacement)
@@ -107,7 +107,7 @@ std::string TemplateSerialiser::Fill(const std::string& template_str, const std:
 
 	//these aren't static because they need to capture
 	auto SENDERNAME = [&](const std::shared_ptr<const EventInfo>&){ return SenderName; };
-	auto DATETIME = [&](const std::shared_ptr<const EventInfo>& event){ return odc::since_epoch_to_datetime(event->GetTimestamp(),dt_fmt,utc); };
+	auto DATETIME = [&](const std::shared_ptr<const EventInfo>& event){ return odc::since_epoch_to_datetime(event->GetTimestamp(),date_time_options); };
 	auto PAYLOAD = [&](const std::shared_ptr<const EventInfo>& event){ return event->GetPayloadString(D2S); };
 
 	find_and_replace("<EVENTTYPE>", EVENTTYPE);
@@ -128,7 +128,7 @@ std::string TemplateSerialiser::Fill(const std::string& template_str, const std:
 
 std::vector<uint8_t> TemplateSerialiser::Serialise(const std::shared_ptr<const EventInfo>& event, const std::string& SenderName, const ExtraPointFields& extra_fields) const
 {
-	auto str = Fill(Template, event, SenderName, extra_fields, Config.DateTimeFormat, Config.DateTimeIsUTC, Config.OctetStringFormat);
+	auto str = Fill(Template, event, SenderName, extra_fields, Config.GetDateTimeOptions(), Config.OctetStringFormat);
 	return std::vector<uint8_t>(str.begin(), str.end());
 }
 
@@ -361,11 +361,11 @@ std::shared_ptr<EventInfo> TemplateDeserialiser::Deserialise(const uint8_t* data
 	{
 		try
 		{
-			timestamp = datetime_to_since_epoch(captured_values["<DATETIME>"], Config.DateTimeFormat, Config.DateTimeIsUTC);
+			timestamp = datetime_to_since_epoch(captured_values["<DATETIME>"], Config.GetDateTimeOptions());
 		}
 		catch(const std::exception& e)
 		{
-			Log.Error("Failed to deserialise DateTime '{}' as '{}' (UTC: {}): {}", captured_values["<DATETIME>"], Config.DateTimeFormat, Config.DateTimeIsUTC, e.what());
+			Log.Error("Failed to deserialise DateTime '{}': {}", captured_values["<DATETIME>"], e.what());
 			return nullptr;
 		}
 	}

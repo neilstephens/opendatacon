@@ -29,6 +29,7 @@
 
 #include <opendatacon/IOTypes.h>
 #include <opendatacon/LogHelpers.h>
+#include <opendatacon/util.h>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -92,10 +93,19 @@ struct TranslationConfig
 {
 	std::string DateTimeFormat = "%Y-%m-%d %H:%M:%S.%e";
 	bool DateTimeIsUTC = false;
+	std::optional<DateTimeOptions> DateTimeOptionsOverride;
 	DataToStringMethod OctetStringFormat = DataToStringMethod::Base64;
 	bool RegexEscapeTemplates = true;
 	//the name of the log that the (de)serialisers will log to
 	std::string LogName = "opendatacon";
+
+	DateTimeOptions GetDateTimeOptions() const
+	{
+		if(DateTimeOptionsOverride)
+			return *DateTimeOptionsOverride;
+
+		return {DateTimeIsUTC ? "UTC" : "local",DateTimeFormat,DateTimeFormatStyle::Legacy};
+	}
 };
 
 //What the key says about which point a message is for

@@ -149,6 +149,18 @@ void ParseTranslationSettings(const Json::Value& JSONRoot, TranslationSettings& 
 		settings.Config.DateTimeFormat = JSONRoot["DateTimeFormat"].asString();
 	if(JSONRoot.isMember("DateTimeIsUTC"))
 		settings.Config.DateTimeIsUTC = JSONRoot["DateTimeIsUTC"].asBool();
+	if(JSONRoot.isMember("DateTimeOptions"))
+	{
+		try
+		{
+			settings.Config.DateTimeOptionsOverride = datetime_options_from_json(JSONRoot["DateTimeOptions"]);
+		}
+		catch(const std::exception& e)
+		{
+			settings.Config.DateTimeOptionsOverride.reset();
+			Log.Error("Invalid DateTimeOptions: {}", e.what());
+		}
+	}
 	if(JSONRoot.isMember("RegexEscapeTemplates"))
 		settings.Config.RegexEscapeTemplates = JSONRoot["RegexEscapeTemplates"].asBool();
 }
