@@ -541,7 +541,9 @@ void FileTransferPort::RxEvent(std::shared_ptr<const EventInfo> event, const std
 			pos = templated_name.find(pConf->FilenameInfo.DateToken);
 			if(pos != templated_name.npos)
 			{
-				auto date_str = since_epoch_to_datetime(event->GetTimestamp(),pConf->FilenameInfo.DateFormat);
+				auto date_str = pConf->FilenameInfo.DateTimeOptionsOverride
+				  ? since_epoch_to_datetime(event->GetTimestamp(),*pConf->FilenameInfo.DateTimeOptionsOverride)
+				  : since_epoch_to_datetime(event->GetTimestamp(),pConf->FilenameInfo.DateFormat);
 				templated_name.erase(pos, pConf->FilenameInfo.DateToken.size());
 				templated_name.insert(pos, date_str);
 			}
@@ -1403,7 +1405,18 @@ void FileTransferPort::ProcessElements(const Json::Value& JSONRoot)
 			if(jFN["Date"].isMember("Token"))
 			{
 				pConf->FilenameInfo.DateToken = jFN["Date"]["Token"].asString();
-				if(jFN["Date"].isMember("Format"))
+				if(jFN["Date"].isMember("DateTimeOptions"))
+				{
+					try
+					{
+						pConf->FilenameInfo.DateTimeOptionsOverride = datetime_options_from_json(jFN["Date"]["DateTimeOptions"]);
+					}
+					catch(const std::exception& e)
+					{
+						Log.Error("{}: Invalid Filename.Date.DateTimeOptions: {}", Name, e.what());
+					}
+				}
+				else if(jFN["Date"].isMember("Format"))
 					pConf->FilenameInfo.DateFormat = jFN["Date"]["Format"].asString();
 			}
 			else

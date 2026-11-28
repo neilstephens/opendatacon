@@ -27,6 +27,8 @@
 #ifndef FileTransferPortConf_H_
 #define FileTransferPortConf_H_
 #include <opendatacon/DataPort.h>
+#include <opendatacon/util.h>
+#include <optional>
 #include <regex>
 #include <vector>
 
@@ -111,6 +113,7 @@ struct FilenameConf
 	std::string Template = "<NAME>";
 	std::string DateToken = "";
 	std::string DateFormat = "%Y-%m-%d %H:%M:%S.%e";
+	std::optional<DateTimeOptions> DateTimeOptionsOverride;
 	std::string EventToken = "<NAME>";
 	std::shared_ptr<const EventInfo> Event = nullptr;
 };
