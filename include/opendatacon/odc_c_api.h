@@ -15,8 +15,9 @@ extern "C" {
      - minor is bumped for backward compatible additions (eg. new C_ODC_HostAPI members,
        which are only ever appended to the end of the struct)
      - major is bumped when something is removed, reordered or changes signature
-   1.1: translation functions added to C_ODC_HostAPI */
-#define ODC_C_API_VERSION "1.1"
+   1.1: translation functions added to C_ODC_HostAPI
+   1.2: datetime options added to C_ODC_HostAPI */
+#define ODC_C_API_VERSION "1.2"
 /* ------------------------------------------------------------------ */
 /*  Version detection                                                 */
 /*  If a shared library exports this symbol, the loader treats it     */
@@ -291,6 +292,34 @@ struct C_TranslationMessage
 	size_t value_size;
 };
 
+enum C_DateTimeFormatStyle
+{
+	C_DATETIME_CHRONO = 0,
+	C_DATETIME_LEGACY = 1
+};
+
+enum C_DateTimeAmbiguous
+{
+	C_DATETIME_REJECT = 0,
+	C_DATETIME_EARLIEST = 1,
+	C_DATETIME_LATEST = 2
+};
+
+/* NULL options select UTC and RFC 3339. Functions return 0 on success, -1 on failure. */
+struct C_DateTimeOptions
+{
+	size_t struct_size;
+	const char* zone;
+	const char* format;
+	int style;
+	int ambiguous;
+};
+
+#define C_DATETIME_OPTIONS_INIT { sizeof(struct C_DateTimeOptions), NULL, NULL, C_DATETIME_CHRONO, C_DATETIME_REJECT }
+
+int odc_msSinceEpochToDateTimeEx(uint64_t ms, const struct C_DateTimeOptions* options, char* buf, size_t buflen);
+int odc_DateTimeToMsSinceEpochEx(const char* datetime, const struct C_DateTimeOptions* options, uint64_t* out_ms);
+
 struct C_ODC_HostAPI
 {
 	/* Invoke a status callback exactly once (then nulls *cb). */
@@ -424,6 +453,9 @@ struct C_ODC_HostAPI
 
 	/* A description of the last translation error on the calling thread. Never NULL. */
 	const char* (*translation_last_error)(void);
+
+	int (*ms_since_epoch_to_datetime_ex)(uint64_t ms, const struct C_DateTimeOptions* options, char* buf, size_t buflen);
+	int (*datetime_to_ms_since_epoch_ex)(const char* datetime, const struct C_DateTimeOptions* options, uint64_t* out_ms);
 };
 
 /* ------------------------------------------------------------------ */

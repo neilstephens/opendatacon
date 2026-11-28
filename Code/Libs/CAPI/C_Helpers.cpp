@@ -546,6 +546,70 @@ extern "C" int odc_DateTimeToMsSinceEpoch(const char* datetime, const char* form
 	}
 }
 
+static odc::DateTimeOptions GetDateTimeOptions(const C_DateTimeOptions* options)
+{
+	odc::DateTimeOptions result;
+	if(!options)
+		return result;
+	if(options->struct_size < sizeof(C_DateTimeOptions))
+		throw std::invalid_argument("Invalid datetime options size");
+
+	if(options->zone)
+		result.zone = options->zone;
+	if(options->format)
+		result.format = options->format;
+
+	if(options->style == C_DATETIME_LEGACY)
+		result.style = odc::DateTimeFormatStyle::Legacy;
+	else if(options->style != C_DATETIME_CHRONO)
+		throw std::invalid_argument("Invalid datetime style");
+
+	if(options->ambiguous == C_DATETIME_EARLIEST)
+		result.ambiguous = odc::AmbiguousTimePolicy::Earliest;
+	else if(options->ambiguous == C_DATETIME_LATEST)
+		result.ambiguous = odc::AmbiguousTimePolicy::Latest;
+	else if(options->ambiguous != C_DATETIME_REJECT)
+		throw std::invalid_argument("Invalid ambiguity policy");
+
+	return result;
+}
+
+extern "C" int odc_msSinceEpochToDateTimeEx(uint64_t ms, const C_DateTimeOptions* options, char* buf, size_t buflen)
+{
+	if(!buf || !buflen)
+		return -1;
+
+	try
+	{
+		const auto result = odc::since_epoch_to_datetime(ms,GetDateTimeOptions(options));
+		if(result.size() >= buflen)
+			return -1;
+
+		std::memcpy(buf,result.c_str(),result.size()+1);
+		return 0;
+	}
+	catch(...)
+	{
+		return -1;
+	}
+}
+
+extern "C" int odc_DateTimeToMsSinceEpochEx(const char* datetime, const C_DateTimeOptions* options, uint64_t* out_ms)
+{
+	if(!datetime || !out_ms)
+		return -1;
+
+	try
+	{
+		*out_ms = odc::datetime_to_since_epoch(datetime,GetDateTimeOptions(options));
+		return 0;
+	}
+	catch(...)
+	{
+		return -1;
+	}
+}
+
 /* ------------------------------------------------------------------ */
 /*  Hex encode / decode                                                 */
 /* ------------------------------------------------------------------ */
@@ -1051,5 +1115,7 @@ C_ODC_HostAPI g_host_api = {
 	odc_TranslationReleaseEvent,
 	odc_TranslationChannelCount,
 	odc_TranslationChannel,
-	odc_TranslationLastError
+	odc_TranslationLastError,
+	odc_msSinceEpochToDateTimeEx,
+	odc_DateTimeToMsSinceEpochEx
 };

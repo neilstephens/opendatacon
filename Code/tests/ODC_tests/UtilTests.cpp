@@ -63,6 +63,187 @@ TEST_CASE(SUITE("DateTime - UTC"))
 	CHECK(parsed_date == epoch_string);
 }
 
+TEST_CASE(SUITE("DateTime options and offsets"))
+{
+	DateTimeOptions options;
+	const auto instant = msSinceEpoch_t{1784118896123};
+
+	CHECK(since_epoch_to_datetime(instant,options) == "2026-07-15T12:34:56.123+00:00");
+	CHECK(datetime_to_since_epoch("2026-07-15T12:34:56.123Z",options) == instant);
+	CHECK(datetime_to_since_epoch("2026-07-15T18:19:56.123+05:45",options) == instant);
+
+	options.zone = "+05:45";
+	CHECK(since_epoch_to_datetime(instant,options) == "2026-07-15T18:19:56.123+05:45");
+	CHECK(datetime_to_since_epoch("2026-07-15T18:19:56.123+05:45",options) == instant);
+	CHECK_THROWS(datetime_to_since_epoch("2026-07-15T18:19:56.123+05:30",options));
+
+	options.zone = "-05:00";
+	CHECK(since_epoch_to_datetime(1,options) == "1969-12-31T19:00:00.001-05:00");
+	CHECK(datetime_to_since_epoch("1969-12-31T19:00:00.001-05:00",options) == 1);
+
+	CHECK_THROWS(datetime_to_since_epoch("2026-02-30T00:00:00.000+00:00",DateTimeOptions{}));
+	CHECK_THROWS(datetime_to_since_epoch("2026-07-15T12:34:56.1234Z",DateTimeOptions{}));
+	CHECK_THROWS(datetime_to_since_epoch("2026-07-15T12:34:56.123+05:60",DateTimeOptions{}));
+	CHECK_THROWS(datetime_to_since_epoch("2026-07-15T12:34:56.123Zjunk",DateTimeOptions{}));
+	CHECK_THROWS(datetime_to_since_epoch("1969-12-31T23:59:59.999Z",DateTimeOptions{}));
+
+	DateTimeOptions far_future;
+	far_future.format = "%Y-%m-%d %T";
+	CHECK_THROWS(datetime_to_since_epoch("12000-01-01 00:00:00.000",far_future));
+	CHECK_THROWS(datetime_to_since_epoch("9999-12-31T23:59:59.999-01:00",DateTimeOptions{}));
+
+	DateTimeOptions custom;
+	custom.zone = "-04:00";
+	custom.format = "%G-W%V-%u %T %z";
+	const auto result = since_epoch_to_datetime(instant,custom);
+	CHECK(result == "2026-W29-3 08:34:56.123 -0400");
+	CHECK(datetime_to_since_epoch(result,custom) == instant);
+
+	custom.format = "%F %T %e";
+	CHECK(since_epoch_to_datetime(instant,custom) == "2026-07-15 08:34:56.123 15");
+
+	custom.zone = "+25:00";
+	CHECK_THROWS(since_epoch_to_datetime(instant,custom));
+	custom.zone = "UTC";
+	custom.style = static_cast<DateTimeFormatStyle>(99);
+	CHECK_THROWS(since_epoch_to_datetime(instant,custom));
+	custom.style = DateTimeFormatStyle::Chrono;
+	custom.format.clear();
+	custom.ambiguous = static_cast<AmbiguousTimePolicy>(99);
+	CHECK_THROWS(datetime_to_since_epoch("2026-07-15T12:34:56.123Z",custom));
+}
+
+TEST_CASE(SUITE("DateTime named zones and DST"))
+{
+	DateTimeOptions options;
+	options.zone = "America/New_York";
+	options.format = "%F %T";
+
+	CHECK(since_epoch_to_datetime(1705320000123,options) == "2024-01-15 07:00:00.123");
+	CHECK(since_epoch_to_datetime(1721044800123,options) == "2024-07-15 08:00:00.123");
+	CHECK(since_epoch_to_datetime(2159012701000,options) == "2038-06-01 09:45:01.000");
+	CHECK(since_epoch_to_datetime(2190548701000,options) == "2039-06-01 09:45:01.000");
+
+	CHECK_THROWS(datetime_to_since_epoch("2024-03-10 02:30:00.000",options));
+	CHECK_THROWS(datetime_to_since_epoch("2024-11-03 01:30:00.000",options));
+	CHECK_THROWS(datetime_to_since_epoch("2039-03-13 02:30:00.000",options));
+	CHECK_THROWS(datetime_to_since_epoch("2039-11-06 01:30:00.000",options));
+
+	options.ambiguous = AmbiguousTimePolicy::Earliest;
+	const auto earlier = datetime_to_since_epoch("2024-11-03 01:30:00.000",options);
+	options.ambiguous = AmbiguousTimePolicy::Latest;
+	const auto later = datetime_to_since_epoch("2024-11-03 01:30:00.000",options);
+	CHECK(later - earlier == 3600000);
+	CHECK_THROWS(datetime_to_since_epoch("2024-03-10 02:30:00.000",options));
+
+	options.zone = "Australia/Sydney";
+	options.format = "%FT%T%Ez";
+	CHECK(since_epoch_to_datetime(2178705600000,options) == "2039-01-15T23:00:00.000+11:00");
+	CHECK(since_epoch_to_datetime(2194344000000,options) == "2039-07-15T22:00:00.000+10:00");
+
+	options.zone = "Invalid/Zone";
+	CHECK_THROWS(since_epoch_to_datetime(0,options));
+}
+
+TEST_CASE(SUITE("DateTime format directives"))
+{
+	const auto instant = msSinceEpoch_t{1705320000123};
+	DateTimeOptions options;
+	options.format = "%%z %F %T %z %Ez %Z";
+
+	CHECK(since_epoch_to_datetime(instant,options) == "%z 2024-01-15 12:00:00.123 +0000 +00:00 UTC");
+
+	options.zone = "+05:45";
+	CHECK(since_epoch_to_datetime(instant,options) == "%z 2024-01-15 17:45:00.123 +0545 +05:45 +05:45");
+
+	options.zone = "America/New_York";
+	options.format = "%Z";
+	const auto abbreviation = since_epoch_to_datetime(instant,options);
+	options.format = "%%z %F %T %z %Ez %Z";
+	CHECK(since_epoch_to_datetime(instant,options) == "%z 2024-01-15 07:00:00.123 -0500 -05:00 " + abbreviation);
+
+	options.format = "%F %T %z";
+	CHECK(datetime_to_since_epoch("2024-01-15 07:00:00.123 -0500",options) == instant);
+	CHECK_THROWS(datetime_to_since_epoch("2024-01-15 07:00:00.123 -0400",options));
+
+	options.zone = "UTC";
+	options.format = "%F %T %%z";
+	CHECK(datetime_to_since_epoch("2024-01-15 12:00:00.123 %z",options) == instant);
+
+	#ifndef _WIN32
+	options.zone = "Africa/Monrovia";
+	options.format = "%F %T %%z";
+	CHECK(since_epoch_to_datetime(31536000000,options) == "1970-12-31 23:15:30.000 %z");
+	options.format = "%F %T %z";
+	CHECK_THROWS(since_epoch_to_datetime(31536000000,options));
+	#endif
+}
+
+TEST_CASE(SUITE("DateTime legacy formats"))
+{
+	const auto instant = msSinceEpoch_t{1784118896123};
+	const std::string pattern = "%Y-%m-%d %H:%M:%S.%e";
+
+	CHECK(since_epoch_to_datetime(instant,pattern,true) == "2026-07-15 12:34:56.123");
+	CHECK(datetime_to_since_epoch("2026-07-15 12:34:56.123",pattern,true) == instant);
+	CHECK(since_epoch_to_datetime(instant,"%T.%e %%e",true) == "12:34:56.123 %e");
+	CHECK(since_epoch_to_datetime(instant,"prefix {%Y}",true) == "prefix {2026}");
+
+	CHECK_THROWS(datetime_to_since_epoch("2026-02-30 12:34:56.123",pattern,true));
+	CHECK_THROWS(datetime_to_since_epoch("2026-07-15 12:34:56.1x3",pattern,true));
+	CHECK_THROWS(datetime_to_since_epoch("2026-07-15 12:34:56.123junk",pattern,true));
+	CHECK(datetime_to_since_epoch("2026-07-15 12:34:56 %e","%Y-%m-%d %H:%M:%S %%e",true) == instant-123);
+
+	CHECK_THROWS(since_epoch_to_datetime(std::numeric_limits<msSinceEpoch_t>::max(),pattern,true));
+	CHECK(since_epoch_to_datetime(253402300800000,pattern,true) == "10000-01-01 00:00:00.000");
+	CHECK_THROWS(since_epoch_to_datetime(253402300800000,DateTimeOptions{}));
+
+	DateTimeOptions edge;
+	edge.zone = "+01:00";
+	CHECK_THROWS(since_epoch_to_datetime(253402300799999,edge));
+}
+
+template<class Clock>
+void CheckFileClockConversion(typename Clock::time_point value)
+{
+	if constexpr(requires { Clock::to_sys(value); Clock::from_sys(Clock::to_sys(value)); })
+	{
+		const auto sys = Clock::to_sys(value);
+		CHECK(fs_to_sys_time_point(value) == std::chrono::time_point_cast<std::chrono::system_clock::duration>(sys));
+		CHECK(sys_to_fs_time_point(std::chrono::time_point_cast<std::chrono::system_clock::duration>(sys)) ==
+			std::chrono::time_point_cast<typename Clock::duration>(Clock::from_sys(std::chrono::time_point_cast<std::chrono::system_clock::duration>(sys))));
+	}
+}
+
+TEST_CASE(SUITE("FileSystemTime - known instants"))
+{
+	using namespace std::chrono;
+	using FileClock = std::filesystem::file_time_type::clock;
+
+	const std::vector<system_clock::time_point> instants = {
+		time_point_cast<system_clock::duration>(sys_days{year{1960}/January/1} + microseconds{123456}),
+		time_point_cast<system_clock::duration>(sys_days{year{1970}/January/1}),
+		time_point_cast<system_clock::duration>(sys_days{year{2016}/December/31} + 23h + 59min + 59s + 500ms),
+		time_point_cast<system_clock::duration>(sys_days{year{2017}/January/1} + 500ms),
+		time_point_cast<system_clock::duration>(sys_days{year{2039}/July/15} + microseconds{654321})
+	};
+
+	for(const auto& instant : instants)
+	{
+		const auto file_time = sys_to_fs_time_point(instant);
+		CHECK(fs_to_sys_time_point(file_time) == instant);
+
+		#ifdef ODC_TEST_CLOCK_CAST
+		const auto expected_file = time_point_cast<FileClock::duration>(clock_cast<FileClock>(instant));
+		const auto expected_sys = time_point_cast<system_clock::duration>(clock_cast<system_clock>(file_time));
+		CHECK(file_time == expected_file);
+		CHECK(fs_to_sys_time_point(file_time) == expected_sys);
+		#else
+		CheckFileClockConversion<FileClock>(file_time);
+		#endif
+	}
+}
+
 TEST_CASE(SUITE("FileSystemTime"))
 {
 	const std::string fname("fstimetestfile");
@@ -71,6 +252,7 @@ TEST_CASE(SUITE("FileSystemTime"))
 
 	auto sys_now = std::chrono::system_clock::now();
 	auto fs_now = std::filesystem::last_write_time(std::filesystem::path(fname));
+	CheckFileClockConversion<std::filesystem::file_time_type::clock>(fs_now);
 	{
 		auto fs_to_sys = fs_to_sys_time_point(fs_now);
 		auto diff = std::chrono::round<std::chrono::milliseconds>(sys_now - fs_to_sys).count();

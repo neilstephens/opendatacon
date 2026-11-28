@@ -831,6 +831,30 @@ The null port is simply created as follows:
 }
 ```
 
+## Datetime helpers
+
+Timestamps are unsigned Unix epoch milliseconds. Existing C++ calls and Lua calls without an options table use local time and the format `%Y-%m-%d %H:%M:%S.%e`, where `%e` means milliseconds.
+
+Lua accepts an optional third boolean: `true` selects UTC; omitted or `false` selects local time.
+
+New C++ `DateTimeOptions`, Lua options tables and C API 1.2 `C_DateTimeOptions` default to UTC and RFC 3339, for example `2026-07-15T12:34:56.123+00:00`. The default parser also accepts `Z`.
+
+Custom chrono patterns include `%F` (date), `%T` (time), `%z`/`%Ez` (offset) and `%Z` (abbreviation); in chrono patterns `%e` is the day of the month. See the [chrono format reference](https://en.cppreference.com/w/cpp/chrono/parse) for additional directives.
+
+Options specify `zone` (`UTC`, `local`, an IANA name or a fixed offset such as `+05:45`), `format`, `style` (`chrono` or `legacy`) and `ambiguous` (`reject`, `earliest` or `latest`).
+
+Numeric offsets in input determine the instant; an explicitly selected zone must agree. Nonexistent local times, unresolved ambiguous times, invalid dates and negative epoch results are rejected.
+
+Local time resolution and named zones depend on the host's timezone data. The local zone is the system zone; process-level `TZ` overrides are not guaranteed to be honored. Parsing and formatting use `date.h`; Unix uses system zoneinfo and Windows uses native timezone rules.
+
+```lua
+local text = odc.msSinceEpochToDateTime(ms, {zone = "Australia/Sydney"})
+local ms = odc.msSinceEpoch(text, {zone = "Australia/Sydney"})
+local utc = odc.msSinceEpochToDateTime(ms, nil, true)
+```
+
+Lua returns `nil` on errors. The C API `ms_since_epoch_to_datetime_ex` and `datetime_to_ms_since_epoch_ex` return 0 on success and -1 on failure. Initialize options with `C_DATETIME_OPTIONS_INIT`; NULL options select the defaults.
+
 ## C++ API
 
 ### Port

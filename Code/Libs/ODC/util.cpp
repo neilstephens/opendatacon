@@ -35,6 +35,13 @@
 #include <filesystem>
 #include <atomic>
 
+#ifdef ODC_USE_DATE
+#include <date/tz.h>
+namespace clock_conversion = date;
+#else
+namespace clock_conversion = std::chrono;
+#endif
+
 const std::size_t bcd_pack_size = 4;
 
 namespace odc
@@ -281,95 +288,18 @@ std::string decimal_to_bcd_encoded_string(std::size_t n, std::size_t size)
 	return decimal.substr(decimal.size() - size, size);
 }
 
-std::string since_epoch_to_datetime(msSinceEpoch_t milliseconds, std::string format, bool UTC)
-{
-	auto tm = UTC
-	  ? spdlog::details::os::gmtime(milliseconds / 1000)
-	  : spdlog::details::os::localtime(milliseconds / 1000);
-
-	//do milliseconds ourself
-	std::string milli_padded = "000";
-	std::snprintf(milli_padded.data(),milli_padded.size()+1,"%03d",static_cast<int>(milliseconds % 1000));
-	auto milli_pos = format.find("%e");
-	while(milli_pos != format.npos)
-	{
-		format.erase(milli_pos, 2);
-		format.insert(milli_pos, milli_padded);
-		milli_pos = format.find("%e",milli_pos);
-	}
-
-	std::ostringstream ss;
-	ss << std::put_time(&tm, format.c_str());
-
-	return ss.str();
-}
-
-msSinceEpoch_t datetime_to_since_epoch(std::string date_str, std::string format, bool UTC)
-{
-	//do milliseconds ourself
-	size_t msec = 0;
-	auto milli_pos = format.find("%e");
-	if(milli_pos != format.npos)
-	{
-		if(milli_pos != format.size()-2)
-			throw std::runtime_error("datetime_to_since_epoch("+format+"): %e (millisecond) format only supported as suffix");
-		format.resize(format.size()-2);
-		//remove "xxx" milliseconds from the end
-		auto msec_str = date_str.substr(date_str.size()-3);
-		date_str.resize(date_str.size()-3);
-		try
-		{
-			msec = std::stoi(msec_str);
-		}
-		catch(const std::exception&)
-		{
-			throw std::runtime_error("datetime_to_since_epoch("+format+"): Error parsing milliseconds '"+msec_str+"'.");
-		}
-	}
-
-	//parse the rest using iomanip
-	std::istringstream date_iss(date_str);
-	std::tm tm;
-	date_iss >> std::get_time(&tm, format.c_str());
-	if(date_iss.fail())
-		throw std::runtime_error("datetime_to_since_epoch("+format+"): Error parsing datetime '"+date_str+"'.");
-
-	//get_time leaves isdst undefined. -1 means let mktime decide
-	tm.tm_isdst = -1;
-	auto rawtime = time_t_from_tm_tz(tm,UTC);
-	if (rawtime == -1)
-		throw std::runtime_error("datetime_to_since_epoch("+format+"): Error converting to time_t.");
-
-	auto time_point = std::chrono::system_clock::from_time_t(rawtime);
-	return std::chrono::duration_cast<std::chrono::milliseconds>(time_point.time_since_epoch()).count()+msec;
-}
-
-static const auto sec_from_fsepoch_to_sysepoch = []()
-								 {
-									 auto fs_now = std::filesystem::file_time_type::clock::now();
-									 auto sys_now = std::chrono::system_clock::now();
-
-									 auto fs_since_epoch = fs_now.time_since_epoch();
-									 auto sys_since_epoch = sys_now.time_since_epoch();
-
-									 //how long fs epoch is since system epoch - assume a round number of seconds
-									 return std::chrono::round<std::chrono::seconds>(sys_since_epoch - fs_since_epoch);
-								 } ();
-
 std::chrono::system_clock::time_point fs_to_sys_time_point(const std::filesystem::file_time_type& fstime)
 {
-	auto time_since_fsepoch = fstime.time_since_epoch();
-	auto converted = std::chrono::duration_cast<std::chrono::system_clock::duration>(time_since_fsepoch + sec_from_fsepoch_to_sysepoch);
-
-	return std::chrono::system_clock::time_point(converted);
+	const auto result = clock_conversion::clock_cast<std::chrono::system_clock>(fstime);
+	return std::chrono::time_point_cast<std::chrono::system_clock::duration>(result);
 }
 
 std::filesystem::file_time_type sys_to_fs_time_point(const std::chrono::system_clock::time_point& systime)
 {
-	auto time_since_sysepoch = systime.time_since_epoch();
-	auto converted = std::chrono::duration_cast<std::filesystem::file_time_type::clock::duration>(time_since_sysepoch - sec_from_fsepoch_to_sysepoch);
+	using FileClock = std::filesystem::file_time_type::clock;
 
-	return std::filesystem::file_time_type(converted);
+	const auto result = clock_conversion::clock_cast<FileClock>(systime);
+	return std::chrono::time_point_cast<std::filesystem::file_time_type::duration>(result);
 }
 
 //this is faster than using stringstream to format to hex - minimises allocations

@@ -40,6 +40,51 @@
 #include <spdlog/common.h>
 
 extern spdlog::level::level_enum log_level;
+extern C_ODC_HostAPI g_host_api;
+
+TEST_CASE("C API datetime options")
+{
+	char buf[64]{};
+	uint64_t ms = 99;
+	C_DateTimeOptions options = C_DATETIME_OPTIONS_INIT;
+
+	REQUIRE(g_host_api.ms_since_epoch_to_datetime_ex(1784118896123,&options,buf,sizeof(buf)) == 0);
+	CHECK(std::string(buf) == "2026-07-15T12:34:56.123+00:00");
+	REQUIRE(g_host_api.datetime_to_ms_since_epoch_ex("2026-07-15T12:34:56.123Z",&options,&ms) == 0);
+	CHECK(ms == 1784118896123);
+
+	options.zone = "+05:45";
+	REQUIRE(g_host_api.ms_since_epoch_to_datetime_ex(ms,&options,buf,sizeof(buf)) == 0);
+	CHECK(std::string(buf) == "2026-07-15T18:19:56.123+05:45");
+	CHECK(g_host_api.datetime_to_ms_since_epoch_ex("2026-07-15T18:19:56.123+05:30",&options,&ms) != 0);
+	CHECK(ms == 1784118896123);
+
+	CHECK(g_host_api.ms_since_epoch_to_datetime_ex(ms,&options,buf,2) != 0);
+	CHECK(g_host_api.ms_since_epoch_to_datetime_ex(ms,&options,nullptr,64) != 0);
+	CHECK(g_host_api.datetime_to_ms_since_epoch_ex(nullptr,&options,&ms) != 0);
+
+	options.zone = "America/New_York";
+	options.format = "%F %T";
+	CHECK(g_host_api.datetime_to_ms_since_epoch_ex("2024-11-03 01:30:00.000",&options,&ms) != 0);
+	options.ambiguous = C_DATETIME_LATEST;
+	REQUIRE(g_host_api.datetime_to_ms_since_epoch_ex("2024-11-03 01:30:00.000",&options,&ms) == 0);
+	CHECK(ms == 1730615400000);
+
+	options.ambiguous = 99;
+	CHECK(g_host_api.datetime_to_ms_since_epoch_ex("2024-11-03 01:30:00.000",&options,&ms) != 0);
+	options.struct_size = 1;
+	CHECK(g_host_api.datetime_to_ms_since_epoch_ex("2026-07-15T12:34:56.123Z",&options,&ms) != 0);
+
+	CHECK(odc_msSinceEpochToDateTimeEx(0,nullptr,buf,sizeof(buf)) == 0);
+	CHECK(std::string(buf) == "1970-01-01T00:00:00.000+00:00");
+	CHECK(odc_DateTimeToMsSinceEpochEx("1970-01-01T00:00:00.000Z",nullptr,&ms) == 0);
+	CHECK(ms == 0);
+
+	CHECK(odc::CAPIVersionCompatible("1.0"));
+	CHECK(odc::CAPIVersionCompatible("1.1"));
+	CHECK(odc::CAPIVersionCompatible("1.2"));
+	CHECK_FALSE(odc::CAPIVersionCompatible("1.3"));
+}
 
 // ---------------------------------------------------------------------------
 //  Compile-time alignment checks between C API types and IOTypes.h

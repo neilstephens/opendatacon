@@ -21,7 +21,30 @@ project(ODC)
 
 file(GLOB ${PROJECT_NAME}_SRC *.cpp *.h *.def ${CMAKE_SOURCE_DIR}/include/opendatacon/*.h)
 
+include(FetchContent)
+
+FetchContent_Declare(odc_date
+	URL https://codeload.github.com/HowardHinnant/date/tar.gz/refs/tags/v3.0.6
+	URL_HASH SHA256=19f393877190e346ecbded5df4bbbb9bbfcc5aa57008becafeaacf5ea32d210b
+	SOURCE_SUBDIR odc_no_subdirectory)
+FetchContent_MakeAvailable(odc_date)
+
+if(NOT WIN32)
+	add_library(odc_date_tz STATIC ${odc_date_SOURCE_DIR}/src/tz.cpp)
+	set_target_properties(odc_date_tz PROPERTIES POSITION_INDEPENDENT_CODE ON)
+	target_include_directories(odc_date_tz SYSTEM PUBLIC ${odc_date_SOURCE_DIR}/include)
+	target_compile_definitions(odc_date_tz PUBLIC USE_OS_TZDB=1 HAS_REMOTE_API=0 AUTO_DOWNLOAD=0)
+endif()
+
 add_library(${PROJECT_NAME} SHARED ${${PROJECT_NAME}_SRC})
+target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE "${odc_date_SOURCE_DIR}/include")
+if(WIN32)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_USE_NATIVE_TIME_ZONE=1)
+else()
+	target_link_libraries(${PROJECT_NAME} odc_date_tz)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_USE_DATE=1)
+endif()
+
 odc_apply_common_pch(${PROJECT_NAME})
 target_include_directories(${PROJECT_NAME} PUBLIC
 	"../JSON"

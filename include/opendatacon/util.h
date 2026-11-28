@@ -65,6 +65,21 @@ inline msSinceEpoch_t msSinceEpoch()
 		       (std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
+enum class DateTimeFormatStyle { Chrono, Legacy };
+enum class AmbiguousTimePolicy { Reject, Earliest, Latest };
+
+// Empty zone selects UTC; empty format selects RFC 3339 or the legacy format.
+struct DateTimeOptions
+{
+	std::string zone;
+	std::string format;
+	DateTimeFormatStyle style = DateTimeFormatStyle::Chrono;
+	AmbiguousTimePolicy ambiguous = AmbiguousTimePolicy::Reject;
+};
+
+std::string since_epoch_to_datetime(msSinceEpoch_t milliseconds, const DateTimeOptions& options);
+msSinceEpoch_t datetime_to_since_epoch(std::string date_str, const DateTimeOptions& options);
+
 std::string since_epoch_to_datetime(msSinceEpoch_t milliseconds, std::string format = "%Y-%m-%d %H:%M:%S.%e", bool UTC = false);
 msSinceEpoch_t datetime_to_since_epoch(std::string date_str, std::string format = "%Y-%m-%d %H:%M:%S.%e", bool UTC = false);
 std::chrono::system_clock::time_point fs_to_sys_time_point(const std::filesystem::file_time_type& fstime);

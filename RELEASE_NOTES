@@ -19,9 +19,12 @@
     * Generate message keys per point using templates, CBOR or Lua
     * Consumers can use the key to identify a point without index and event type in the payload
     * New `KeyClashDetection` option: `WARN` (default), `STRICT`, `DYNAMIC`
-  * C API 1.1
-    * Translation functions added to `C_ODC_HostAPI`
+  * C API 1.2
+    * Translation and datetime options functions added to `C_ODC_HostAPI`
     * The host accepts libraries built against the same major version and an equal or older minor version
+  * Datetime helpers support explicit offsets, named timezones and DST ambiguity policies
+    * Existing formats and defaults are retained; invalid dates, DST gaps and unresolved ambiguous times now fail
+    * Lua datetime functions accept an optional UTC boolean or options table
   * Breaking configuration change: rename `PointTraslationSource` to `PointTranslationSource`
   * SimPort fixes and improvements
     * `RELATIVE_TOD` mode accepts a `DayStart` setting
