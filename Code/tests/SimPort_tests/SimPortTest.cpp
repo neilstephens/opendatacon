@@ -924,6 +924,48 @@ TEST_CASE("TestAnalogEventTimestamp")
 	TestTearDown();
 }
 
+TEST_CASE("TestSimPortDateTimeOptions")
+{
+	TestSetup();
+	const auto port_lib = LoadModule(GetLibFileName("SimPort"));
+	REQUIRE(port_lib);
+
+	{
+		newptr new_sim = GetPortCreator(port_lib, "Sim");
+		REQUIRE(new_sim);
+		delptr delete_sim = GetPortDestroyer(port_lib, "Sim");
+		REQUIRE(delete_sim);
+
+		auto config = GetTestConfigJSON();
+		config["DateTimeOptions"]["Zone"] = "Australia/Sydney";
+		auto sim_port = std::shared_ptr<DataPort>(new_sim("OutstationUnderTest", "", config), delete_sim);
+		sim_port->Build();
+
+		ThreadPool thread_pool(1);
+		sim_port->Enable();
+		REQUIRE(WaitForEnabled(sim_port));
+
+		const IUIResponder* resp = std::get<1>(sim_port->GetUIResponder());
+		auto params = BuildParams("Binary", "0", "1");
+		params["4"] = "1712417400000";
+		Json::Value result = resp->ExecuteCommand("SendEvent", params);
+		CHECK(result["RESULT"].asString() == "Success");
+		CHECK(sim_port->GetCurrentState()["BinaryTimestamp"]["0"].asString() ==
+			"2024-04-07T02:30:00.000+11:00");
+
+		params["4"] = "2024-04-07T02:30:00.000+10:00";
+		result = resp->ExecuteCommand("SendEvent", params);
+		CHECK(result["RESULT"].asString() == "Success");
+		CHECK(sim_port->GetCurrentState()["BinaryTimestamp"]["0"].asString() ==
+			"2024-04-07T02:30:00.000+10:00");
+
+		sim_port->Disable();
+	}
+
+	UnLoadModule(port_lib);
+	TestTearDown();
+}
+
 /*
   function     : TEST_CASE
   description  : tests latch on

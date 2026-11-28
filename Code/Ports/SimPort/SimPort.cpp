@@ -221,7 +221,18 @@ bool SimPort::UILoad(EventType type, const std::string& index, const std::string
 		if(value != "StartVal")
 			val = std::stod(value);
 		if (!timestamp.empty())
-			ts = std::stoull(timestamp);
+		{
+			if(pSimConf->GetDateTimeOptions())
+			{
+				std::size_t parsed = 0;
+				const auto numeric_timestamp = std::stoull(timestamp, &parsed);
+				ts = parsed == timestamp.size()
+				  ? numeric_timestamp
+				  : odc::datetime_to_since_epoch(timestamp, *pSimConf->GetDateTimeOptions());
+			}
+			else
+				ts = std::stoull(timestamp);
+		}
 	}
 	catch(std::exception& e)
 	{

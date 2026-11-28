@@ -48,6 +48,18 @@ void SimPortConf::ProcessElements(const Json::Value& json_root)
 		m_pport_data->Version(json_root["Version"].asString());
 	if (json_root.isMember("ApplyTimeSyncEvents"))
 		ApplyTimeSyncEvents = json_root["ApplyTimeSyncEvents"].asBool();
+	if (json_root.isMember("DateTimeOptions"))
+	{
+		try
+		{
+			m_datetime_options = datetime_options_from_json(json_root["DateTimeOptions"]);
+		}
+		catch(const std::exception& e)
+		{
+			m_datetime_options.reset();
+			Log.Error("Invalid SimPort DateTimeOptions: {}", e.what());
+		}
+	}
 
 	if (json_root.isMember("AbsAnalogs"))
 		abs_analogs = json_root["AbsAnalogs"].asBool();
@@ -186,12 +198,17 @@ std::size_t SimPortConf::UpdateInterval(odc::EventType type, std::size_t index) 
 
 Json::Value SimPortConf::CurrentState() const
 {
-	return m_pport_data->CurrentState();
+	return m_pport_data->CurrentState(m_datetime_options);
 }
 
 std::string SimPortConf::CurrentState(odc::EventType type, std::vector<std::size_t>& indexes) const
 {
-	return m_pport_data->CurrentState(type, indexes);
+	return m_pport_data->CurrentState(type, indexes, m_datetime_options);
+}
+
+const std::optional<odc::DateTimeOptions>& SimPortConf::GetDateTimeOptions() const
+{
+	return m_datetime_options;
 }
 
 ptimer_t SimPortConf::Timer(const std::string& name) const

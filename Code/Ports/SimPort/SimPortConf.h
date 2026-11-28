@@ -31,8 +31,10 @@
 #include "sqlite3/sqlite3.h"
 #include <opendatacon/DataPortConf.h>
 #include <opendatacon/IOTypes.h>
+#include <opendatacon/util.h>
 #include <json/json.h>
 #include <memory>
+#include <optional>
 
 using namespace odc;
 
@@ -91,6 +93,7 @@ public:
 	std::size_t UpdateInterval(odc::EventType type, std::size_t) const;
 	Json::Value CurrentState() const;
 	std::string CurrentState(odc::EventType type, std::vector<std::size_t>& indexes) const;
+	const std::optional<odc::DateTimeOptions>& GetDateTimeOptions() const;
 	ptimer_t Timer(const std::string& name) const;
 	void CancelTimers();
 	bool IsIndex(odc::EventType type, std::size_t index) const;
@@ -107,6 +110,7 @@ public:
 private:
 	std::string m_name;
 	SQLite3Defaults m_db_defaults;
+	std::optional<odc::DateTimeOptions> m_datetime_options;
 	std::unordered_map<std::string, DB_STATEMENT> m_db_stats;
 	std::unordered_map<std::string, TimestampMode> m_db_ts_handling;
 	std::unordered_map<std::string, int64_t> m_db_day_start;

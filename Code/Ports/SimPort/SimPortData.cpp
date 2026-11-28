@@ -147,14 +147,15 @@ std::unordered_map<std::size_t, double> SimPortData::Values(odc::EventType type)
 	return m_ppoint_data->Values(type);
 }
 
-Json::Value SimPortData::CurrentState() const
+Json::Value SimPortData::CurrentState(const std::optional<odc::DateTimeOptions>& date_time_options) const
 {
-	return m_ppoint_data->CurrentState();
+	return m_ppoint_data->CurrentState(date_time_options);
 }
 
-std::string SimPortData::CurrentState(odc::EventType type, std::vector<std::size_t>& indexes) const
+std::string SimPortData::CurrentState(odc::EventType type, std::vector<std::size_t>& indexes,
+	const std::optional<odc::DateTimeOptions>& date_time_options) const
 {
-	return m_ppoint_data->CurrentState(type, indexes);
+	return m_ppoint_data->CurrentState(type, indexes, date_time_options);
 }
 
 ptimer_t SimPortData::Timer(const std::string& name) const

@@ -195,7 +195,7 @@ std::unordered_map<std::size_t, double> SimPortPointData::Values(odc::EventType 
 	return values;
 }
 
-Json::Value SimPortPointData::CurrentState()
+Json::Value SimPortPointData::CurrentState(const std::optional<odc::DateTimeOptions>& date_time_options)
 {
 	Json::Value state;
 	std::vector<odc::EventType> type = {odc::EventType::Binary, odc::EventType::Analog};
@@ -208,13 +208,16 @@ Json::Value SimPortPointData::CurrentState()
 			else
 				state[odc::ToString(t)+"Payload"][std::to_string(it.first)] = std::to_string(it.second->event->GetPayload<odc::EventType::Analog>());
 			state[odc::ToString(t)+"Quality"][std::to_string(it.first)] = odc::ToString(it.second->event->GetQuality());
-			state[odc::ToString(t)+"Timestamp"][std::to_string(it.first)] = odc::since_epoch_to_datetime(it.second->event->GetTimestamp());
+			state[odc::ToString(t)+"Timestamp"][std::to_string(it.first)] = date_time_options
+			        ? odc::since_epoch_to_datetime(it.second->event->GetTimestamp(), *date_time_options)
+			        : odc::since_epoch_to_datetime(it.second->event->GetTimestamp());
 		}
 	}
 	return state;
 }
 
-std::string SimPortPointData::CurrentState(odc::EventType type, std::vector<std::size_t>& indexes)
+std::string SimPortPointData::CurrentState(odc::EventType type, std::vector<std::size_t>& indexes,
+	const std::optional<odc::DateTimeOptions>& date_time_options)
 {
 	Json::Value state;
 	for (std::size_t index : indexes)
@@ -238,12 +241,16 @@ std::string SimPortPointData::CurrentState(odc::EventType type, std::vector<std:
 		if (type == odc::EventType::Binary || type == odc::EventType::Analog)
 		{
 			state[std::to_string(index)][odc::ToString(type)+"Quality"] = odc::ToString(m_points[type][index]->event->GetQuality());
-			state[std::to_string(index)][odc::ToString(type)+"Timestamp"] = odc::since_epoch_to_datetime(m_points[type][index]->event->GetTimestamp());
+			state[std::to_string(index)][odc::ToString(type)+"Timestamp"] = date_time_options
+			  ? odc::since_epoch_to_datetime(m_points[type][index]->event->GetTimestamp(), *date_time_options)
+			  : odc::since_epoch_to_datetime(m_points[type][index]->event->GetTimestamp());
 		}
 		if (type == odc::EventType::ControlRelayOutputBlock)
 		{
 			state[std::to_string(index)][odc::ToString(type)+"Quality"] = odc::ToString(m_binary_control.GetCurrentBinaryEvent(index)->GetQuality());
-			state[std::to_string(index)][odc::ToString(type)+"Timestamp"] = odc::since_epoch_to_datetime(m_binary_control.GetCurrentBinaryEvent(index)->GetTimestamp());
+			state[std::to_string(index)][odc::ToString(type)+"Timestamp"] = date_time_options
+			  ? odc::since_epoch_to_datetime(m_binary_control.GetCurrentBinaryEvent(index)->GetTimestamp(), *date_time_options)
+			  : odc::since_epoch_to_datetime(m_binary_control.GetCurrentBinaryEvent(index)->GetTimestamp());
 		}
 	}
 	Json::StreamWriterBuilder wbuilder;

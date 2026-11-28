@@ -30,6 +30,8 @@
 
 #include "BinaryControl.h"
 #include <opendatacon/IOTypes.h>
+#include <opendatacon/util.h>
+#include <optional>
 
 typedef asio::basic_waitable_timer<std::chrono::steady_clock> Timer_t;
 typedef std::shared_ptr<Timer_t> ptimer_t;
@@ -210,7 +212,7 @@ public:
 	  param type       : NA
 	  return           : current state of all the data points
 	*/
-	Json::Value CurrentState();
+	Json::Value CurrentState(const std::optional<odc::DateTimeOptions>& date_time_options);
 
 	/*
 	  function         : CurrentState
@@ -219,7 +221,8 @@ public:
 	  param indexes    : vector of the indexes
 	  return           : current state of the data points
 	*/
-	std::string CurrentState(odc::EventType type, std::vector<std::size_t>& indexes);
+	std::string CurrentState(odc::EventType type, std::vector<std::size_t>& indexes,
+		const std::optional<odc::DateTimeOptions>& date_time_options);
 
 	ptimer_t Timer(const std::string& name);
 	void CancelTimers();
