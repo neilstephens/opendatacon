@@ -34,24 +34,34 @@
 
 const Json::Value LuaTransform::GetCurrentState() const
 {
+	return GetLuaValue("GetCurrentState");
+}
+
+const Json::Value LuaTransform::GetStatistics() const
+{
+	return GetLuaValue("GetStatistics");
+}
+
+Json::Value LuaTransform::GetLuaValue(const char* function) const
+{
 	if(pLuaSyncStrand->running_in_this_thread() || pIOS->stopped())
 		return Json::Value();
 
 	auto result = std::make_shared<std::promise<Json::Value>>();
 	auto future = result->get_future();
 	// Let a UI command on the sole I/O worker run the getter inline when the strand is idle.
-	pLuaSyncStrand->dispatch([this,result,h{handler_tracker}]()
+	pLuaSyncStrand->dispatch([this,result,function,h{handler_tracker}]()
 		{
-			result->set_value(GetCurrentState_());
+			result->set_value(GetLuaValue_(function));
 		});
 	if(future.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
 		return Json::Value();
 	return future.get();
 }
 
-Json::Value LuaTransform::GetCurrentState_() const
+Json::Value LuaTransform::GetLuaValue_(const char* function) const
 {
-	lua_getglobal(LuaState,"GetCurrentState");
+	lua_getglobal(LuaState,function);
 	if(!lua_isfunction(LuaState,-1))
 	{
 		lua_pop(LuaState,1);
@@ -59,7 +69,7 @@ Json::Value LuaTransform::GetCurrentState_() const
 	}
 	if(lua_pcall(LuaState,0,1,0) != LUA_OK)
 	{
-		Log.Error("{}: Lua GetCurrentState() call error: {}",Name,lua_tostring(LuaState,-1));
+		Log.Error("{}: Lua {}() call error: {}",Name,function,lua_tostring(LuaState,-1));
 		lua_pop(LuaState,1);
 		return Json::Value();
 	}

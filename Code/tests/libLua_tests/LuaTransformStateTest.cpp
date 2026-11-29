@@ -49,6 +49,9 @@ function GetCurrentState()
     second = shared
   }
 end
+function GetStatistics()
+  return { events = count }
+end
 function Event(event, allow)
   count = count + 1
   allow(event)
@@ -73,6 +76,7 @@ end
 	CHECK(initial["func"].asString().find("LUA_TFUNCTION_") == 0);
 	CHECK(initial["first"]["value"] == 5);
 	CHECK(initial["second"]["value"] == 5);
+	CHECK(tx->GetStatistics()["events"] == 0);
 	std::atomic<int> completed{0};
 	auto allow = std::make_shared<std::function<void(std::shared_ptr<odc::EventInfo>)>>([&](auto){ ++completed; });
 	auto send = [&](int i)
@@ -114,5 +118,6 @@ end
 	CHECK_FALSE(inconsistent);
 	REQUIRE(completed == 100);
 	CHECK(tx->GetCurrentState()["count"] == 100);
+	CHECK(tx->GetStatistics()["events"] == 100);
 	tx->Disable();
 }

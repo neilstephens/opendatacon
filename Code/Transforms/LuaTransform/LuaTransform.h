@@ -41,6 +41,7 @@ public:
 	~LuaTransform();
 
 	const Json::Value GetCurrentState() const override;
+	const Json::Value GetStatistics() const override;
 
 	void Enable() override
 	{
@@ -70,7 +71,8 @@ public:
 	}
 
 private:
-	Json::Value GetCurrentState_() const;
+	Json::Value GetLuaValue(const char* function) const;
+	Json::Value GetLuaValue_(const char* function) const;
 	Lua::DynamicSymbols lua_syms; //in case lua modules need to resolve symbols
 	std::shared_ptr<odc::asio_service> pIOS = odc::asio_service::Get();
 	//copy this to posted handlers so we can manage lifetime

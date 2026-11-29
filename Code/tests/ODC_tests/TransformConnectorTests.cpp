@@ -227,6 +227,9 @@ local count = 0
 function GetCurrentState()
   return { count = count }
 end
+function GetStatistics()
+  return { events = count }
+end
 function Event(event, allow)
   count = 42
   allow(event)
@@ -242,6 +245,7 @@ end
 		REQUIRE(connectors["Con"]->GetTransforms().size() == 1);
 		TransformTestUI ui;
 		CHECK(ui.Run(connectors,"TransformCurrentState","Con Script")["Con"]["count"].asInt() == 0);
+		CHECK(ui.Run(connectors,"TransformStatistics","Con Script")["Con"]["events"].asInt() == 0);
 		std::atomic_bool completed{false};
 		auto event = std::make_shared<EventInfo>(EventType::Analog);
 		event->SetPayload<EventType::Analog>(1.0);
@@ -252,6 +256,7 @@ end
 			std::this_thread::yield();
 		REQUIRE(completed);
 		CHECK(ui.Run(connectors,"TransformCurrentState","Con Script")["Con"]["count"].asInt() == 42);
+		CHECK(ui.Run(connectors,"TransformStatistics","Con Script")["Con"]["events"].asInt() == 42);
 		// Replacing a connector cannot leave a stale transform UI entry.
 		connectors["Con"].reset();
 		connectors["Con"] = std::make_shared<DataConnector>("Con","",Json::Value());
