@@ -61,7 +61,7 @@ type PointConfig struct {
 	Range      *RangeConfig `json:"Range,omitempty"`
 	Modbus     ModbusConfig `json:"Modbus"`
 	PollRateMs int          `json:"PollRateMs,omitempty"`
-	Bit *int `json:"Bit,omitempty"`
+	Bit        *int         `json:"Bit,omitempty"`
 }
 
 // AnalogPointConfig extends PointConfig with scaling and encoding fields.
@@ -106,8 +106,8 @@ type ControlConfig struct {
 type AnalogControlConfig struct {
 	PointConfig
 	ControlType string `json:"ControlType,omitempty"`
-	Endian   string `json:"Endian,omitempty"`
-	DataType string `json:"DataType,omitempty"`
+	Endian      string `json:"Endian,omitempty"`
+	DataType    string `json:"DataType,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -154,8 +154,17 @@ type ServerTCPConfig struct {
 	Listen string `json:"Listen"` // e.g. "0.0.0.0:502"
 }
 
+// DateTimeOptionsConfig controls server state timestamp formatting through the
+// host's extended datetime helper.
+type DateTimeOptionsConfig struct {
+	Zone      string `json:"Zone,omitempty"`
+	Format    string `json:"Format,omitempty"`
+	Style     string `json:"Style,omitempty"`
+	Ambiguous string `json:"Ambiguous,omitempty"`
+}
+
 // ServerPortConfig holds the configuration for a GoModbusServer port.
-//
+
 // Point array semantics (mirrored from the client with inverted data direction):
 //
 //	Binaries / BinaryOutputStatuses:
@@ -182,8 +191,9 @@ type ServerTCPConfig struct {
 // The same Modbus address may appear in both a readable array (e.g. Analogs)
 // and a writable array (e.g. AnalogControls) to achieve two-way mapping.
 type ServerPortConfig struct {
-	TCP *ServerTCPConfig `json:"TCP,omitempty"`
-	RTU *RTUConfig       `json:"RTU,omitempty"`
+	TCP             *ServerTCPConfig       `json:"TCP,omitempty"`
+	RTU             *RTUConfig             `json:"RTU,omitempty"`
+	DateTimeOptions *DateTimeOptionsConfig `json:"DateTimeOptions,omitempty"`
 
 	UnitID int `json:"UnitID"` // 0 means respond to all unit IDs
 
@@ -338,6 +348,11 @@ func validateServerConfig(inst unsafe.Pointer, cfg *ServerPortConfig) error {
 	if cfg.RTU != nil {
 		if err := applyRTUDefaults(cfg.RTU); err != nil {
 			return err
+		}
+	}
+	if cfg.DateTimeOptions != nil {
+		if _, err := goTimeStr(cfg.DateTimeOptions); err != nil {
+			return fmt.Errorf("invalid DateTimeOptions: %w", err)
 		}
 	}
 	// Validate that BinaryControls only reference Coil (master-writable).

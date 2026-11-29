@@ -27,21 +27,9 @@
 #include <catch.hpp>
 #include <opendatacon/asio.h>
 #include <thread>
-#include <sstream>
-
-inline Json::Value ParseJSON(const std::string& text)
-{
-	Json::Value result;
-	Json::CharReaderBuilder builder;
-	std::string errors;
-	std::istringstream input(text);
-	REQUIRE(Json::parseFromStream(builder,input,&result,&errors));
-	return result;
-}
-
 #define SUITE(name) "FileTransferPortBasicsTestSuite - " name
 
-TEST_CASE(SUITE("Filename datetime options parsing"))
+TEST_CASE(SUITE("Port datetime options parsing"))
 {
 	TestSetup();
 	auto portlib = LoadModule(GetLibFileName("FileTransferPort"));
@@ -51,15 +39,10 @@ TEST_CASE(SUITE("Filename datetime options parsing"))
 		newptr newPort = GetPortCreator(portlib, "FileTransfer");
 		delptr deletePort = GetPortDestroyer(portlib, "FileTransfer");
 		auto conf = GetConfigJSON(false);
-		conf["Filename"]["Date"] = ParseJSON(R"({
-			"Token": "<DATE>",
-			"DateTimeOptions": {
-				"Zone": "Australia/Sydney",
-				"Format": "%FT%T%Ez",
-				"Style": "chrono",
-				"Ambiguous": "reject"
-			}
-		})");
+		conf["DateTimeOptions"]["Zone"] = "Australia/Sydney";
+		conf["DateTimeOptions"]["Format"] = "%FT%T%Ez";
+		conf["DateTimeOptions"]["Style"] = "chrono";
+		conf["DateTimeOptions"]["Ambiguous"] = "reject";
 
 		std::shared_ptr<DataPort> PUT(newPort("PortUnderTest", "", conf), deletePort);
 		PUT->Build();

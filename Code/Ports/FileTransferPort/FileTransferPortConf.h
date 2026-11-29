@@ -113,7 +113,6 @@ struct FilenameConf
 	std::string Template = "<NAME>";
 	std::string DateToken = "";
 	std::string DateFormat = "%Y-%m-%d %H:%M:%S.%e";
-	std::optional<DateTimeOptions> DateTimeOptionsOverride;
 	std::string EventToken = "<NAME>";
 	std::shared_ptr<const EventInfo> Event = nullptr;
 };
@@ -132,6 +131,7 @@ public:
 	int64_t SequenceIndexEOF = -1;
 	std::unordered_set<TransferTrigger> TransferTriggers;
 	FilenameConf FilenameInfo;
+	std::optional<DateTimeOptions> PortDateTimeOptions;
 	OverwriteMode Mode = OverwriteMode::FAIL;
 	std::chrono::milliseconds ModifiedDwellTimems = std::chrono::milliseconds(500);
 	ModifiedTimePersistence Persistence = ModifiedTimePersistence::INMEMORY;

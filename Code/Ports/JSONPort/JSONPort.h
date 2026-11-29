@@ -30,6 +30,7 @@
 #include <unordered_map>
 #include <opendatacon/DataPort.h>
 #include <opendatacon/TCPSocketManager.h>
+#include <opendatacon/util.h>
 
 using namespace odc;
 
@@ -53,6 +54,7 @@ public:
 private:
 	bool isServer;
 	std::unique_ptr<TCPSocketManager> pSockMan;
+	std::optional<DateTimeOptions> m_localDateTimeOptions;
 	void SocketStateHandler(bool state);
 	void ReadCompletionHandler(buf_t& readbuf);
 	typedef asio::basic_waitable_timer<std::chrono::steady_clock> Timer_t;

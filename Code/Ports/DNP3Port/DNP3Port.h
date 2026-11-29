@@ -31,6 +31,7 @@
 #include "ChannelHandler.h"
 #include <unordered_map>
 #include <opendatacon/DataPort.h>
+#include <opendatacon/util.h>
 #include <opendnp3/DNP3Manager.h>
 
 using namespace odc;
@@ -57,6 +58,7 @@ public:
 
 protected:
 	void InitEventDB();
+	std::optional<DateTimeOptions> m_localDateTimeOptions;
 	void NotifyOfConnection();
 	void NotifyOfDisconnection();
 	void CheckStackState();

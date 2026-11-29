@@ -89,8 +89,11 @@ TEST_CASE(SUITE("Template datetime options round trip"))
 	auto event = MakeAnalog(7, 123.5, "SrcPort", 1705320000123);
 	auto bytes = ser.Serialise(event, "", {});
 	CHECK(Str(bytes) == "2024-01-15T07:00:00.123-05:00");
+	CHECK(datetime_to_since_epoch(Str(bytes), config.GetDateTimeOptions()) == 1705320000123);
 
-	auto got = des.Deserialise(bytes.data(), bytes.size(), KeyContext());
+	KeyContext key;
+	key.Hint = PointIdentity{EventType::Analog, 7, std::nullopt};
+	auto got = des.Deserialise(bytes.data(), bytes.size(), key);
 	REQUIRE(got);
 	CHECK(got->GetTimestamp() == 1705320000123);
 }

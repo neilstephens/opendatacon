@@ -94,6 +94,12 @@ void JSONPort::SocketStateHandler(bool state)
 
 void JSONPort::ProcessElements(const Json::Value& JSONRoot)
 {
+	if(JSONRoot.isMember("DateTimeOptions"))
+	{
+		auto options = datetime_options_from_json(JSONRoot["DateTimeOptions"]);
+		since_epoch_to_datetime(msSinceEpoch(), options);
+		m_localDateTimeOptions = options;
+	}
 	if(JSONRoot.isMember("IP"))
 		static_cast<JSONPortConf*>(pConf.get())->mAddrConf.IP = JSONRoot["IP"].asString();
 
@@ -690,8 +696,8 @@ inline Json::Value JSONPort::ToJSON(std::shared_ptr<const EventInfo> event, cons
 			catch(std::runtime_error&)
 			{}
 			auto& m = pConf->pPointConf->Analogs;
-			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s)
-			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s)
+			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s,m_localDateTimeOptions)
+			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s,m_localDateTimeOptions)
 			          : Json::Value::nullSingleton());
 			break;
 		}
@@ -705,8 +711,8 @@ inline Json::Value JSONPort::ToJSON(std::shared_ptr<const EventInfo> event, cons
 			catch(std::runtime_error&)
 			{}
 			auto& m = pConf->pPointConf->Counters;
-			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s)
-			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s)
+			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s,m_localDateTimeOptions)
+			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s,m_localDateTimeOptions)
 			          : Json::Value::nullSingleton());
 			break;
 		}
@@ -720,8 +726,8 @@ inline Json::Value JSONPort::ToJSON(std::shared_ptr<const EventInfo> event, cons
 			catch(std::runtime_error&)
 			{}
 			auto& m = pConf->pPointConf->FrozenCounters;
-			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s)
-			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s)
+			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s,m_localDateTimeOptions)
+			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s,m_localDateTimeOptions)
 			          : Json::Value::nullSingleton());
 			break;
 		}
@@ -735,8 +741,8 @@ inline Json::Value JSONPort::ToJSON(std::shared_ptr<const EventInfo> event, cons
 			catch(std::runtime_error&)
 			{}
 			auto& m = pConf->pPointConf->Binaries;
-			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s)
-			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s)
+			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s,m_localDateTimeOptions)
+			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s,m_localDateTimeOptions)
 			          : Json::Value::nullSingleton());
 			break;
 		}
@@ -751,8 +757,8 @@ inline Json::Value JSONPort::ToJSON(std::shared_ptr<const EventInfo> event, cons
 			}
 			catch(std::runtime_error&)
 			{}
-			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s)
-			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s)
+			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s,m_localDateTimeOptions)
+			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s,m_localDateTimeOptions)
 			          : Json::Value::nullSingleton());
 			break;
 		}
@@ -766,8 +772,8 @@ inline Json::Value JSONPort::ToJSON(std::shared_ptr<const EventInfo> event, cons
 			catch(std::runtime_error&)
 			{}
 			auto& m = pConf->pPointConf->Controls;
-			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s)
-			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s)
+			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s,m_localDateTimeOptions)
+			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s,m_localDateTimeOptions)
 			          : Json::Value::nullSingleton());
 			break;
 		}
@@ -831,7 +837,7 @@ const Json::Value JSONPort::GetCurrentState() const
 
 	auto pConf = static_cast<JSONPortConf*>(this->pConf.get());
 
-	auto time_str = since_epoch_to_datetime(msSinceEpoch());
+	auto time_str = since_epoch_to_datetime(msSinceEpoch(), m_localDateTimeOptions);
 	Json::Value ret;
 	ret[time_str]["Analogs"] = Json::arrayValue;
 	ret[time_str]["Counters"] = Json::arrayValue;

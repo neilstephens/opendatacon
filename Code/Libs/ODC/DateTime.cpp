@@ -357,4 +357,14 @@ msSinceEpoch_t datetime_to_since_epoch(std::string text, std::string format, boo
 {
 	return ParseDate(std::move(text),{UTC ? "UTC" : "local",std::move(format),DateTimeFormatStyle::Legacy});
 }
+
+std::string since_epoch_to_datetime(msSinceEpoch_t ms, const std::optional<DateTimeOptions>& options)
+{
+	return options ? since_epoch_to_datetime(ms,*options) : since_epoch_to_datetime(ms);
+}
+
+msSinceEpoch_t datetime_to_since_epoch(std::string text, const std::optional<DateTimeOptions>& options)
+{
+	return options ? datetime_to_since_epoch(std::move(text),*options) : datetime_to_since_epoch(std::move(text));
+}
 } // namespace odc

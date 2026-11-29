@@ -52,7 +52,9 @@ void SimPortConf::ProcessElements(const Json::Value& json_root)
 	{
 		try
 		{
-			m_datetime_options = datetime_options_from_json(json_root["DateTimeOptions"]);
+			auto options = datetime_options_from_json(json_root["DateTimeOptions"]);
+			since_epoch_to_datetime(msSinceEpoch(), options);
+			m_datetime_options = options;
 		}
 		catch(const std::exception& e)
 		{
@@ -60,7 +62,6 @@ void SimPortConf::ProcessElements(const Json::Value& json_root)
 			Log.Error("Invalid SimPort DateTimeOptions: {}", e.what());
 		}
 	}
-
 	if (json_root.isMember("AbsAnalogs"))
 		abs_analogs = json_root["AbsAnalogs"].asBool();
 	if (json_root.isMember("StdDevScaling"))

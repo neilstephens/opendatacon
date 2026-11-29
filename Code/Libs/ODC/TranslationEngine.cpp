@@ -153,7 +153,9 @@ void ParseTranslationSettings(const Json::Value& JSONRoot, TranslationSettings& 
 	{
 		try
 		{
-			settings.Config.DateTimeOptionsOverride = datetime_options_from_json(JSONRoot["DateTimeOptions"]);
+			auto options = datetime_options_from_json(JSONRoot["DateTimeOptions"]);
+			since_epoch_to_datetime(msSinceEpoch(), options);
+			settings.Config.DateTimeOptionsOverride = options;
 		}
 		catch(const std::exception& e)
 		{

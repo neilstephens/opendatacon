@@ -29,6 +29,7 @@
 #include "../CIDetect.h"
 #include <catch.hpp>
 #include <opendatacon/asio.h>
+#include <opendatacon/util.h>
 #include <functional>
 #include <future>
 #include <thread>
@@ -80,7 +81,9 @@ inline Json::Value MakeBaseDNP3Conf(size_t os_addr, size_t ms_addr, bool comms)
 	return conf;
 }
 
-inline port_pair_t PortPair(module_ptr portlib, size_t os_addr, size_t ms_addr = 0, MITMConfig direction = MITMConfig::CLIENT_SERVER, unsigned int ms_port = 20000, unsigned int os_port = 20000, bool comms = false)
+inline port_pair_t PortPair(module_ptr portlib, size_t os_addr, size_t ms_addr = 0, MITMConfig direction = MITMConfig::CLIENT_SERVER,
+	unsigned int ms_port = 20000, unsigned int os_port = 20000, bool comms = false,
+	const Json::Value& extra_conf = Json::Value())
 {
 	//fetch the function pointers from the lib for new and del for ports
 	newptr newOutstation = GetPortCreator(portlib, "DNP3Outstation");
@@ -94,6 +97,9 @@ inline port_pair_t PortPair(module_ptr portlib, size_t os_addr, size_t ms_addr =
 
 	//config overrides
 	auto conf = MakeBaseDNP3Conf(os_addr, ms_addr, comms);
+	if(extra_conf.isObject())
+		for(const auto& key : extra_conf.getMemberNames())
+			conf[key] = extra_conf[key];
 	//man in the middle config: first half opposite of MS, second half opposite of OS
 	conf["TCPClientServer"] = (direction == MITMConfig::SERVER_CLIENT
 	                           || direction == MITMConfig::CLIENT_CLIENT)
@@ -671,6 +677,26 @@ void scenario_multi_drop(const TrxCfg& cfg)
 		pMITM.reset();
 	}
 	//Unload the library
+	UnLoadModule(portlib);
+	TestTearDown();
+}
+
+TEST_CASE(SUITE("Port datetime options format current state timestamps"))
+{
+	Json::Value extra_conf;
+	extra_conf["DateTimeOptions"]["Zone"] = "+05:45";
+	TestSetup();
+	const auto portlib = LoadModule(GetLibFileName("DNP3Port"));
+	REQUIRE(portlib);
+
+	{
+		auto ports = PortPair(portlib, 1024, 0, MITMConfig::CLIENT_SERVER, 21001, 21000, false, extra_conf);
+		const auto state = ports.first->GetCurrentState();
+		const auto time_key = state.getMemberNames()[0];
+		CHECK(time_key.find("+05:45") != std::string::npos);
+		CHECK(state[time_key]["Binaries"][0]["Timestamp"].asString().find("+05:45") != std::string::npos);
+	}
+
 	UnLoadModule(portlib);
 	TestTearDown();
 }

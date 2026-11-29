@@ -29,6 +29,7 @@
 #include <opendatacon/ConfigParser.h>
 #include <opendatacon/util.h>
 #include <opendatacon/LogHelpers.h>
+#include <stdexcept>
 
 std::unordered_map<std::string,std::shared_ptr<Json::Value>> ConfigParser::JSONFileCache;
 

@@ -207,7 +207,7 @@ void DNP3Port::CheckStackState()
 //DataPort function for UI
 const Json::Value DNP3Port::GetCurrentState() const
 {
-	auto time_str = since_epoch_to_datetime(msSinceEpoch());
+	auto time_str = since_epoch_to_datetime(msSinceEpoch(), m_localDateTimeOptions);
 	Json::Value ret;
 	ret[time_str]["Analogs"] = Json::arrayValue;
 	ret[time_str]["Counters"] = Json::arrayValue;
@@ -234,7 +234,7 @@ const Json::Value DNP3Port::GetCurrentState() const
 		catch(std::runtime_error&)
 		{}
 		state["Quality"] = ToString(event->GetQuality());
-		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp());
+		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp(), m_localDateTimeOptions);
 		state["SourcePort"] = event->GetSourcePort();
 	}
 	for(const auto index : pConf->pPointConf->AnalogIndexes)
@@ -249,7 +249,7 @@ const Json::Value DNP3Port::GetCurrentState() const
 		catch(std::runtime_error&)
 		{}
 		state["Quality"] = ToString(event->GetQuality());
-		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp());
+		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp(), m_localDateTimeOptions);
 		state["SourcePort"] = event->GetSourcePort();
 	}
 	for(const auto index : pConf->pPointConf->CounterIndexes)
@@ -266,7 +266,7 @@ const Json::Value DNP3Port::GetCurrentState() const
 		catch(std::runtime_error&)
 		{}
 		state["Quality"] = ToString(event->GetQuality());
-		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp());
+		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp(), m_localDateTimeOptions);
 		state["SourcePort"] = event->GetSourcePort();
 	}
 	for(const auto index : pConf->pPointConf->FrozenCounterIndexes)
@@ -283,7 +283,7 @@ const Json::Value DNP3Port::GetCurrentState() const
 		catch(std::runtime_error&)
 		{}
 		state["Quality"] = ToString(event->GetQuality());
-		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp());
+		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp(), m_localDateTimeOptions);
 		state["SourcePort"] = event->GetSourcePort();
 	}
 	for(const auto index : pConf->pPointConf->OctetStringIndexes)
@@ -298,7 +298,7 @@ const Json::Value DNP3Port::GetCurrentState() const
 		catch(std::runtime_error&)
 		{}
 		state["Quality"] = ToString(event->GetQuality());
-		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp());
+		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp(), m_localDateTimeOptions);
 		state["SourcePort"] = event->GetSourcePort();
 	}
 	for(const auto index : pConf->pPointConf->ControlIndexes)
@@ -313,7 +313,7 @@ const Json::Value DNP3Port::GetCurrentState() const
 		catch(std::runtime_error&)
 		{}
 		state["Quality"] = ToString(event->GetQuality());
-		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp());
+		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp(), m_localDateTimeOptions);
 		state["SourcePort"] = event->GetSourcePort();
 	}
 	for (const auto index : pConf->pPointConf->AnalogControlIndexes)
@@ -333,7 +333,7 @@ const Json::Value DNP3Port::GetCurrentState() const
 		catch (std::runtime_error&)
 		{}
 		state["Quality"] = ToString(event->GetQuality());
-		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp());
+		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp(), m_localDateTimeOptions);
 		state["SourcePort"] = event->GetSourcePort();
 	}
 	for (const auto index : pConf->pPointConf->AnalogOutputStatusIndexes)
@@ -348,7 +348,7 @@ const Json::Value DNP3Port::GetCurrentState() const
 		catch (std::runtime_error&)
 		{}
 		state["Quality"] = ToString(event->GetQuality());
-		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp());
+		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp(), m_localDateTimeOptions);
 		state["SourcePort"] = event->GetSourcePort();
 	}
 	for (const auto index : pConf->pPointConf->BinaryOutputStatusIndexes)
@@ -363,7 +363,7 @@ const Json::Value DNP3Port::GetCurrentState() const
 		catch (std::runtime_error&)
 		{}
 		state["Quality"] = ToString(event->GetQuality());
-		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp());
+		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp(), m_localDateTimeOptions);
 		state["SourcePort"] = event->GetSourcePort();
 	}
 	if (pConf->pPointConf->mCommsPoint.first.flags.IsSet(opendnp3::BinaryQuality::ONLINE))
@@ -378,7 +378,7 @@ const Json::Value DNP3Port::GetCurrentState() const
 		catch(std::runtime_error&)
 		{}
 		state["Quality"] = ToString(event->GetQuality());
-		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp());
+		state["Timestamp"] = since_epoch_to_datetime(event->GetTimestamp(), m_localDateTimeOptions);
 		state["SourcePort"] = event->GetSourcePort();
 	}
 
@@ -412,6 +412,12 @@ const Json::Value DNP3Port::GetStatus() const
 void DNP3Port::ProcessElements(const Json::Value& JSONRoot)
 {
 	if(!JSONRoot.isObject()) return;
+	if(JSONRoot.isMember("DateTimeOptions"))
+	{
+		auto options = datetime_options_from_json(JSONRoot["DateTimeOptions"]);
+		since_epoch_to_datetime(msSinceEpoch(), options);
+		m_localDateTimeOptions = options;
+	}
 
 	if(JSONRoot.isMember("LOG_LEVEL"))
 	{

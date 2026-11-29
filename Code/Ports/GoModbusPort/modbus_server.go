@@ -141,7 +141,7 @@ type GoModbusServerPort struct {
 	// Set once by enable() on the ODC strand.
 	cancel          context.CancelFunc
 	eventChan       chan eventWork
-	writeNotifyChan chan func() // Modbus-client writes → ODC publish, routed via selectLoop
+	writeNotifyChan chan func()    // Modbus-client writes → ODC publish, routed via selectLoop
 	wg              sync.WaitGroup // counts the selectLoop goroutine
 
 	// Runtime counters (thread-safe atomics).
@@ -166,10 +166,46 @@ func newGoModbusServerPort(name, typ string) *GoModbusServerPort {
 // State / status / stats JSON helpers
 // ---------------------------------------------------------------------------
 
-// goTimeStr returns the current UTC time formatted to match the C++
-// since_epoch_to_datetime output ("YYYY-MM-DD HH:MM:SS.mmm").
-func goTimeStr() string {
-	return time.Now().UTC().Format("2006-01-02 15:04:05.000")
+// goTimeStr formats the current timestamp with the configured DateTimeOptions,
+// or the helper's default UTC RFC 3339 format when no options are configured.
+func goTimeStr(options *DateTimeOptionsConfig) (string, error) {
+	var zone, format *C.char
+	style := C.int(C.C_DATETIME_CHRONO)
+	ambiguous := C.int(C.C_DATETIME_REJECT)
+	if options != nil {
+		if options.Zone != "" {
+			zone = C.CString(options.Zone)
+			defer C.free(unsafe.Pointer(zone))
+		}
+		if options.Format != "" {
+			format = C.CString(options.Format)
+			defer C.free(unsafe.Pointer(format))
+		}
+		switch options.Style {
+		case "", "chrono":
+		case "legacy":
+			style = C.int(C.C_DATETIME_LEGACY)
+		default:
+			return "", fmt.Errorf("DateTimeOptions.Style must be chrono or legacy")
+		}
+		switch options.Ambiguous {
+		case "", "reject":
+		case "earliest":
+			ambiguous = C.int(C.C_DATETIME_EARLIEST)
+		case "latest":
+			ambiguous = C.int(C.C_DATETIME_LATEST)
+		default:
+			return "", fmt.Errorf("DateTimeOptions.Ambiguous must be reject, earliest or latest")
+		}
+	}
+
+	now := C.odc_ms_since_epoch()
+	var buf [256]C.char
+	if C.odc_ms_since_epoch_to_datetime_ex(now, zone, format, style, ambiguous,
+		&buf[0], C.size_t(len(buf))) != 0 {
+		return "", fmt.Errorf("host extended datetime formatting failed")
+	}
+	return C.GoString(&buf[0]), nil
 }
 
 // pointJSON returns a JSON object string for a single point value with the
@@ -255,7 +291,10 @@ func (p *GoModbusServerPort) buildControlStateArrLocked(ts string) string {
 		return ""
 	}
 	// coilWriteMap is keyed by Modbus address; group by ODC index.
-	type entry struct{ idx uint64; val bool }
+	type entry struct {
+		idx uint64
+		val bool
+	}
 	seen := make(map[uint64]bool)
 	var entries []entry
 	for modbusAddr, tgt := range p.coilWriteMap {
@@ -278,7 +317,10 @@ func (p *GoModbusServerPort) buildAnalogControlStateArrLocked(ts string) string 
 		return ""
 	}
 	// hrWriteMap is keyed by Modbus address; group by ODC index.
-	type entry struct{ idx uint64; val float64 }
+	type entry struct {
+		idx uint64
+		val float64
+	}
 	seen := make(map[uint64]bool)
 	var entries []entry
 	for modbusAddr, tgt := range p.hrWriteMap {
@@ -335,7 +377,11 @@ func (p *GoModbusServerPort) StateJSON() string {
 	if !p.built || p.store == nil || !p.enabled.Load() {
 		return "{}"
 	}
-	ts := goTimeStr()
+	ts, err := goTimeStr(p.config.DateTimeOptions)
+	if err != nil {
+		logError(p.inst, "failed to format state timestamp: %v", err)
+		return "{}"
+	}
 
 	p.store.mu.RLock()
 	binaryArr := p.buildBinaryStateArrLocked(ts)

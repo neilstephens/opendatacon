@@ -208,9 +208,8 @@ Json::Value SimPortPointData::CurrentState(const std::optional<odc::DateTimeOpti
 			else
 				state[odc::ToString(t)+"Payload"][std::to_string(it.first)] = std::to_string(it.second->event->GetPayload<odc::EventType::Analog>());
 			state[odc::ToString(t)+"Quality"][std::to_string(it.first)] = odc::ToString(it.second->event->GetQuality());
-			state[odc::ToString(t)+"Timestamp"][std::to_string(it.first)] = date_time_options
-			        ? odc::since_epoch_to_datetime(it.second->event->GetTimestamp(), *date_time_options)
-			        : odc::since_epoch_to_datetime(it.second->event->GetTimestamp());
+			state[odc::ToString(t)+"Timestamp"][std::to_string(it.first)] =
+				odc::since_epoch_to_datetime(it.second->event->GetTimestamp(), date_time_options);
 		}
 	}
 	return state;
@@ -241,16 +240,14 @@ std::string SimPortPointData::CurrentState(odc::EventType type, std::vector<std:
 		if (type == odc::EventType::Binary || type == odc::EventType::Analog)
 		{
 			state[std::to_string(index)][odc::ToString(type)+"Quality"] = odc::ToString(m_points[type][index]->event->GetQuality());
-			state[std::to_string(index)][odc::ToString(type)+"Timestamp"] = date_time_options
-			  ? odc::since_epoch_to_datetime(m_points[type][index]->event->GetTimestamp(), *date_time_options)
-			  : odc::since_epoch_to_datetime(m_points[type][index]->event->GetTimestamp());
+			state[std::to_string(index)][odc::ToString(type)+"Timestamp"] =
+				odc::since_epoch_to_datetime(m_points[type][index]->event->GetTimestamp(), date_time_options);
 		}
 		if (type == odc::EventType::ControlRelayOutputBlock)
 		{
 			state[std::to_string(index)][odc::ToString(type)+"Quality"] = odc::ToString(m_binary_control.GetCurrentBinaryEvent(index)->GetQuality());
-			state[std::to_string(index)][odc::ToString(type)+"Timestamp"] = date_time_options
-			  ? odc::since_epoch_to_datetime(m_binary_control.GetCurrentBinaryEvent(index)->GetTimestamp(), *date_time_options)
-			  : odc::since_epoch_to_datetime(m_binary_control.GetCurrentBinaryEvent(index)->GetTimestamp());
+			state[std::to_string(index)][odc::ToString(type)+"Timestamp"] =
+				odc::since_epoch_to_datetime(m_binary_control.GetCurrentBinaryEvent(index)->GetTimestamp(), date_time_options);
 		}
 	}
 	Json::StreamWriterBuilder wbuilder;

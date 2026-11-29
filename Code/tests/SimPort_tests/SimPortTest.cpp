@@ -28,6 +28,7 @@
 #include "../ThreadPool.h"
 #include <catch.hpp>
 #include <opendatacon/spdlog.h>
+#include <opendatacon/util.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <array>
 #include <random>
@@ -50,7 +51,6 @@ const std::vector<std::vector<ControlCode>> CODES = {
 };
 const std::vector<std::size_t> ANALOG_INDEXES = {0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 110, 120, 1110, 1293, 119201, 118281, 1782718, 19281919};
 const std::vector<std::size_t> BINARY_INDEXES = {0, 1, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15};
-
 
 /*
   function     : GetTestConfigJSON

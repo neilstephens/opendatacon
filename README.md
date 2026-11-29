@@ -843,6 +843,24 @@ Custom chrono patterns include `%F` (date), `%T` (time), `%z`/`%Ez` (offset) and
 
 Options specify `zone` (`UTC`, `local`, an IANA name or a fixed offset such as `+05:45`), `format`, `style` (`chrono` or `legacy`) and `ambiguous` (`reject`, `earliest` or `latest`).
 
+`DateTimeOptions` is configured per port. To share the same settings across ports, put them in a common file and reference it through each port config's existing `Inherits` list:
+
+`shared-datetime.json`:
+
+```json
+{ "DateTimeOptions": { "Zone": "Australia/Sydney" } }
+```
+
+A port config that reuses it:
+
+```json
+{ "Inherits": ["shared-datetime.json"] }
+```
+
+Per-port options are used for `GetCurrentState()` timestamps in DNP3, JSON, ICCP and SimPort, and GoModbusServer state snapshots; FileTransfer filename and persisted file-modification timestamps; and Kafka translation timestamps. If a port config also defines `DateTimeOptions`, that port's object takes precedence over the inherited object. Existing translation `DateTimeFormat`/`DateTimeIsUTC` and FileTransfer `Filename.Date.Format` behavior remains available when no applicable `DateTimeOptions` is configured. If no options are configured, legacy behavior is unchanged. There is no dataconcentrator-wide datetime default.
+
+Log timestamps are configured separately with each sink's `UTC`/`LOCAL` selector (`LogUTC` and `ConsoleUTC` for the built-in file and console sinks); defaults remain host-local time. Log `Format` remains a spdlog pattern, not a `DateTimeOptions.Format` pattern.
+
 Numeric offsets in input determine the instant; an explicitly selected zone must agree. Nonexistent local times, unresolved ambiguous times, invalid dates and negative epoch results are rejected.
 
 Local time resolution and named zones depend on the host's timezone data. The local zone is the system zone; process-level `TZ` overrides are not guaranteed to be honored. Parsing and formatting use `date.h`; Unix uses system zoneinfo and Windows uses native timezone rules.

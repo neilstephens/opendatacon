@@ -69,7 +69,6 @@ FileTransferPort::~FileTransferPort()
 void FileTransferPort::SaveModTimes()
 {
 	auto pConf = static_cast<FileTransferPortConf*>(this->pConf.get());
-
 	std::ofstream fout(pConf->PersistenceFile);
 	if(fout.fail())
 	{
@@ -82,7 +81,7 @@ void FileTransferPort::SaveModTimes()
 	{
 		auto sys_time = fs_to_sys_time_point(time);
 		auto msec_duration = std::chrono::ceil<std::chrono::milliseconds>(sys_time.time_since_epoch());
-		JsonModTimes["FileModTimes"][path] = since_epoch_to_datetime(msec_duration.count());
+		JsonModTimes["FileModTimes"][path] = since_epoch_to_datetime(msec_duration.count(), pConf->PortDateTimeOptions);
 	}
 
 	fout<<JsonModTimes.toStyledString();
@@ -94,7 +93,6 @@ void FileTransferPort::SaveModTimes()
 void FileTransferPort::LoadModTimes()
 {
 	auto pConf = static_cast<FileTransferPortConf*>(this->pConf.get());
-
 	std::ifstream fin(pConf->PersistenceFile);
 	if(fin.fail())
 	{
@@ -125,7 +123,7 @@ void FileTransferPort::LoadModTimes()
 		msSinceEpoch_t ms_since_epoch;
 		try
 		{
-			ms_since_epoch = datetime_to_since_epoch(date_str);
+			ms_since_epoch = datetime_to_since_epoch(date_str, pConf->PortDateTimeOptions);
 		}
 		catch(const std::exception& e)
 		{
@@ -133,7 +131,7 @@ void FileTransferPort::LoadModTimes()
 			continue;
 		}
 		FileModTimes[filename] = sys_to_fs_time_point(std::chrono::system_clock::time_point(std::chrono::milliseconds(ms_since_epoch)));
-		Log.Debug("{}: Raw/Parsed mod time '{}'/'{}' for '{}'.", Name, date_str, since_epoch_to_datetime(ms_since_epoch), filename);
+		Log.Debug("{}: Raw/Parsed mod time '{}'/'{}' for '{}'.", Name, date_str, since_epoch_to_datetime(ms_since_epoch, pConf->PortDateTimeOptions), filename);
 	}
 }
 
@@ -541,8 +539,8 @@ void FileTransferPort::RxEvent(std::shared_ptr<const EventInfo> event, const std
 			pos = templated_name.find(pConf->FilenameInfo.DateToken);
 			if(pos != templated_name.npos)
 			{
-				auto date_str = pConf->FilenameInfo.DateTimeOptionsOverride
-				  ? since_epoch_to_datetime(event->GetTimestamp(),*pConf->FilenameInfo.DateTimeOptionsOverride)
+				auto date_str = pConf->PortDateTimeOptions
+				  ? since_epoch_to_datetime(event->GetTimestamp(),*pConf->PortDateTimeOptions)
 				  : since_epoch_to_datetime(event->GetTimestamp(),pConf->FilenameInfo.DateFormat);
 				templated_name.erase(pos, pConf->FilenameInfo.DateToken.size());
 				templated_name.insert(pos, date_str);
@@ -1219,6 +1217,12 @@ std::pair<bool,std::string> FileTransferPort::FileNameTransmissionMatch(const st
 void FileTransferPort::ProcessElements(const Json::Value& JSONRoot)
 {
 	if(!JSONRoot.isObject()) return;
+	if(JSONRoot.isMember("DateTimeOptions"))
+	{
+		auto options = datetime_options_from_json(JSONRoot["DateTimeOptions"]);
+		since_epoch_to_datetime(msSinceEpoch(), options);
+		static_cast<FileTransferPortConf*>(pConf.get())->PortDateTimeOptions = options;
+	}
 
 	auto pConf = static_cast<FileTransferPortConf*>(this->pConf.get());
 
@@ -1405,19 +1409,10 @@ void FileTransferPort::ProcessElements(const Json::Value& JSONRoot)
 			if(jFN["Date"].isMember("Token"))
 			{
 				pConf->FilenameInfo.DateToken = jFN["Date"]["Token"].asString();
-				if(jFN["Date"].isMember("DateTimeOptions"))
+				if(jFN["Date"].isMember("Format"))
 				{
-					try
-					{
-						pConf->FilenameInfo.DateTimeOptionsOverride = datetime_options_from_json(jFN["Date"]["DateTimeOptions"]);
-					}
-					catch(const std::exception& e)
-					{
-						Log.Error("{}: Invalid Filename.Date.DateTimeOptions: {}", Name, e.what());
-					}
-				}
-				else if(jFN["Date"].isMember("Format"))
 					pConf->FilenameInfo.DateFormat = jFN["Date"]["Format"].asString();
+				}
 			}
 			else
 				Log.Error("{}: Filename Date option needs 'Token', got {}", Name, jFN["Date"].toStyledString());

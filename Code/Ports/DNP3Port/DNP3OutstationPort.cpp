@@ -163,11 +163,11 @@ void DNP3OutstationPort::OnKeepAliveReset()
 void DNP3OutstationPort::AdjustTimeOffsetMilliSeconds(const int64_t ms_offset, const bool pass_through, const bool pass_through_action, msSinceEpoch_t abs)
 {
 	if(!abs) abs = msSinceEpoch()+ms_offset;
-	Log.Debug("{}: Adjusting time offset to {} ms, to sync with absolute time {}", Name, ms_offset, since_epoch_to_datetime(abs));
+	Log.Debug("{}: Adjusting time offset to {} ms, to sync with absolute time {}", Name, ms_offset, since_epoch_to_datetime(abs, m_localDateTimeOptions));
 	master_time_offset = ms_offset;
 	if(pass_through)
 	{
-		Log.Debug("{}: Publishing time sync event. AbsTime {}, SysOffset {} ms.", Name, since_epoch_to_datetime(abs), ms_offset);
+		Log.Debug("{}: Publishing time sync event. AbsTime {}, SysOffset {} ms.", Name, since_epoch_to_datetime(abs, m_localDateTimeOptions), ms_offset);
 		auto event = std::make_shared<EventInfo>(EventType::TimeSync,0,Name);
 		event->SetPayload<EventType::TimeSync>(AbsTime_n_SysOffs(abs,ms_offset));
 		event->SetTimestamp(msSinceEpoch()+master_time_offset);

@@ -27,6 +27,7 @@
 #include <string>
 #include <map>
 #include <cstdint>
+#include <optional>
 #include <opendatacon/spdlog.h>
 #include <spdlog/async.h>
 
@@ -77,12 +78,15 @@ struct DateTimeOptions
 	std::string format;
 	DateTimeFormatStyle style = DateTimeFormatStyle::Chrono;
 	AmbiguousTimePolicy ambiguous = AmbiguousTimePolicy::Reject;
+	friend bool operator==(const DateTimeOptions&, const DateTimeOptions&) = default;
 };
 
 DateTimeOptions datetime_options_from_json(const Json::Value& config);
 
 std::string since_epoch_to_datetime(msSinceEpoch_t milliseconds, const DateTimeOptions& options);
 msSinceEpoch_t datetime_to_since_epoch(std::string date_str, const DateTimeOptions& options);
+std::string since_epoch_to_datetime(msSinceEpoch_t milliseconds, const std::optional<DateTimeOptions>& options);
+msSinceEpoch_t datetime_to_since_epoch(std::string date_str, const std::optional<DateTimeOptions>& options);
 
 std::string since_epoch_to_datetime(msSinceEpoch_t milliseconds, std::string format = "%Y-%m-%d %H:%M:%S.%e", bool UTC = false);
 msSinceEpoch_t datetime_to_since_epoch(std::string date_str, std::string format = "%Y-%m-%d %H:%M:%S.%e", bool UTC = false);

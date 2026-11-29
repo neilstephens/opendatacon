@@ -138,7 +138,8 @@ struct CsFixture
 	std::string file;
 	std::shared_ptr<ICCPPortBase> port;
 
-	CsFixture(const std::string& role, int portNumber, bool server = true, bool build = true, bool withPoints = true)
+	CsFixture(const std::string& role, int portNumber, bool server = true, bool build = true, bool withPoints = true,
+		const Json::Value& overrides = Json::Value(Json::objectValue))
 	{
 		CsSetupLoggers();
 		if(ios->stopped())
@@ -153,9 +154,9 @@ struct CsFixture
 			ofs << CsConf(role, portNumber, withPoints);
 		}
 		if(server)
-			port = std::make_shared<ICCPServerPort>("NodeA", file, Json::Value(Json::objectValue));
+			port = std::make_shared<ICCPServerPort>("NodeA", file, overrides);
 		else
-			port = std::make_shared<ICCPClientPort>("NodeA", file, Json::Value(Json::objectValue));
+			port = std::make_shared<ICCPClientPort>("NodeA", file, overrides);
 		if(build)
 			port->Build();
 	}
@@ -281,6 +282,38 @@ TEST_CASE(SUITE("a Server: every served point and device is listed, with no valu
 	CHECK(sp["Kind"].asString() == "Analog");
 	CHECK(sp["Scope"].asString() == "VCC");
 	CHECK_FALSE(sp.isMember("Domain"));
+}
+
+TEST_CASE(SUITE("port datetime zone formats served point timestamps"))
+{
+	Json::Value overrides;
+	overrides["DateTimeOptions"]["Zone"] = "Australia/Sydney";
+	CsFixture f("Server", 21118, true, true, true, overrides);
+	REQUIRE(f.port->ConfigValid());
+	f.port->Enable();
+	CHECK(f.Send(CsBinary(0, true, odc::QualityFlags::ONLINE, 1712417400000)) == odc::CommandStatus::SUCCESS);
+
+	const auto state = f.port->GetCurrentState();
+	const auto section = CsSection(state);
+	CHECK(CsFind(section, "Binaries", "POINT_ST_01")["Timestamp"].asString() ==
+		"2024-04-07T02:30:00.000+11:00");
+	CHECK(state.getMemberNames()[0].find("+11:00") != std::string::npos);
+}
+
+TEST_CASE(SUITE("port fixed datetime offset formats served point timestamps"))
+{
+	Json::Value overrides;
+	overrides["DateTimeOptions"]["Zone"] = "+05:45";
+	CsFixture f("Server", 21119, true, true, true, overrides);
+	REQUIRE(f.port->ConfigValid());
+	f.port->Enable();
+	CHECK(f.Send(CsBinary(0, true, odc::QualityFlags::ONLINE, 1712417400000)) == odc::CommandStatus::SUCCESS);
+
+	const auto state = f.port->GetCurrentState();
+	const auto section = CsSection(state);
+	CHECK(CsFind(section, "Binaries", "POINT_ST_01")["Timestamp"].asString() ==
+		"2024-04-06T21:15:00.000+05:45");
+	CHECK(state.getMemberNames()[0].find("+05:45") != std::string::npos);
 }
 
 TEST_CASE(SUITE("values, quality, time and index follow the events; the latest update wins"))

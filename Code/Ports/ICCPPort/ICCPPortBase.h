@@ -40,6 +40,7 @@
 #include <mutex>
 #include <opendatacon/DataPort.h>
 #include <opendatacon/TCPSessionManager.h>
+#include <opendatacon/util.h>
 
 using namespace odc;
 
@@ -207,6 +208,7 @@ protected:
 	} reportFolded;
 
 private:
+	std::optional<DateTimeOptions> m_localDateTimeOptions;
 	//the client side of the service role (Client, Peer): verify the peer, define data sets, start transfer sets, publish what is read
 	void CreateClientSession(Association& a);
 	//keep a copy of the provisioning state for GetStatus(), which may be called from any thread

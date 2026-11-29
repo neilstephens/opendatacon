@@ -475,6 +475,12 @@ void ICCPPortBase::ProcessElements(const Json::Value& JSONRoot)
 			mergedConf[key] = JSONRoot[key];
 	else
 		mergedConf = JSONRoot;
+	if(JSONRoot.isObject() && JSONRoot.isMember("DateTimeOptions"))
+	{
+		auto options = datetime_options_from_json(JSONRoot["DateTimeOptions"]);
+		since_epoch_to_datetime(msSinceEpoch(), options);
+		m_localDateTimeOptions = options;
+	}
 	auto* conf = static_cast<ICCPPortConf*>(pConf.get());
 	configErrors = conf->Load(mergedConf, tcpListener);
 	if(sourceUnreadable && !unreadable)
@@ -1286,8 +1292,9 @@ const Json::Value ICCPPortBase::GetCurrentState() const
 		const std::vector<tase2::PointState> states = m ? m->StatesSnapshot() : std::vector<tase2::PointState>();
 		const auto now = msSinceEpoch();
 		const auto built = m ? m->CreatedAt() : now;
+		const auto date_time_options = m_localDateTimeOptions;
 
-		const auto time_str = since_epoch_to_datetime(now);
+		const auto time_str = since_epoch_to_datetime(now, date_time_options);
 		Json::Value ret;
 		auto& s = ret[time_str];
 		s["Analogs"] = Json::arrayValue;
@@ -1321,7 +1328,7 @@ const Json::Value ICCPPortBase::GetCurrentState() const
 				}
 			}
 			j["Quality"] = ToString(st.known ? st.quality : QualityFlags::RESTART);
-			j["Timestamp"] = since_epoch_to_datetime(st.known ? st.timestamp : built);
+			j["Timestamp"] = since_epoch_to_datetime(st.known ? st.timestamp : built, date_time_options);
 			switch(p.kind)
 			{
 				case PointKind::Binary: s["Binaries"].append(j); break;

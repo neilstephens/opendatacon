@@ -165,6 +165,7 @@ Exactly one of `TCP` or `RTU` must be specified.
 | `TCP` | object | yes | — | `{ "Listen": "host:port" }` — TCP listen address |
 | `RTU` | object | no | — | Currently not supported (underlying library limitation); use TCP |
 | `UnitID` | integer | no | 0 | 0 = respond to all unit IDs |
+| `DateTimeOptions` | object | no | UTC RFC 3339 | Format timestamps in server state JSON using the extended datetime helper |
 | `Binaries` | array | no | [] | Readable by Modbus clients (ODC events → store) |
 | `Analogs` | array | no | [] | Same; with optional Scale/Offset/Endian/DataType |
 | `BinaryOutputStatuses` | array | no | [] | Same as Binaries; ODC type = BinaryOutputStatus |
@@ -172,6 +173,8 @@ Exactly one of `TCP` or `RTU` must be specified.
 | `OctetStrings` | array | no | [] | Register block exposed as OctetString |
 | `BinaryControls` | array | no | [] | Writable by Modbus clients (coil write → ODC event). Only `"Type": "Coil"` is valid. |
 | `AnalogControls` | array | no | [] | Writable by Modbus clients (HR write → ODC event). Only `"Type": "HoldingRegister"` is valid. |
+
+`DateTimeOptions` defaults to UTC RFC 3339 and accepts `Zone`, `Format`, `Style` (`chrono` or `legacy`) and `Ambiguous` (`reject`, `earliest` or `latest`), like the other port datetime settings. It formats the server state timestamp key and each point `Timestamp`.
 
 ### Common point config
 
@@ -257,28 +260,27 @@ Each port exposes three JSON endpoints accessible via the ODC C API (`go_port_st
 
 ### Server state
 
-Returns current point values and operational metadata. The top-level key is a UTC
-timestamp (matching the `since_epoch_to_datetime` format used by DNP3/JSON ports).
+Returns current point values and operational metadata. By default, the top-level key and each point `Timestamp` are UTC RFC 3339 strings produced by the host's extended datetime helper. Server `DateTimeOptions` can select another zone or format.
 
 ```json
 {
-  "2026-06-13 12:00:00.000": {
+  "2026-06-13T12:00:00.000+00:00": {
     "InDemand": true,
     "Binaries": [
-      {"Index":0,"Value":true,"Quality":"ONLINE","Timestamp":"2026-06-13 12:00:00.000"},
-      {"Index":1,"Value":false,"Quality":"ONLINE","Timestamp":"2026-06-13 12:00:00.000"}
+      {"Index":0,"Value":true,"Quality":"ONLINE","Timestamp":"2026-06-13T12:00:00.000+00:00"},
+      {"Index":1,"Value":false,"Quality":"ONLINE","Timestamp":"2026-06-13T12:00:00.000+00:00"}
     ],
     "Analogs": [
-      {"Index":10,"Value":123.4,"Quality":"ONLINE","Timestamp":"2026-06-13 12:00:00.000"}
+      {"Index":10,"Value":123.4,"Quality":"ONLINE","Timestamp":"2026-06-13T12:00:00.000+00:00"}
     ],
     "OctetStrings": [
-      {"Index":20,"Value":"abcdef0123456789","Quality":"ONLINE","Timestamp":"2026-06-13 12:00:00.000"}
+      {"Index":20,"Value":"abcdef0123456789","Quality":"ONLINE","Timestamp":"2026-06-13T12:00:00.000+00:00"}
     ],
     "BinaryControls": [
-      {"Index":30,"Value":true,"Quality":"ONLINE","Timestamp":"2026-06-13 12:00:00.000"}
+      {"Index":30,"Value":true,"Quality":"ONLINE","Timestamp":"2026-06-13T12:00:00.000+00:00"}
     ],
     "AnalogControls": [
-      {"Index":40,"Value":567.8,"Quality":"ONLINE","Timestamp":"2026-06-13 12:00:00.000"}
+      {"Index":40,"Value":567.8,"Quality":"ONLINE","Timestamp":"2026-06-13T12:00:00.000+00:00"}
     ]
   }
 }
