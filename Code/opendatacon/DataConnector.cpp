@@ -212,6 +212,12 @@ void DataConnector::ProcessElements(const Json::Value& JSONRoot)
 						tx_ptr.reset(new_tx_func(txname,Transforms[n]["Parameters"]),tx_delete);
 					}
 				}
+				if(!tx_ptr)
+				{
+					Log.Error("Transform '{}' creation returned null - skipping", txname);
+					continue;
+				}
+				transforms.push_back({n, Transforms[n], tx_ptr});
 				//insert the transform into the chain of transforms for each applicable sender
 				for(const auto& sender : tx_senders)
 					SenderTransforms[sender].push_back(tx_ptr);

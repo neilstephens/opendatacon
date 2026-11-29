@@ -27,9 +27,14 @@
 #include "TestTransforms.h"
 #include "TestODCHelpers.h"
 #include "../../../opendatacon/DataConnector.h"
+#include "../../opendatacon/DataConnectorCollection.h"
+#include "../ThreadPool.h"
 #include "TestPorts.h"
 #include <catch.hpp>
 #include <opendatacon/IOTypes.h>
+#include <opendatacon/IUI.h>
+#include <filesystem>
+#include <fstream>
 
 class DataConcentrator //because DataConcentrator is a freind class of DataConnector
 {
@@ -56,6 +61,20 @@ public:
 };
 
 using namespace odc;
+
+class TransformTestUI: public IUI
+{
+public:
+	void AddCommand(const std::string&, CmdFunc_t, const std::string&) override {}
+	void Build() override {}
+	void Enable() override {}
+	void Disable() override {}
+	Json::Value Run(const IUIResponder& responder, const std::string& command, const std::string& arguments)
+	{
+		std::stringstream args(arguments);
+		return ExecuteCommand(&responder,command,args);
+	}
+};
 
 TEST_CASE("TransformTests")
 {
@@ -133,3 +152,109 @@ TEST_CASE("TransformTests")
 
 	TestTearDown();
 }
+
+TEST_CASE("Connector transform UI queries")
+{
+	TestSetup();
+	{
+		ThreadPool pool(1);
+		Json::Value config;
+		config["Transforms"][0]["Type"] = "IndexOffset";
+		config["Transforms"][0]["Name"] = "Shared";
+		config["Transforms"][0]["Sender"][0] = "P0";
+		config["Transforms"][0]["Sender"][1] = "P1";
+		config["Transforms"][0]["Parameters"]["Offset"] = 2;
+		config["Transforms"][1]["Type"] = "BlackHole";
+		config["Transforms"][1]["Name"] = "Shared";
+		config["Transforms"][1]["Sender"] = "P0";
+		config["Transforms"][2]["Type"] = "BlackHole";
+		config["Transforms"][2]["Sender"] = "P0";
+		DataConnectorCollection connectors;
+		connectors["ConA"] = std::make_shared<DataConnector>("ConA","",config);
+		Json::Value other;
+		other["Transforms"][0]["Type"] = "BlackHole";
+		other["Transforms"][0]["Name"] = "Shared";
+		other["Transforms"][0]["Sender"] = "P2";
+		connectors["ConB"] = std::make_shared<DataConnector>("ConB","",other);
+
+		ParamCollection args{
+			{"Target","ConA"}
+		};
+		auto list = connectors.ExecuteCommand("TransformList",args);
+		REQUIRE(list.size() == 3);
+		CHECK(list[0]["Name"] == "Shared");
+		CHECK(list[0]["Sender"].size() == 2);
+		CHECK(list[2]["Name"] == "ConA Transform 2");
+		TransformTestUI ui;
+		CHECK(ui.Run(connectors,"TransformConfiguration","ConA #1")["ConA"]["Type"] == "BlackHole");
+		CHECK(ui.Run(connectors,"TransformList","ConA")["ConA"].size() == 3);
+		args["Transform"] = "Shared";
+		CHECK(connectors.ExecuteCommand("TransformCurrentState",args)["RESULT"].asString().find("Ambiguous") != std::string::npos);
+		args["TransformIndex"] = "0";
+		auto conf = connectors.ExecuteCommand("TransformConfiguration",args);
+		CHECK(conf["Index"].asUInt() == 0);
+		CHECK(conf["Type"] == "IndexOffset");
+		CHECK(conf["Parameters"]["Offset"] == 2);
+		CHECK(connectors.ExecuteCommand("TransformCurrentState",args).isNull());
+		CHECK(connectors.ExecuteCommand("TransformStatistics",args).isNull());
+		args.erase("TransformIndex");
+		args.erase("Transform");
+		args["0"] = "#1";
+		CHECK(connectors.ExecuteCommand("TransformConfiguration",args)["Type"] == "BlackHole");
+		args.erase("0");
+		args["Target"] = "ConB";
+		args["Transform"] = "Shared";
+		CHECK(connectors.ExecuteCommand("TransformConfiguration",args)["Sender"] == "P2");
+		args["Transform"] = "missing";
+		CHECK(connectors.ExecuteCommand("TransformCurrentState",args)["RESULT"] == "Bad parameter: transform not found");
+		args["Target"] = "missing";
+		CHECK(connectors.ExecuteCommand("TransformList",args)["RESULT"] == "Bad parameter: connector not found");
+	}
+	TestTearDown();
+}
+
+#ifdef TEST_LUA_TRANSFORM
+TEST_CASE("Lua transform state through connector UI")
+{
+	TestSetup();
+	{
+		ThreadPool pool(1);
+		const auto file = std::filesystem::temp_directory_path() /
+		                  ("odc_tx_ui_"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".lua");
+		struct FileGuard { std::filesystem::path path; ~FileGuard() { std::error_code ec; std::filesystem::remove(path,ec); } } guard{file};
+		std::ofstream(file) << R"lua(
+assert(odc.SetUIState({ count = 0 }))
+function Event(event, allow)
+  assert(odc.SetUIState({ count = 42 }))
+  allow(event)
+end
+)lua";
+		Json::Value config;
+		config["Transforms"][0]["Type"] = "Lua";
+		config["Transforms"][0]["Name"] = "Script";
+		config["Transforms"][0]["Sender"] = "P0";
+		config["Transforms"][0]["Parameters"]["LuaFile"] = file.string();
+		DataConnectorCollection connectors;
+		connectors["Con"] = std::make_shared<DataConnector>("Con","",config);
+		REQUIRE(connectors["Con"]->GetTransforms().size() == 1);
+		TransformTestUI ui;
+		CHECK(ui.Run(connectors,"TransformCurrentState","Con Script")["Con"]["count"].asInt() == 0);
+		std::atomic_bool completed{false};
+		auto event = std::make_shared<EventInfo>(EventType::Analog);
+		event->SetPayload<EventType::Analog>(1.0);
+		auto allow = std::make_shared<std::function<void(std::shared_ptr<EventInfo>)>>([&](auto){ completed = true; });
+		connectors["Con"]->GetTransforms()[0].transform->Event(event,allow);
+		const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(10);
+		while(!completed && std::chrono::steady_clock::now() < deadline)
+			std::this_thread::yield();
+		REQUIRE(completed);
+		CHECK(ui.Run(connectors,"TransformCurrentState","Con Script")["Con"]["count"].asInt() == 42);
+		// Replacing a connector cannot leave a stale transform UI entry.
+		connectors["Con"].reset();
+		connectors["Con"] = std::make_shared<DataConnector>("Con","",Json::Value());
+		CHECK(ui.Run(connectors,"TransformList","Con")["Con"].empty());
+		CHECK(ui.Run(connectors,"TransformCurrentState","Con Script")["Con"]["RESULT"] == "Bad parameter: transform not found");
+	}
+	TestTearDown();
+}
+#endif

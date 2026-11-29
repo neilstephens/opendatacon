@@ -28,6 +28,11 @@ if(WIN32 AND ODC_HAS_STD_CLOCK_CAST)
 	target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_TEST_CLOCK_CAST)
 endif()
 
+if(TARGET LuaTransform)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE TEST_LUA_TRANSFORM)
+	add_dependencies(${PROJECT_NAME} LuaTransform)
+endif()
+
 # the TLS tests make their certificates with OpenSSL (when the library has it)
 if(ODC_ASIO_SSL)
 	target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_ASIO_SSL)

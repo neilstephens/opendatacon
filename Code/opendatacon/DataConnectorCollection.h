@@ -53,6 +53,45 @@ public:
 				if (auto target = GetTarget(params)) return target->GetStatistics();
 				return IUIResponder::GenerateResult("Bad parameter");
 			});
+		this->AddCommand("TransformList", [this](const ParamCollection &params) -> Json::Value
+			{
+				auto connector = GetTarget(params);
+				if(!connector) return IUIResponder::GenerateResult("Bad parameter: connector not found");
+				Json::Value result(Json::arrayValue);
+				for(const auto& info : connector->GetTransforms())
+				{
+					Json::Value item(Json::objectValue);
+					item["Index"] = info.index;
+					item["Name"] = info.transform->Name;
+					item["Type"] = info.configuration["Type"];
+					item["Sender"] = info.configuration["Sender"];
+					result.append(item);
+				}
+				return result;
+			}, "Lists a connector's transforms in configuration order");
+		this->AddCommand("TransformConfiguration", [this](const ParamCollection &params) -> Json::Value
+			{
+				std::string error;
+				auto info = FindTransform(params, error);
+				if(!info) return IUIResponder::GenerateResult(error);
+				Json::Value result = info->configuration;
+				result["Name"] = info->transform->Name;
+				result["Index"] = info->index;
+				result["Parameters"] = info->transform->GetConfiguration();
+				return result;
+			}, "Returns a transform's configuration; select by name or #index");
+		this->AddCommand("TransformCurrentState", [this](const ParamCollection &params) -> Json::Value
+			{
+				std::string error;
+				auto info = FindTransform(params, error);
+				return info ? info->transform->GetCurrentState() : IUIResponder::GenerateResult(error);
+			}, "Returns a transform's current state; select by name or #index");
+		this->AddCommand("TransformStatistics", [this](const ParamCollection &params) -> Json::Value
+			{
+				std::string error;
+				auto info = FindTransform(params, error);
+				return info ? info->transform->GetStatistics() : IUIResponder::GenerateResult(error);
+			}, "Returns a transform's statistics; select by name or #index");
 		this->AddCommand("Status", [this](const ParamCollection &params) -> const Json::Value
 			{
 				if (auto target = GetTarget(params))
@@ -93,6 +132,53 @@ public:
 			});
 	}
 	virtual ~DataConnectorCollection(){}
+
+private:
+	const DataConnector::TransformInfo* FindTransform(const ParamCollection& params, std::string& error)
+	{
+		auto connector = GetTarget(params);
+		if(!connector)
+		{
+			error = "Bad parameter: connector not found";
+			return nullptr;
+		}
+		auto index = params.find("TransformIndex");
+		auto name = params.find("Transform");
+		const bool positional = name == params.end();
+		if(positional) name = params.find("0"); // console and URL positional argument
+		std::string selector;
+		bool by_index = index != params.end();
+		if(by_index) selector = index->second;
+		else if(name != params.end())
+		{
+			selector = name->second;
+			if(positional && !selector.empty() && selector[0] == '#')
+			{
+				by_index = true;
+				selector.erase(0,1);
+			}
+		}
+		else
+		{
+			error = "Bad parameter: transform not specified";
+			return nullptr;
+		}
+		const DataConnector::TransformInfo* found = nullptr;
+		for(const auto& info : connector->GetTransforms())
+		{
+			if(by_index ? std::to_string(info.index) == selector : info.transform->Name == selector)
+			{
+				if(found)
+				{
+					error = "Ambiguous transform name: select by index";
+					return nullptr;
+				}
+				found = &info;
+			}
+		}
+		if(!found) error = "Bad parameter: transform not found";
+		return found;
+	}
 };
 
 #endif /* defined(__opendatacon__DataConectorCollection__) */

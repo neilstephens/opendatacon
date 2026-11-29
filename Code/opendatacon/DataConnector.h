@@ -59,6 +59,15 @@ public:
 	void Disable() override;
 	void Build();
 
+	// The index is the position in the connector's configured Transforms array.
+	struct TransformInfo
+	{
+		Json::ArrayIndex index;
+		Json::Value configuration;
+		std::shared_ptr<Transform> transform;
+	};
+	const std::vector<TransformInfo>& GetTransforms() const { return transforms; }
+
 protected:
 	void ProcessElements(const Json::Value& JSONRoot) override;
 
@@ -73,6 +82,9 @@ protected:
 	std::unordered_multimap<std::string,std::pair<std::string,IOHandler*>> SenderConnections;
 	//The transforms to perform for each sender
 	std::unordered_map<std::string,std::vector<std::shared_ptr<Transform>>> SenderTransforms;
+
+private:
+	std::vector<TransformInfo> transforms;
 };
 
 #endif /* DATACONNECTOR_H_ */
