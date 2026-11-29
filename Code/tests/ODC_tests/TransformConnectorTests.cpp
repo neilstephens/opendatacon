@@ -223,9 +223,12 @@ TEST_CASE("Lua transform state through connector UI")
 		                  ("odc_tx_ui_"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".lua");
 		struct FileGuard { std::filesystem::path path; ~FileGuard() { std::error_code ec; std::filesystem::remove(path,ec); } } guard{file};
 		std::ofstream(file) << R"lua(
-assert(odc.SetUIState({ count = 0 }))
+local count = 0
+function GetCurrentState()
+  return { count = count }
+end
 function Event(event, allow)
-  assert(odc.SetUIState({ count = 42 }))
+  count = 42
   allow(event)
 end
 )lua";

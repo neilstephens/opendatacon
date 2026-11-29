@@ -40,6 +40,8 @@ public:
 	LuaTransform(const std::string& Name, const Json::Value& params);
 	~LuaTransform();
 
+	const Json::Value GetCurrentState() const override;
+
 	void Enable() override
 	{
 		pLuaSyncStrand->post([this,h{handler_tracker}]()
@@ -68,6 +70,7 @@ public:
 	}
 
 private:
+	Json::Value GetCurrentState_() const;
 	Lua::DynamicSymbols lua_syms; //in case lua modules need to resolve symbols
 	std::shared_ptr<odc::asio_service> pIOS = odc::asio_service::Get();
 	//copy this to posted handlers so we can manage lifetime

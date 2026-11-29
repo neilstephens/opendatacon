@@ -19,7 +19,10 @@
  # 
 project(libLua_tests)
 
-set(${PROJECT_NAME}_SRC CatchTestStart.cpp Loading.cpp NetAccessTest.cpp LuaTranslation.cpp DateTimeWrappers.cpp)
+set(${PROJECT_NAME}_SRC CatchTestStart.cpp Loading.cpp NetAccessTest.cpp LuaTranslation.cpp DateTimeWrappers.cpp JSONWrappersTest.cpp)
+if(TARGET LuaTransform)
+	list(APPEND ${PROJECT_NAME}_SRC LuaTransformStateTest.cpp)
+endif()
 #the network objects in the Lua hosts other than LuaPort: each host is loaded from its library, as opendatacon does (only those that are built)
 set(LUA_HOSTS)
 foreach(host LuaTransform LuaLogSink LuaUICommander)
@@ -35,6 +38,9 @@ add_test_executable(${PROJECT_NAME} ${${PROJECT_NAME}_SRC})
 #DecideNetAccess() and NetObjectCount()
 target_link_libraries(${PROJECT_NAME} LuaWrappers)
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/Code/Libs/LuaWrappers)
+if(TARGET LuaTransform)
+	add_dependencies(${PROJECT_NAME} LuaTransform)
+endif()
 if(NUM_LUA_HOSTS EQUAL 3)
 	add_dependencies(${PROJECT_NAME} ${LUA_HOSTS})
 	target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/Code/Transforms/LuaTransform ${CMAKE_SOURCE_DIR}/Code/Plugins/LuaLogSink

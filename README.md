@@ -502,6 +502,38 @@ ExampleConfig/SelfDocumentingLuaPort/
 ExampleConfig/LuaTransform_n_CommandScript/
 ```
 Each kind of Lua script can also talk to the network (TCP, TLS, HTTP and HTTPS), as its `NetEnabled` setting allows: see [Network objects for Lua scripts](Code/Libs/LuaWrappers/README.md).
+
+### Transform UI queries
+
+The `DataConnectors` responder offers `TransformList`, `TransformConfiguration`, `TransformCurrentState`, and `TransformStatistics`. Select the connector as the usual target, then supply the transform name as the next positional argument. For example:
+
+```
+DataConnectors TransformList MyConnector
+DataConnectors TransformCurrentState MyConnector MyTransform
+DataConnectors TransformConfiguration MyConnector #0
+```
+
+The list is in configuration order and includes each instantiated transform's name, type, sender(s), and zero-based index in the connector's `Transforms` array. A transform shared by multiple senders appears once. If names repeat within a connector, use `#<index>`; names need not be unique across connectors. Encode `#` as `%23` in a URL. Named API parameters can instead use `Target` and `Transform`, or `Target` and `TransformIndex` (a decimal index without `#`). `TransformConfiguration` includes the configured entry and the transform's parameters. State and statistics are JSON null when not provided by a transform. C++ transform authors can override the corresponding getters; they must make their results safe to read concurrently with event processing.
+
+A LuaTransform can provide current state for these queries by defining `GetCurrentState()`:
+
+```lua
+local count = 0
+function Event(event, allow)
+    count = count + 1
+    allow(event)
+end
+function GetCurrentState()
+    return { events = count, status = "running" }
+end
+```
+
+The host calls `GetCurrentState()` on the transform's Lua strand. It is optional; if it is missing, errors, or does not respond within 100 ms, the query returns JSON null. The return value uses the same Lua-to-JSON conversions as `odc.EncodeJSON`: for example, `"Json::nullValue"` represents JSON null, `nil` becomes the string `"LUA_TNIL"`, and unsupported Lua values are represented by descriptive strings. Mixed or sparse tables become objects; empty tables are objects. Table nesting is limited to 128 levels by default; deeper tables, including cycles, are replaced with the string `"ERROR_MAX_DEPTH"`.
+
+`odc.EncodeJSON(value, maxDepth)` also accepts an optional non-negative integer depth limit. The root table counts as level 1; with a limit of 0, even the root table is pruned. Invalid limits use the default of 128. Publish only information intended for UI consumers; configuration and state may be visible through enabled UIs.
+
+Changing the C++ `Transform` base class changes its ABI: rebuild externally compiled C++ transform libraries against the updated headers. C API transforms do not need a new C API to use the default queries.
+
 ### DNP3 Port Library
 
 #### Features
