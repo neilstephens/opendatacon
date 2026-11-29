@@ -5,11 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Opendatacon</title>
 
-    <link rel="stylesheet" href="/common_modules/css/bootstrap.min.css">
+    <link rel="stylesheet" href="/vendor/bootstrap/bootstrap.min.css">
     <link rel="stylesheet" href="/common_modules/css/common.css">
 
-    <script src= "/node_modules/jquery/dist/jquery.min.js"> </script>
-    <script src= "/common_modules/js/bootstrap-treeview.min.js"> </script>
+    <script src="/vendor/jquery/jquery.min.js"></script>
+    <script src="/vendor/treeview/bootstrap-treeview.min.js"></script>
     <script src= "/common_modules/js/build_treeview_data.js"> </script>
   </head>
 
@@ -17,7 +17,7 @@
     <!-- statistics view -->
     <div class="container">
       <div class="row">
-        <div class="col-md-4 col-md-offset-4">
+        <div class="col-md-4 offset-md-4">
           <div id="statistics_view" class=""></div>
         </div>
       </div>
@@ -33,8 +33,9 @@
               .done(function(data) {
                   const statistics_data = convert_to_treeview_data(data);
                   $('#statistics_view').treeview({
-                      openedClass:'glyphicon-chevron-right',
-                      closedClass:'glyphicon-chevron-down',
+                      expandIcon: 'tree-expand',
+                      collapseIcon: 'tree-collapse',
+                      emptyIcon: 'tree-empty',
                       data: statistics_data,
                   });
               });

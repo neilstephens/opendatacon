@@ -123,6 +123,8 @@ Plugin specific dependencies:
     * default cmake config will auto download and build
 * WebUI: https://gitlab.com/eidheim/Simple-Web-Server.git
     * default cmake config will auto download and build
+    * When `WEBUI` is enabled, CMake also downloads pinned, SHA256-verified browser assets from the npm registry (no npm installation is required). The assets are served locally, not from a CDN. Their versions and hashes are in `Code/Plugins/WebUI/web-assets.cmake`: jQuery 3.5.1, Bootstrap 4.5.0 (including Popper), bootstrap-select 1.13.14, DataTables 1.10.20, bootstrap-treeview 1.2.0, and Ace 1.23.1. The deployed `www/vendor/licenses` directory contains their licenses.
+    * To build offline, pre-populate CMake's FetchContent cache or supply extracted packages using `FETCHCONTENT_SOURCE_DIR_ODC_WEBUI_<NAME>`, with names `JQUERY`, `BOOTSTRAP`, `BOOTSTRAP_SELECT`, `DATATABLES`, `DATATABLES_STYLE`, `TREEVIEW`, and `ACE`. Source overrides are trusted local inputs and are not hash-verified by CMake. Update versions and archive hashes together, then test all WebUI pages and dynamically loaded editor assets.
 * ModbusPort: libmodbus http://libmodbus.org/
     * available in most linux repos (try install libmodbus-dev or libmodbus-devel)
     * download and build yourself for windows - or search the net for binaries

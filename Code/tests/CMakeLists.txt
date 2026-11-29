@@ -20,6 +20,12 @@
 add_subdirectory(ODC_tests)
 add_subdirectory(C_API_tests)
 
+if(WEBUI)
+add_test(NAME CTEST_WebUI_assets
+	COMMAND ${CMAKE_COMMAND} "-DWEB_ROOT=$<TARGET_FILE_DIR:WebUI>/www"
+		-P "${CMAKE_SOURCE_DIR}/Code/Plugins/WebUI/check-web-assets.cmake")
+endif()
+
 if(DNP3PORT)
 add_subdirectory(DNP3Port_tests)
 endif()

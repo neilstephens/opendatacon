@@ -24,9 +24,16 @@ file(GLOB ${PROJECT_NAME}_SRC *.cpp *.h *.def)
 add_plugin_library(${PROJECT_NAME} ${${PROJECT_NAME}_SRC})
 target_link_libraries(${PROJECT_NAME} simple-web-server)
 
+include(web-assets.cmake)
+
+# Installation does not require the copy-www-files build target to have run.
 install(DIRECTORY "www" DESTINATION ".")
+install(DIRECTORY "${WEBUI_VENDOR_DIR}/" DESTINATION "www/vendor")
 
+# Keep the build-tree web root next to the plugin, including for multi-config builds.
 add_custom_target(copy-www-files ALL
-	COMMAND cmake -E copy_directory "${CMAKE_SOURCE_DIR}/Code/Plugins/WebUI/www" ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/www
+	COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/www" "$<TARGET_FILE_DIR:WebUI>/www"
+	COMMAND ${CMAKE_COMMAND} -E copy_directory "${WEBUI_VENDOR_DIR}" "$<TARGET_FILE_DIR:WebUI>/www/vendor"
+	VERBATIM
 )
-
+add_dependencies(WebUI copy-www-files)
