@@ -23,6 +23,7 @@
  *  Created on: 18/06/2023
  *      Author: Neil Stephens
  */
+#include "UtilWrappers.h"
 #include <whereami++.h>
 #include <Lua/CLua.h>
 #include <opendatacon/util.h>
@@ -84,8 +85,7 @@ void PushJSON(lua_State* const L, const Json::Value& JSON)
 	return;
 }
 
-Json::Value JSONFromLua(lua_State* const L, int idx, bool asKey = false);
-Json::Value JSONFromTable(lua_State* const L, int idx)
+Json::Value JSONFromTable(lua_State* const L, int idx, lua_Integer maxDepth)
 {
 	if(idx < 0)
 		idx = lua_gettop(L) + (idx+1);
@@ -103,8 +103,8 @@ Json::Value JSONFromTable(lua_State* const L, int idx)
 	while (lua_next(L, idx) != 0)
 	{
 		isArr = ((isArr || arr_idx == 1) && lua_isinteger(L,-2) && lua_tointeger(L,-2) == arr_idx);
-		keys.push_back(JSONFromLua(L,-2,true).asString());
-		vals.push_back(JSONFromLua(L,-1));
+		keys.push_back(JSONFromLua(L,-2,true,maxDepth).asString());
+		vals.push_back(JSONFromLua(L,-1,false,maxDepth));
 		lua_pop(L,1);
 		arr_idx++;
 	}
@@ -130,7 +130,7 @@ std::string ToString(const void* ptr)
 	return oss.str();
 }
 
-Json::Value JSONFromLua(lua_State* const L, int idx, bool asKey)
+Json::Value JSONFromLua(lua_State* const L, int idx, bool asKey, lua_Integer maxDepth)
 {
 	if(idx < 0)
 		idx = lua_gettop(L) + (idx+1);
@@ -161,7 +161,9 @@ Json::Value JSONFromLua(lua_State* const L, int idx, bool asKey)
 		{
 			if(asKey)
 				return "LUA_TTABLE_"+ToString(lua_topointer(L,idx));
-			return JSONFromTable(L,idx);
+			if(maxDepth <= 0 || !lua_checkstack(L,2))
+				return "ERROR_MAX_DEPTH";
+			return JSONFromTable(L,idx,maxDepth-1);
 		}
 		case LUA_TLIGHTUSERDATA:
 			return "LUA_TLIGHTUSERDATA_"+ToString(lua_topointer(L,idx));
@@ -301,6 +303,14 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 				lua_pushnil(L);
 				return 1;
 			}
+			// Each nested object can need a table and a key on the Lua stack.
+			if(!lua_checkstack(L,2 * (JSONReader["stackLimit"].asInt()+1)))
+			{
+				if(auto log = odc::spdlog_get(logname))
+					log->error("{}: DecodeJSON() could not reserve Lua stack space.",name);
+				lua_pushnil(L);
+				return 1;
+			}
 			PushJSON(L,JSON);
 			return 1;
 		},2);
@@ -309,7 +319,8 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 	//EncodeJSON - wouldn't be nice to provide decode without encode
 	lua_pushcfunction(L, [](lua_State* const L) -> int
 		{
-			auto json = JSONFromLua(L,1);
+			auto maxDepth = lua_isinteger(L,2) && lua_tointeger(L,2) >= 0 ? lua_tointeger(L,2) : JSON_DEFAULT_MAX_DEPTH;
+			auto json = JSONFromLua(L,1,false,maxDepth);
 
 			Json::StreamWriterBuilder wbuilder;
 			lua_getglobal(L,"PrettyPrintJSON");

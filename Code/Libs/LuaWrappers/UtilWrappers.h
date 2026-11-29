@@ -37,5 +37,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 	const std::string& Name,
 	const std::string& LogName);
 void PushJSON(lua_State* const L, const Json::Value& JSON);
+inline constexpr lua_Integer JSON_DEFAULT_MAX_DEPTH = 128;
+Json::Value JSONFromLua(lua_State* const L, int idx, bool asKey = false, lua_Integer maxDepth = JSON_DEFAULT_MAX_DEPTH);
 
 #endif // UTILWRAPPERS_H
