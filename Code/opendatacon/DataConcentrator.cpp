@@ -28,6 +28,7 @@
 #include "NullPort.h"
 #include "CAPI/C_Port.h"
 #include "CAPI/C_UI.h"
+#include "CAPI/C_Transform.h"
 #include <opendatacon/IOTypesJSON.h>
 #include <opendatacon/asio.h>
 #include <opendatacon/asio_syslog_spdlog_sink.h>
@@ -201,7 +202,7 @@ void DataConcentrator::PrepInterface(std::shared_ptr<IUI> interface)
 			return IUIResponder::GenerateResult("Initiated");
 		}
 		,"Reload config file(s). Detects changed or new Ports, Connectors and log levels. Usage: reload_config [<optional_filename> <optional_delay_override>]");
-	interface->AddCommand("version",[] (std::stringstream& ss) -> Json::Value
+	interface->AddCommand("version",[this] (std::stringstream& ss) -> Json::Value
 		{
 			std::istringstream ss_submodules(odc::submodules_version_string());
 			Json::CharReaderBuilder JSONReader;
@@ -212,6 +213,18 @@ void DataConcentrator::PrepInterface(std::shared_ptr<IUI> interface)
 			res["Release"] = odc::version_string();
 			res["Submodules"] = json_submodules;
 			res["Running config"] = odc::GetConfigVersion();
+			auto& modules = res["CAPIModules"] = Json::Value(Json::objectValue);
+			for(const auto& port : DataPorts)
+				if(auto cPort = dynamic_cast<odc::C_Port*>(port.second.get()))
+					cPort->AddModuleVersion(modules);
+			for(const auto& ui : Interfaces)
+				if(auto cUI = dynamic_cast<odc::C_UI*>(ui.second.get()))
+					cUI->AddModuleVersion(modules);
+			for(const auto& connector : DataConnectors)
+				for(const auto& sender : connector.second->SenderTransforms)
+					for(const auto& transform : sender.second)
+						if(auto cTransform = dynamic_cast<odc::C_Transform*>(transform.get()))
+							cTransform->AddModuleVersion(modules);
 
 			return res;
 

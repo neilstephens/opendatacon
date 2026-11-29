@@ -216,6 +216,7 @@ TEST_CASE("C_API - mock_c_port direct calls")
 	auto ver = odc_c_api_version();
 	REQUIRE(ver != nullptr);
 	REQUIRE(std::string(ver) == "1.0");
+	REQUIRE(std::string(odc_module_version()) == "0.3.2");
 
 	// Create port
 	void* inst = odc_port_create("TestType", "TestPort");
@@ -287,6 +288,46 @@ TEST_CASE("C_API - C_Port wrapper lifecycle")
 	REQUIRE(port->GetType() == "MockC");
 
 	TestTearDown();
+}
+
+// ---------------------------------------------------------------------------
+//  C API module version reporting
+// ---------------------------------------------------------------------------
+
+TEST_CASE("C_API - module release versions are keyed by library")
+{
+	TestSetup();
+	{
+		auto self = GetCurrentModule();
+		REQUIRE(self != nullptr);
+		auto overrides = Json::Value(Json::objectValue);
+
+		auto port1 = std::make_shared<odc::C_Port>("MockC", "VersionPort1", "conf.json", overrides, self, "MockLib");
+		auto port2 = std::make_shared<odc::C_Port>("MockC", "VersionPort2", "conf.json", overrides, self, "MockLib");
+		auto transform = std::make_shared<odc::C_Transform>("MockTx", "VersionTransform", Json::objectValue, self, "MockLib");
+		auto ui = std::make_shared<odc::C_UI>("MockUI", "VersionUI", "conf.json", overrides, self, "MockLib");
+
+		Json::Value modules(Json::objectValue);
+		port1->AddModuleVersion(modules);
+		port2->AddModuleVersion(modules);
+		transform->AddModuleVersion(modules);
+		ui->AddModuleVersion(modules);
+		CHECK(modules.size() == 1);
+		CHECK(modules["MockLib"] == "0.3.2");
+	}
+	TestTearDown();
+}
+
+TEST_CASE("C_API - module without release version reports unknown")
+{
+	auto legacyLibrary = LoadModule(LEGACY_C_API_LIBRARY);
+	REQUIRE(legacyLibrary != nullptr);
+	odc::CAPIModuleVersion legacy("LegacyLib");
+	legacy.Read(legacyLibrary);
+	UnLoadModule(legacyLibrary);
+	Json::Value modules(Json::objectValue);
+	legacy.AddTo(modules);
+	CHECK(modules["LegacyLib"] == "unknown");
 }
 
 // ---------------------------------------------------------------------------

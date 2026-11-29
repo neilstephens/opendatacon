@@ -38,6 +38,7 @@ C_Transform::C_Transform(const std::string& aType, const std::string& aName,
 	Transform(aName, params),
 	Type(aType),
 	ModuleLog(aLoggerName.empty() ? aType : aLoggerName),
+	ModuleVersion(aLoggerName.empty() ? aType : aLoggerName),
 	c_inst(nullptr),
 	p_create(nullptr), p_destroy(nullptr),
 	p_enable(nullptr), p_disable(nullptr), p_event(nullptr)
@@ -89,6 +90,7 @@ C_Transform::C_Transform(const std::string& aType, const std::string& aName,
 
 	c_inst = p_create(aName.c_str(), params_str.c_str());
 	C_Transform_instances[c_inst] = this;
+	ModuleVersion.Read(lib_handle);
 }
 
 C_Transform::~C_Transform()

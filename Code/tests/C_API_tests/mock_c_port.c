@@ -65,6 +65,11 @@ const char* odc_c_api_version(void)
 	return "1.0";
 }
 
+const char* odc_module_version(void)
+{
+	return "0.3.2";
+}
+
 void* odc_port_create(const char* type, const char* name)
 {
 	struct mock_port_state* state = (struct mock_port_state*)calloc(1, sizeof(struct mock_port_state));

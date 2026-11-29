@@ -30,6 +30,7 @@
 #include <future>
 #include <opendatacon/DataPort.h>
 #include <opendatacon/odc_c_api.h>
+#include "CAPI/C_ModuleVersions.h"
 #include <opendatacon/LogHelpers.h>
 #include <opendatacon/Platform.h>
 #include <opendatacon/MergeJsonConf.h>
@@ -86,6 +87,7 @@ public:
 	void* GetCInst() const { return c_inst; }
 	const std::string& GetConfigStr() const { return configJSONstr; }
 	const std::string& GetType() const { return Type; }
+	void AddModuleVersion(Json::Value& modules) const { ModuleVersion.AddTo(modules); }
 
 	const Json::Value GetStatistics() const override
 	{
@@ -126,6 +128,7 @@ private:
 
 	std::string Type;
 	LogHelpers ModuleLog; //logger for messages from the C library (odc_Log)
+	CAPIModuleVersion ModuleVersion;
 	Json::Value configJSON;
 	std::string configJSONstr;
 	void* c_inst;

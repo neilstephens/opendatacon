@@ -39,6 +39,7 @@ C_UI::C_UI(const std::string& aType, const std::string& aName,
 	const std::string& aLoggerName):
 	Type(aType),
 	ModuleLog(aLoggerName.empty() ? aType : aLoggerName),
+	ModuleVersion(aLoggerName.empty() ? aType : aLoggerName),
 	c_inst(nullptr),
 	p_create(nullptr), p_destroy(nullptr),
 	p_build(nullptr), p_enable(nullptr), p_disable(nullptr)
@@ -90,6 +91,7 @@ C_UI::C_UI(const std::string& aType, const std::string& aName,
 
 	c_inst = p_create(aName.c_str(), aConfFilename.c_str(), overrides_str.c_str());
 	C_UI_instances[c_inst] = this;
+	ModuleVersion.Read(lib_handle);
 }
 
 C_UI::~C_UI()

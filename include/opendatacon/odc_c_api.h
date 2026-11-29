@@ -24,6 +24,11 @@ extern "C" {
 /* ------------------------------------------------------------------ */
 const char* odc_c_api_version(void);
 
+/* Optional module release version, for display in the version UI command.
+   If omitted (or if it returns NULL), the host reports "unknown".
+   The returned string must remain valid while the library is loaded. */
+const char* odc_module_version(void);
+
 /* ------------------------------------------------------------------ */
 /*  Enums — values pinned to match odc::EventType etc.                */
 /* ------------------------------------------------------------------ */

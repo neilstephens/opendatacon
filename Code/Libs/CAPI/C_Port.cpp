@@ -61,6 +61,7 @@ C_Port::C_Port(const std::string& aType, const std::string& aName,
 	DataPort(aName, aConfFilename, aConfOverrides),
 	Type(aType),
 	ModuleLog(aLoggerName.empty() ? aType+"Port" : aLoggerName),
+	ModuleVersion(aLoggerName.empty() ? aType+"Port" : aLoggerName),
 	c_inst(nullptr),
 	p_create(nullptr), p_destroy(nullptr),
 	p_build(nullptr), p_enable(nullptr), p_disable(nullptr),
@@ -117,6 +118,7 @@ C_Port::C_Port(const std::string& aType, const std::string& aName,
 	C_Port_instances[c_inst] = this;
 
 	ProcessFile();
+	ModuleVersion.Read(lib_handle);
 }
 
 C_Port::~C_Port()

@@ -884,15 +884,24 @@ opendatacon detects a library as using the C API if it exports an appropiate ver
 // Function to querie the C API version targeted by the library.
 const char* odc_c_api_version(void);
 ```
-It should simply return the version defined in the API header (ODC_C_API_VERSION) :
+It should simply return the version defined in the API header (ODC_C_API_VERSION):
 ```c
 // All modules targeting the opendatacon C API should implement this:
 const char* odc_c_api_version(void)
 {
-    static const char * ver = ODC_C_API_VERSION;
-    return ver;
+    return ODC_C_API_VERSION;
 }
 ```
+
+This is the **C API ABI version**, not the module's release version. A module may optionally export `odc_module_version()` to have its release version included in the `version` UI command:
+```c
+// Optional; omit this symbol to report the module release version as "unknown".
+const char* odc_module_version(void)
+{
+    return "2.4.1";
+}
+```
+The returned release-version string must remain valid while the library is loaded. The `version` command returns `CAPIModules` as an object mapping each configured library name to its release version. Multiple instances using the same library name appear once. Libraries without the optional symbol remain supported and report `"unknown"`.
 
 ### Port module — required symbols
 
