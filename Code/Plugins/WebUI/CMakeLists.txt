@@ -33,6 +33,7 @@ install(DIRECTORY "${WEBUI_VENDOR_DIR}/" DESTINATION "www/vendor")
 # Keep the build-tree web root next to the plugin, including for multi-config builds.
 add_custom_target(copy-www-files ALL
 	COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/www" "$<TARGET_FILE_DIR:WebUI>/www"
+	COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:WebUI>/www/vendor"
 	COMMAND ${CMAKE_COMMAND} -E copy_directory "${WEBUI_VENDOR_DIR}" "$<TARGET_FILE_DIR:WebUI>/www/vendor"
 	VERBATIM
 )

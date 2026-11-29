@@ -22,11 +22,8 @@ endforeach()
 foreach(_asset
 	vendor/ace/mode-lua.js vendor/ace/theme-cloud9_night.js
 	vendor/ace/worker-lua.js vendor/ace/ext-searchbox.js
-	vendor/datatables/images/sort_asc.png vendor/datatables/images/sort_asc_disabled.png
-	vendor/datatables/images/sort_both.png vendor/datatables/images/sort_desc.png
-	vendor/datatables/images/sort_desc_disabled.png
 	vendor/licenses/jquery.txt vendor/licenses/bootstrap.txt vendor/licenses/popper.txt
-	vendor/licenses/bootstrap-select.txt vendor/licenses/datatables.txt
+	vendor/licenses/datatables.txt
 	vendor/licenses/datatables-style.txt vendor/licenses/bootstrap-treeview.txt
 	vendor/licenses/ace.txt)
 	if(NOT EXISTS "${WEB_ROOT}/${_asset}")

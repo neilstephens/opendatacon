@@ -37,19 +37,19 @@
 
     <div class="alert alert-info clearfix">
       <a href="#" class="alert-link"></a>
-      <button type="button" class="btn btn-primary float-right" onclick="go_to_tabular()">Tabular</button>
+      <button type="button" class="btn btn-primary float-end" onclick="go_to_tabular()">Tabular</button>
     </div>
 
     <div class="container">
       <div class="alert alert-info clearfix">
-        <button type="button" class="btn btn-primary btn-lg btn-block" onclick="go_to_command_control()">Command Control</button>
+        <button type="button" class="btn btn-primary btn-lg w-100" onclick="go_to_command_control()">Command Control</button>
       </div>
     </div>
     <br>
 
     <div class="container">
       <div class="alert alert-info clearfix">
-        <button type="button" class="btn btn-primary btn-lg btn-block" onclick="go_to_lua_control()">Lua UI Commander</button>
+        <button type="button" class="btn btn-primary btn-lg w-100" onclick="go_to_lua_control()">Lua UI Commander</button>
       </div>
     </div>
     <br>
@@ -76,7 +76,7 @@
     <div class="container">
       <div class="row">
         <div class="col-sm-12">
-          <div class="form-group">
+          <div class="mb-3">
             <label for="text_reload_conf">Reload Configuration File:</label>
             <input type="text" class="form-control" id="text_reload_conf" name="reload_conf">
           </div>
@@ -111,11 +111,11 @@
           if (cmd == null) {
               document.getElementById("short_text_modal_title").innerHTML="Opendatacon Commands"
               document.getElementById("short_text_modal_data").innerHTML="Please select from the opendatacon commands to execute";
-              $('#short_text_modal').modal('show');
+              bootstrap.Modal.getOrCreateInstance(document.getElementById('short_text_modal')).show();
           } else if (cmd == "shutdown") {
               document.getElementById("short_text_modal_title").innerHTML="Shutdown"
               document.getElementById("short_text_modal_data").innerHTML="System is going to shutdown";
-              $('#short_text_modal').modal('show');
+              bootstrap.Modal.getOrCreateInstance(document.getElementById('short_text_modal')).show();
 
               const url = "/RootCommand " + cmd;
               $.post(url, {})
@@ -129,19 +129,19 @@
 
                       document.getElementById("short_text_modal_title").innerHTML="Version"
                       document.getElementById("short_text_modal_data").innerHTML=result;
-                      $('#short_text_modal').modal('show');
+                      bootstrap.Modal.getOrCreateInstance(document.getElementById('short_text_modal')).show();
                   });
           } else {
-              $('#log_levels_modal').modal('show');
+              bootstrap.Modal.getOrCreateInstance(document.getElementById('log_levels_modal')).show();
 
-              $("#log_levels_modal").on("hidden.bs.modal", function () {
+              document.getElementById('log_levels_modal').addEventListener('hidden.bs.modal', function () {
                   var log_level = window.localStorage.getItem("log_level");
                   const url = "/RootCommand set_loglevel tcp_web_ui " + log_level;
                   $.post(url, {})
                       .done(function(data) {
                           console.log("Set log level success for == " + url);
                       });
-              });
+              }, { once: true });
           }
       }
 
@@ -156,21 +156,21 @@
       function go_to_command_control() {
           document.getElementById("command_control_src").src = "command_control.html";
           document.getElementById("command_control_modal_title").innerHTML="Command Control";
-          $('#command_control_modal').modal('show');
+          bootstrap.Modal.getOrCreateInstance(document.getElementById('command_control_modal')).show();
 
-          $("#command_control_modal").on("hidden.bs.modal", function () {
+          document.getElementById('command_control_modal').addEventListener('hidden.bs.modal', function () {
               location.reload();
-          });
+          }, { once: true });
       }
 
       function go_to_lua_control() {
           document.getElementById("lua_control_src").src = "lua_control.html";
           document.getElementById("lua_control_modal_title").innerHTML="Lua Control";
-          $('#lua_control_modal').modal('show');
+          bootstrap.Modal.getOrCreateInstance(document.getElementById('lua_control_modal')).show();
 
-          $("#lua_control_modal").on("hidden.bs.modal", function () {
+          document.getElementById('lua_control_modal').addEventListener('hidden.bs.modal', function () {
               location.reload();
-          });
+          }, { once: true });
       }
 
       function execute_reload_config() {
