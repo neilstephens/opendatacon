@@ -42,6 +42,7 @@ public:
 
 	const Json::Value GetCurrentState() const override;
 	const Json::Value GetStatistics() const override;
+	const Json::Value GetStatus() const override;
 
 	void Enable() override
 	{

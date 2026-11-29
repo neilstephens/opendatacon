@@ -92,6 +92,12 @@ public:
 				auto info = FindTransform(params, error);
 				return info ? info->transform->GetStatistics() : IUIResponder::GenerateResult(error);
 			}, "Returns a transform's statistics; select by name or #index");
+		this->AddCommand("TransformStatus", [this](const ParamCollection &params) -> Json::Value
+			{
+				std::string error;
+				auto info = FindTransform(params, error);
+				return info ? info->transform->GetStatus() : IUIResponder::GenerateResult(error);
+			}, "Returns a transform's status; select by name or #index");
 		this->AddCommand("Status", [this](const ParamCollection &params) -> const Json::Value
 			{
 				if (auto target = GetTarget(params))

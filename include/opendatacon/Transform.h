@@ -47,12 +47,14 @@ public:
 		AddCommand("Configuration", [this](const ParamCollection&) { return GetConfiguration(); }, "Returns the transform parameters");
 		AddCommand("CurrentState", [this](const ParamCollection&) { return GetCurrentState(); }, "Returns the transform's current state");
 		AddCommand("Statistics", [this](const ParamCollection&) { return GetStatistics(); }, "Returns the transform's statistics");
+		AddCommand("Status", [this](const ParamCollection&) { return GetStatus(); }, "Returns the transform's status");
 	}
 	virtual ~Transform(){}
 
 	virtual const Json::Value GetConfiguration() const { return params; }
 	virtual const Json::Value GetCurrentState() const { return Json::Value(); }
 	virtual const Json::Value GetStatistics() const { return Json::Value(); }
+	virtual const Json::Value GetStatus() const { return Json::Value(); }
 
 	virtual void Enable() {}
 	virtual void Disable() {}

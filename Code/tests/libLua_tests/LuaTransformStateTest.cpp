@@ -25,6 +25,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <thread>
 
 TEST_CASE("LuaTransform UI snapshot")
@@ -52,6 +53,11 @@ end
 function GetStatistics()
   return { events = count }
 end
+if odc.Parameters.StatusMode == 'error' then
+  function GetStatus() error('status error') end
+elseif odc.Parameters.StatusMode ~= 'missing' then
+  function GetStatus() return { active = true, count = count } end
+end
 function Event(event, allow)
   count = count + 1
   allow(event)
@@ -77,8 +83,15 @@ end
 	CHECK(initial["first"]["value"] == 5);
 	CHECK(initial["second"]["value"] == 5);
 	CHECK(tx->GetStatistics()["events"] == 0);
+	CHECK(tx->GetStatus()["active"].asBool());
+	CHECK(tx->ExecuteCommand("Status",{})["count"] == 0);
 	std::atomic<int> completed{0};
-	auto allow = std::make_shared<std::function<void(std::shared_ptr<odc::EventInfo>)>>([&](auto){ ++completed; });
+	std::atomic_bool recursive_status_null{true};
+	auto allow = std::make_shared<std::function<void(std::shared_ptr<odc::EventInfo>)>>([&](auto)
+		{
+			if(!tx->GetStatus().isNull()) recursive_status_null = false;
+			++completed;
+		});
 	auto send = [&](int i)
 			{
 				auto event = std::make_shared<odc::EventInfo>(odc::EventType::Analog);
@@ -117,7 +130,37 @@ end
 	reader.join();
 	CHECK_FALSE(inconsistent);
 	REQUIRE(completed == 100);
+	CHECK(recursive_status_null);
 	CHECK(tx->GetCurrentState()["count"] == 100);
 	CHECK(tx->GetStatistics()["events"] == 100);
+	CHECK(tx->GetStatus()["count"] == 100);
+	params["StatusMode"] = "missing";
+	std::unique_ptr<odc::Transform,decltype(destroy)> missing(make("MissingStatus",params),destroy);
+	REQUIRE(missing);
+	CHECK(missing->GetStatus().isNull());
+	params["StatusMode"] = "error";
+	std::unique_ptr<odc::Transform,decltype(destroy)> failing(make("FailingStatus",params),destroy);
+	REQUIRE(failing);
+	CHECK(failing->GetStatus().isNull());
+	CHECK(failing->GetStatus().isNull());
+	CHECK(failing->GetCurrentState()["count"] == 0);
+
+	// Hold the Lua strand past the timeout, then let the queued query finish.
+	std::promise<void> entered, release;
+	auto entered_future = entered.get_future();
+	auto release_future = release.get_future().share();
+	auto blocked_allow = std::make_shared<std::function<void(std::shared_ptr<odc::EventInfo>)>>([&](auto)
+		{
+			entered.set_value();
+			release_future.wait();
+		});
+	auto event = std::make_shared<odc::EventInfo>(odc::EventType::Analog);
+	event->SetPayload<odc::EventType::Analog>(1.0);
+	tx->Event(event,blocked_allow);
+	const bool strand_held = entered_future.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+	CHECK(strand_held);
+	if(strand_held) CHECK(tx->GetStatus().isNull());
+	release.set_value();
+	CHECK(tx->GetStatus()["count"] == 101);
 	tx->Disable();
 }

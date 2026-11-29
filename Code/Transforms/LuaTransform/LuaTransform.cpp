@@ -42,6 +42,11 @@ const Json::Value LuaTransform::GetStatistics() const
 	return GetLuaValue("GetStatistics");
 }
 
+const Json::Value LuaTransform::GetStatus() const
+{
+	return GetLuaValue("GetStatus");
+}
+
 Json::Value LuaTransform::GetLuaValue(const char* function) const
 {
 	if(pLuaSyncStrand->running_in_this_thread() || pIOS->stopped())

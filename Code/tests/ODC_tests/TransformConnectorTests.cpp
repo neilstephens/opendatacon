@@ -190,6 +190,7 @@ TEST_CASE("Connector transform UI queries")
 		CHECK(ui.Run(connectors,"TransformList","ConA")["ConA"].size() == 3);
 		args["Transform"] = "Shared";
 		CHECK(connectors.ExecuteCommand("TransformCurrentState",args)["RESULT"].asString().find("Ambiguous") != std::string::npos);
+		CHECK(connectors.ExecuteCommand("TransformStatus",args)["RESULT"].asString().find("Ambiguous") != std::string::npos);
 		args["TransformIndex"] = "0";
 		auto conf = connectors.ExecuteCommand("TransformConfiguration",args);
 		CHECK(conf["Index"].asUInt() == 0);
@@ -197,6 +198,8 @@ TEST_CASE("Connector transform UI queries")
 		CHECK(conf["Parameters"]["Offset"] == 2);
 		CHECK(connectors.ExecuteCommand("TransformCurrentState",args).isNull());
 		CHECK(connectors.ExecuteCommand("TransformStatistics",args).isNull());
+		CHECK(connectors.ExecuteCommand("TransformStatus",args).isNull());
+		CHECK(connectors["ConA"]->GetTransforms()[0].transform->ExecuteCommand("Status",{}).isNull());
 		args.erase("TransformIndex");
 		args.erase("Transform");
 		args["0"] = "#1";
@@ -207,6 +210,7 @@ TEST_CASE("Connector transform UI queries")
 		CHECK(connectors.ExecuteCommand("TransformConfiguration",args)["Sender"] == "P2");
 		args["Transform"] = "missing";
 		CHECK(connectors.ExecuteCommand("TransformCurrentState",args)["RESULT"] == "Bad parameter: transform not found");
+		CHECK(connectors.ExecuteCommand("TransformStatus",args)["RESULT"] == "Bad parameter: transform not found");
 		args["Target"] = "missing";
 		CHECK(connectors.ExecuteCommand("TransformList",args)["RESULT"] == "Bad parameter: connector not found");
 	}
@@ -230,6 +234,9 @@ end
 function GetStatistics()
   return { events = count }
 end
+function GetStatus()
+  return { active = true, count = count }
+end
 function Event(event, allow)
   count = 42
   allow(event)
@@ -246,6 +253,8 @@ end
 		TransformTestUI ui;
 		CHECK(ui.Run(connectors,"TransformCurrentState","Con Script")["Con"]["count"].asInt() == 0);
 		CHECK(ui.Run(connectors,"TransformStatistics","Con Script")["Con"]["events"].asInt() == 0);
+		CHECK(ui.Run(connectors,"TransformStatus","Con Script")["Con"]["active"].asBool());
+		CHECK(ui.Run(connectors,"TransformStatus","Con #0")["Con"]["count"].asInt() == 0);
 		std::atomic_bool completed{false};
 		auto event = std::make_shared<EventInfo>(EventType::Analog);
 		event->SetPayload<EventType::Analog>(1.0);
@@ -257,6 +266,7 @@ end
 		REQUIRE(completed);
 		CHECK(ui.Run(connectors,"TransformCurrentState","Con Script")["Con"]["count"].asInt() == 42);
 		CHECK(ui.Run(connectors,"TransformStatistics","Con Script")["Con"]["events"].asInt() == 42);
+		CHECK(ui.Run(connectors,"TransformStatus","Con Script")["Con"]["count"].asInt() == 42);
 		// Replacing a connector cannot leave a stale transform UI entry.
 		connectors["Con"].reset();
 		connectors["Con"] = std::make_shared<DataConnector>("Con","",Json::Value());
