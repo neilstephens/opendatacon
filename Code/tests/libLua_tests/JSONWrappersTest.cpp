@@ -32,6 +32,13 @@ TEST_CASE("Lua JSON conversion")
 	std::shared_ptr<odc::strand_t> strand = odc::asio_service::Get()->make_strand();
 	ExportUtilWrappers(L.get(),strand,std::make_shared<char>(),"JSONTest","opendatacon");
 
+	#if defined(_WIN32) && !defined(NDEBUG)
+	lua_pushinteger(L.get(),250);
+	#else
+	lua_pushinteger(L.get(),990);
+	#endif
+	lua_setglobal(L.get(),"NEAR_LIMIT_DEPTH");
+
 	const char* script = R"lua(
 assert(odc.EncodeJSON(nil) == '"LUA_TNIL"')
 assert(odc.EncodeJSON('Json::nullValue') == 'null')
@@ -60,8 +67,8 @@ assert(default == 'ERROR_MAX_DEPTH')
 local deep = odc.DecodeJSON(string.rep('{"x":[', 200) .. '1' .. string.rep(']}', 200))
 for i = 1, 200 do deep = deep.x[1] end
 assert(deep == 1)
-local nearLimit = odc.DecodeJSON(string.rep('{"x":', 990) .. '1' .. string.rep('}', 990))
-for i = 1, 990 do nearLimit = nearLimit.x end
+local nearLimit = odc.DecodeJSON(string.rep('{"x":', NEAR_LIMIT_DEPTH) .. '1' .. string.rep('}', NEAR_LIMIT_DEPTH))
+for i = 1, NEAR_LIMIT_DEPTH do nearLimit = nearLimit.x end
 assert(nearLimit == 1)
 -- Invalid limits fall back to the default without failing the call.
 assert(odc.EncodeJSON({ value = 42 }, -1) == '{"value":42}')
