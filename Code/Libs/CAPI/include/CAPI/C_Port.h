@@ -27,6 +27,7 @@
 #ifndef C_PORT_H
 #define C_PORT_H
 
+#include <chrono>
 #include <future>
 #include <opendatacon/DataPort.h>
 #include <opendatacon/odc_c_api.h>
@@ -91,31 +92,36 @@ public:
 
 	const Json::Value GetStatistics() const override
 	{
-		auto p = std::make_shared<std::promise<Json::Value>>();
-		auto f = p->get_future();
-		pSyncStrand->post([this,p,h{handler_tracker}](){p->set_value(GetStatistics_());});
-		return f.get();
+		return GetValue([this](){return GetStatistics_();});
 	}
 
 	const Json::Value GetCurrentState() const override
 	{
-		auto p = std::make_shared<std::promise<Json::Value>>();
-		auto f = p->get_future();
-		pSyncStrand->post([this,p,h{handler_tracker}](){p->set_value(GetCurrentState_());});
-		return f.get();
+		return GetValue([this](){return GetCurrentState_();});
 	}
 
 	const Json::Value GetStatus() const override
 	{
-		auto p = std::make_shared<std::promise<Json::Value>>();
-		auto f = p->get_future();
-		pSyncStrand->post([this,p,h{handler_tracker}](){p->set_value(GetStatus_());});
-		return f.get();
+		return GetValue([this](){return GetStatus_();});
 	}
 
 private:
 	mutable std::shared_ptr<void> handler_tracker = std::make_shared<char>();
 	mutable std::shared_ptr<odc::strand_t> pSyncStrand = pIOS->make_strand();
+
+	template<typename F>
+	Json::Value GetValue(F&& getter) const
+	{
+		if(pSyncStrand->running_in_this_thread() || pIOS->stopped())
+			return Json::Value();
+
+		auto p = std::make_shared<std::promise<Json::Value>>();
+		auto f = p->get_future();
+		pSyncStrand->dispatch([p,getter{std::forward<F>(getter)},h{handler_tracker}](){p->set_value(getter());});
+		if(f.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
+			return Json::Value();
+		return f.get();
+	}
 
 	void Enable_();
 	void Disable_();
