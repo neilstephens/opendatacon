@@ -25,6 +25,7 @@
 #include <opendatacon/TemplateTranslation.h>
 #include <opendatacon/CBORTranslation.h>
 #include <catch.hpp>
+#include <limits>
 #include <string>
 
 using namespace odc;
@@ -173,6 +174,28 @@ TEST_CASE(SUITE("CBOR round trip"))
 	auto event = MakeAnalog(21, -5.25);
 	auto bytes = pSer->Serialise(event, "Sender", {});
 	CheckSameEvent(des.Deserialise(bytes.data(), bytes.size(), KeyContext()), event);
+}
+
+TEST_CASE(SUITE("CBOR signed integer payloads round trip"))
+{
+	TranslationConfig config;
+	auto pSer = std::make_shared<const CBORSerialiser>(DefaultCBORStructure(), config);
+	CBORDeserialiser des(pSer, config);
+
+	const auto RoundTrip = [&](auto et, auto payload)
+				     {
+					     auto event = std::make_shared<EventInfo>(et.value, 3, "SrcPort", QualityFlags::ONLINE, 1700000000123);
+					     event->template SetPayload<et.value>(std::move(payload));
+					     auto bytes = pSer->Serialise(event, "Sender", {});
+					     CheckSameEvent(des.Deserialise(bytes.data(), bytes.size(), KeyContext()), event);
+				     };
+
+	for(int16_t v : {int16_t(0), int16_t(1), int16_t(-1), std::numeric_limits<int16_t>::max(), std::numeric_limits<int16_t>::min()})
+		RoundTrip(std::integral_constant<EventType,EventType::AnalogOutputInt16>{}, AO16{v, CommandStatus::SUCCESS});
+	for(int32_t v : {int32_t(0), int32_t(1), int32_t(-1), std::numeric_limits<int32_t>::max(), std::numeric_limits<int32_t>::min()})
+		RoundTrip(std::integral_constant<EventType,EventType::AnalogOutputInt32>{}, AO32{v, CommandStatus::SUCCESS});
+	for(int64_t v : {int64_t(0), int64_t(5000), int64_t(-5000)})
+		RoundTrip(std::integral_constant<EventType,EventType::TimeSync>{}, AbsTime_n_SysOffs{1700000000123, v});
 }
 
 TEST_CASE(SUITE("CBOR bad structure throws"))

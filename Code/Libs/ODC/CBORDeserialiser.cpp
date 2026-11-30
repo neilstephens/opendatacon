@@ -41,6 +41,26 @@ namespace
 {
 template <typename T> T PopPayloadT(cbor::cbor_bytes_cursor& cursor);
 
+//jsoncons reports non-negative CBOR integers as uint64_value and negative ones as int64_value, regardless of how they were encoded
+bool IsInteger(const staj_event& cbor_event)
+{
+	return cbor_event.event_type() == staj_event_type::int64_value || cbor_event.event_type() == staj_event_type::uint64_value;
+}
+template <typename T> T GetInteger(const staj_event& cbor_event, const char* err)
+{
+	if(cbor_event.event_type() == staj_event_type::uint64_value)
+	{
+		const auto v = cbor_event.get<uint64_t>();
+		if(v > static_cast<uint64_t>(std::numeric_limits<T>::max()))
+			throw std::out_of_range(err);
+		return static_cast<T>(v);
+	}
+	const auto v = cbor_event.get<int64_t>();
+	if(v < std::numeric_limits<T>::min() || v > std::numeric_limits<T>::max())
+		throw std::out_of_range(err);
+	return static_cast<T>(v);
+}
+
 //Function to do a preliminary check that the CBOR structure matches the encoding op
 bool ParseMatchOp(const EncodeOps& Op, const staj_event& cbor_event)
 {
@@ -131,9 +151,7 @@ bool ParseMatchOp(const EncodeOps& Op, const staj_event& cbor_event)
 		}
 		case EncodeOps::INT:
 		{
-			if(cbor_event.event_type() != staj_event_type::int64_value)
-				return false;
-			return true;
+			return IsInteger(cbor_event);
 		}
 		case EncodeOps::NULL_VAL:
 		{
@@ -358,13 +376,9 @@ template<> odc::AO16 PopPayloadT<odc::AO16>(cbor::cbor_bytes_cursor& cursor)
 	if(cbor_event.event_type() != staj_event_type::begin_array)
 		throw std::invalid_argument(err);
 	cursor.next();
-	if(cbor_event.event_type() != staj_event_type::int64_value)
+	if(!IsInteger(cbor_event))
 		throw std::invalid_argument(err);
-	//check that the value is representable in 16 bits
-	if(cbor_event.get<uint64_t>() > std::numeric_limits<int16_t>::max() ||
-	   cbor_event.get<uint64_t>() < std::numeric_limits<int16_t>::min())
-		throw std::out_of_range("Payload value is out of range for int16_t");
-	value = static_cast<int16_t>(cbor_event.get<int64_t>());
+	value = GetInteger<int16_t>(cbor_event, "Payload value is out of range for int16_t");
 	cursor.next();
 	if(cbor_event.event_type() != staj_event_type::uint64_value)
 		throw std::invalid_argument(err);
@@ -389,13 +403,9 @@ template<> odc::AO32 PopPayloadT<odc::AO32>(cbor::cbor_bytes_cursor& cursor)
 	if(cbor_event.event_type() != staj_event_type::begin_array)
 		throw std::invalid_argument(err);
 	cursor.next();
-	if(cbor_event.event_type() != staj_event_type::int64_value)
+	if(!IsInteger(cbor_event))
 		throw std::invalid_argument(err);
-	//check that the value is representable in 32 bits
-	if(cbor_event.get<uint64_t>() > std::numeric_limits<int32_t>::max() ||
-	   cbor_event.get<uint64_t>() < std::numeric_limits<int32_t>::min())
-		throw std::out_of_range("Payload value is out of range for int32_t");
-	value = static_cast<int32_t>(cbor_event.get<int64_t>());
+	value = GetInteger<int32_t>(cbor_event, "Payload value is out of range for int32_t");
 	cursor.next();
 	if(cbor_event.event_type() != staj_event_type::uint64_value)
 		throw std::invalid_argument(err);
@@ -508,14 +518,21 @@ template<> odc::AbsTime_n_SysOffs PopPayloadT<odc::AbsTime_n_SysOffs>(cbor::cbor
 {
 	odc::AbsTime_n_SysOffs ret;
 	auto& cbor_event = cursor.current();
+	//expect ' [ uint64 , int64 ] '
+	const auto err = "Payload is not an array of two values: [ uint64 ms since epoch , int64 ms offset ]";
+	if(cbor_event.event_type() != staj_event_type::begin_array)
+		throw std::invalid_argument(err);
+	cursor.next();
 	if(cbor_event.event_type() != staj_event_type::uint64_value)
-		throw std::invalid_argument("Payload is not a timestamp (uint64 ms since epoch)");
+		throw std::invalid_argument(err);
 	ret.first = cbor_event.get<std::uint64_t>();
 	cursor.next();
-	auto& cbor_event2 = cursor.current();
-	if(cbor_event2.event_type() != staj_event_type::int64_value)
-		throw std::invalid_argument("Payload is not a time offset (int64 ms)");
-	ret.second = cbor_event2.get<std::int64_t>();
+	if(!IsInteger(cbor_event))
+		throw std::invalid_argument(err);
+	ret.second = GetInteger<std::int64_t>(cbor_event, "Payload time offset is out of range for int64_t");
+	cursor.next();
+	if(cbor_event.event_type() != staj_event_type::end_array)
+		throw std::invalid_argument(err);
 	cursor.next();
 	return ret;
 }
