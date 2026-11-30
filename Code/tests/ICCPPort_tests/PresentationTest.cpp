@@ -323,7 +323,7 @@ TEST_CASE(SUITE("Decode requirements and default context name"))
 TEST_CASE(SUITE("Decode rejects malformed connect presentations"))
 {
 	std::string trailing = std::string(TypicalCP) + " 00";
-	for(const std::string bad : {
+	for(const std::string& bad : {
 		std::string(""),
 		std::string("30 00"),                                                                   //not a SET
 		trailing,                                                                               //trailing octet

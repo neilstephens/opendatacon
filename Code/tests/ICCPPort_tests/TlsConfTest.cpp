@@ -101,7 +101,7 @@ TEST_CASE(SUITE("an ICCP port configuration gets the ICCP defaults and the Legac
 			};
 
 	//no TLS section, a disabled one, and the explicit "Default" preset: the ICCP default lists, nothing else changed
-	for(const std::string json : {std::string(), std::string(R"({"Enabled": false})"), std::string(R"({"Enabled": false, "Compatibility": "Default"})")})
+	for(const std::string& json : {std::string(), std::string(R"({"Enabled": false})"), std::string(R"({"Enabled": false, "Compatibility": "Default"})")})
 	{
 		INFO(json);
 		const TlsConf c = load(json);

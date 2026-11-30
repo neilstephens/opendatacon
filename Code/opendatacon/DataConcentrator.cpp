@@ -1810,7 +1810,7 @@ bool DataConcentrator::ReloadConfig(const std::string &filename, const size_t di
 		{
 			result_prom.set_value(0);
 		});
-	result.get(); //wait
+	result.wait();
 
 	Log.Debug("DataConcentrator::ReloadConfig() Disable + ReloadDelay : {}ms", msSinceEpoch() - before);
 	before = msSinceEpoch();

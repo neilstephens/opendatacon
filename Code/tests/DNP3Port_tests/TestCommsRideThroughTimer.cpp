@@ -378,7 +378,7 @@ TEST_CASE(SUITE("Random"))
 	for(int i=0; i<10; i++)
 	{
 		CommsIsBad = false; CommsToggled = false; Stale = false;
-		bool paused; bool triggered;
+		bool paused = false; bool triggered = false;
 		for(int j=0; j<20; j++)
 		{
 			std::shuffle(random_actions.begin(), random_actions.end(), g);

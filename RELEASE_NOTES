@@ -22,9 +22,14 @@
   * C API 1.2
     * Translation and datetime options functions added to `C_ODC_HostAPI`
     * The host accepts libraries built against the same major version and an equal or older minor version
+    * Modules can optionally export `odc_module_version()`; the `version` UI command reports each C API module's release version under `CAPIModules`
   * Datetime helpers support explicit offsets, named timezones and DST ambiguity policies
     * Existing formats and defaults are retained; invalid dates, DST gaps and unresolved ambiguous times now fail
     * Lua datetime functions accept an optional UTC boolean or options table
+  * Transforms are exposed through the `DataConnectors` UI responder
+    * New `TransformList`, `TransformConfiguration`, `TransformCurrentState`, `TransformStatistics` and `TransformStatus` commands
+    * LuaTransform scripts can define `GetCurrentState()`, `GetStatistics()` and `GetStatus()`
+    * Lua `odc.EncodeJSON(value, maxDepth)` accepts an optional depth limit; deeper tables and cycles are reported as `"ERROR_MAX_DEPTH"`
   * Breaking configuration change: rename `PointTraslationSource` to `PointTranslationSource`
   * SimPort fixes and improvements
     * `RELATIVE_TOD` mode accepts a `DayStart` setting

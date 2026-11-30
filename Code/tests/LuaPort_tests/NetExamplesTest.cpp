@@ -430,13 +430,6 @@ void CheckStream(Chain& c, size_t first_expected = 0)
 	}
 }
 
-Json::Value With(Json::Value conf, const std::map<std::string,Json::Value>& changes)
-{
-	for(const auto& c : changes)
-		conf[c.first] = c.second;
-	return conf;
-}
-
 bool Logged(Rig& rig, const std::string& text, std::chrono::milliseconds timeout = 10000ms)
 {
 	return WaitFor([&](){ return rig.capture->Has(text); },timeout);

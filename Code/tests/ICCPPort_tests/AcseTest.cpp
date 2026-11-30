@@ -357,7 +357,7 @@ TEST_CASE(SUITE("Authentication fields are carried but not interpreted"))
 TEST_CASE(SUITE("Decode rejects malformed AARQs"))
 {
 	const std::string minimal = AarqMinimal;
-	for(const std::string bad : {
+	for(const std::string& bad : {
 		std::string(""),
 		std::string("61 00"),                                                                      //an AARE
 		std::string("60 00"),                                                                      //no application-context-name

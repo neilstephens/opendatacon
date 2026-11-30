@@ -200,7 +200,7 @@ std::string TimeString(const ASN1_TIME* t)
 	std::tm tm{};
 	if(!t || ASN1_TIME_to_tm(t, &tm) != 1)
 		return "";
-	char buf[32];
+	char buf[64];
 	std::snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02dZ", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
 	return buf;
 }

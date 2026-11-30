@@ -287,7 +287,7 @@ TEST_CASE(SUITE("several changes of one point inside the buffer time are all rep
 		CHECK(reports[i].conditions == DC::ObjectChange);
 		CHECK_FALSE(reports[i].named); //an ordinary report by exception: the changed members, inline
 		CHECK(reports[i].stamp == Wall / 1000);
-		CHECK(reports[i].changes[0].seconds == Wall / 1000 + static_cast<int64_t>(i) + 1); //the time stamp of the change, not of the report
+		CHECK(reports[i].changes[0].seconds == static_cast<int64_t>(Wall / 1000 + i + 1)); //the time stamp of the change, not of the report
 	}
 	CHECK(f.server->ReportsSent() == 3);
 }

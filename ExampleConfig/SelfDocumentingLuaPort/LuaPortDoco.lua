@@ -110,6 +110,8 @@ function do_example_stuff()
   -- and if you need to encode json (handy for dumping tables for debugging)
   PrettyPrintJSON = true;
   local JSONFromTable = odc.EncodeJSON(TableFromJSON);
+  -- an optional second argument limits the nesting depth (default 128; root counts as 1); deeper tables and cycles become "ERROR_MAX_DEPTH"
+  local Shallow = odc.EncodeJSON(TableFromJSON, 2);
   
   odc.log.info("JSON: "..SomeJSON);
   odc.log.info("JSON after decode and re-encode with formatting: "..JSONFromTable);

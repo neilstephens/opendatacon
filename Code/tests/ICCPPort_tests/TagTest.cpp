@@ -89,6 +89,7 @@ Bytes TagWire(const Bytes& flagsContent, const std::string& reason)
 	}
 	content.insert(content.end(), reason.begin(), reason.end());
 	Bytes out;
+	out.reserve(content.size() + 4);
 	out.push_back(0xA2);
 	if(content.size() < 128)
 		out.push_back(static_cast<uint8_t>(content.size()));

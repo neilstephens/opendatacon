@@ -87,7 +87,7 @@ TEST_CASE(SUITE("Thread Safety"))
 	auto pDB = GetTestEventDB();
 	//Access the element concurrently
 	std::vector<std::thread> threads;
-	for(int i = 0; i<std::thread::hardware_concurrency()/2+1; i++)
+	for(unsigned i = 0; i<std::thread::hardware_concurrency()/2+1; i++)
 	{
 		threads.emplace_back([pDB]()
 			{

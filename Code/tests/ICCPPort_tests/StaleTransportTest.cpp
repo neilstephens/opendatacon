@@ -348,7 +348,7 @@ private:
 					//the strict peer: a record that is not a hello before the hello is answered with a fatal unexpected_message alert
 					static const uint8_t alert[7] = {0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x0A};
 					auto data = std::make_shared<Bytes>(alert, alert + 7);
-					asio::async_write(*c->client, asio::buffer(*data), c->strand->wrap([this, c, data](std::error_code, size_t) { Close(c); }));
+					asio::async_write(*c->client, asio::buffer(*data), c->strand->wrap([c, data](std::error_code, size_t) { Close(c); }));
 					return;
 				}
 				if(reject)

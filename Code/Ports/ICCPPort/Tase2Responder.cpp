@@ -39,7 +39,6 @@ namespace
 {
 //MMS error codes used here (ISO 9506-2)
 constexpr int64_t DefinitionObjectUndefined = 1;
-constexpr int64_t DefinitionTypeInconsistent = 4;
 constexpr int64_t DefinitionObjectExists = 5;
 constexpr int64_t DefinitionAttributeInconsistent = 6;
 constexpr int64_t ResourceMemoryUnavailable = 1;
