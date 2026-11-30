@@ -286,6 +286,70 @@ struct C_TranslationMessage
 	size_t value_size;
 };
 
+/* ------------------------------------------------------------------- */
+/*  Network: TCP/TLS sockets and an HTTP(S) client and server          */
+/*  (added in C API 1.2)                                               */
+/*                                                                     */
+/*  Options are JSON objects, as in the Lua network objects (see       */
+/*  Code/Libs/LuaWrappers/README.md); a "tls" member is the same as    */
+/*  the TLS section of a port configuration. Functions that fail       */
+/*  return NULL or non-zero: see net_last_error().                     */
+/*  Callbacks come from ODC's io threads, never from inside the call   */
+/*  that triggered them. Callbacks for one socket are serialised.      */
+/*  Never destroy/stop an object from inside one of its callbacks.     */
+/*  Destroy everything before the owning port/transform/plugin is.     */
+/* ------------------------------------------------------------------- */
+
+/* Opaque TCP/TLS socket (client or server, one connection at a time) */
+typedef struct C_Socket C_Socket;
+
+/* Socket callbacks. Any may be NULL. */
+struct C_SocketCallbacks
+{
+	/* A connection is up (TLS: the handshake is done). serial numbers the connections: 1, 2, ... */
+	void (*on_open)(void* user, uint64_t serial);
+	/* Bytes arrived: any length, any split */
+	void (*on_data)(void* user, const uint8_t* data, size_t size);
+	/* The connection ended. reason is a short text, valid during the callback */
+	void (*on_close)(void* user, const char* reason);
+};
+
+/* HTTP header, request and response. All pointers are borrowed, valid during the callback. */
+struct C_HttpHeader
+{
+	const char* name;
+	const char* value;
+};
+
+/* Result of an HTTP client request. error is NULL on success (then status is the HTTP status code). */
+struct C_HttpResponse
+{
+	const char* error;
+	int status;
+	const struct C_HttpHeader* headers;
+	size_t header_count;
+	const uint8_t* body;
+	size_t body_size;
+};
+typedef void (*C_HttpResponseFunc_t)(void* user, const struct C_HttpResponse* response);
+
+/* Opaque HTTP server, and the opaque handle to answer one request with */
+typedef struct C_HttpServer C_HttpServer;
+typedef struct C_HttpExchange C_HttpExchange;
+
+struct C_HttpRequest
+{
+	const char* method;
+	const char* path;         /* as sent (not percent-decoded) */
+	const char* query_string; /* may be empty */
+	const struct C_HttpHeader* headers;
+	size_t header_count;
+	const uint8_t* body;
+	size_t body_size;
+};
+/* A handler must answer the exchange exactly once with http_server_respond(), from any thread, now or later */
+typedef void (*C_HttpHandlerFunc_t)(void* user, const struct C_HttpRequest* request, C_HttpExchange* exchange);
+
 struct C_ODC_HostAPI
 {
 	/* Invoke a status callback exactly once (then nulls *cb). */
@@ -419,6 +483,43 @@ struct C_ODC_HostAPI
 
 	/* A description of the last translation error on the calling thread. Never NULL. */
 	const char* (*translation_last_error)(void);
+
+	/* ---- Network (C API 1.2) ---- */
+
+	/* Create a socket. options_json: { "host", "port", "server" (bool), "auto_reopen" (bool), "retry_ms",
+	   "peer_name", "tls": {...} }. "host" is the address to connect to (client) or bind to (server, default 127.0.0.1).
+	   Nothing happens until socket_open(). callbacks is copied. */
+	C_Socket* (*socket_create)(const char* options_json, const struct C_SocketCallbacks* callbacks, void* user);
+	int (*socket_open)(C_Socket* socket);
+	/* Send data on the current connection. Returns non-zero if there is none (data is never kept for a later one). */
+	int (*socket_write)(C_Socket* socket, const uint8_t* data, size_t size);
+	/* Stop, sending what was written first. No more callbacks are guaranteed after socket_destroy() */
+	void (*socket_close)(C_Socket* socket);
+	void (*socket_destroy)(C_Socket* socket);
+
+	/* Make one HTTP or HTTPS request. options_json: { "url": "http(s)://host[:port]/path?query", "method" (default GET),
+	   "headers": {name: value}, "timeout_ms" (default 15000), "tls": { "CAFile", "CertFile", "KeyFile", "VerifyPeer" } }.
+	   Returns 0 if the request was started, and then callback is called exactly once (with an error or the response).
+	   Non-zero otherwise, and callback is not called. */
+	int (*http_request)(const char* options_json, const uint8_t* body, size_t body_size,
+		C_HttpResponseFunc_t callback, void* user);
+
+	/* Create an HTTP(S) server. options_json: { "address" (default 127.0.0.1), "port", "tls": { "CertFile", "KeyFile" } } */
+	C_HttpServer* (*http_server_create)(const char* options_json);
+	/* Add a route before starting. method eg. "GET" (or "*" for any), path_regex an ECMAScript regex matched against the whole path */
+	int (*http_server_route)(C_HttpServer* server, const char* method, const char* path_regex,
+		C_HttpHandlerFunc_t handler, void* user);
+	/* Start listening. *out_port (optional) gets the port it bound (for port 0) */
+	int (*http_server_start)(C_HttpServer* server, uint16_t* out_port);
+	void (*http_server_stop)(C_HttpServer* server);
+	void (*http_server_destroy)(C_HttpServer* server);
+	/* Answer a request, and release the exchange. Returns non-zero if status isn't a known HTTP status code
+	   (the exchange is then still to be answered). */
+	int (*http_server_respond)(C_HttpExchange* exchange, int status,
+		const struct C_HttpHeader* headers, size_t header_count, const uint8_t* body, size_t body_size);
+
+	/* A description of the last network error on the calling thread. Never NULL. */
+	const char* (*net_last_error)(void);
 };
 
 /* ------------------------------------------------------------------ */

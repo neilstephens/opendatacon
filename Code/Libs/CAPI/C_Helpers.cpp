@@ -1051,5 +1051,19 @@ C_ODC_HostAPI g_host_api = {
 	odc_TranslationReleaseEvent,
 	odc_TranslationChannelCount,
 	odc_TranslationChannel,
-	odc_TranslationLastError
+	odc_TranslationLastError,
+	//C API 1.2: network
+	odc_SocketCreate,
+	odc_SocketOpen,
+	odc_SocketWrite,
+	odc_SocketClose,
+	odc_SocketDestroy,
+	odc_HttpRequest,
+	odc_HttpServerCreate,
+	odc_HttpServerRoute,
+	odc_HttpServerStart,
+	odc_HttpServerStop,
+	odc_HttpServerDestroy,
+	odc_HttpServerRespond,
+	odc_NetLastError
 };

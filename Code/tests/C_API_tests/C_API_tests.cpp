@@ -28,6 +28,7 @@
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/sinks/ostream_sink.h>
 #include <sstream>
+#include <random>
 
 #include "CAPI/C_Port.h"
 #include "CAPI/C_Transform.h"
@@ -845,6 +846,182 @@ TEST_CASE("C_API - translation")
 		CHECK(std::string(c_odc->translation_last_error()).find("LuaWrappers") != std::string::npos);
 	}
 	c_odc->translation_destroy(lua_engine);
+
+	TestTearDown();
+}
+
+// ---------------------------------------------------------------------------
+//  Network through the host API vtable
+// ---------------------------------------------------------------------------
+
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <mutex>
+#include <thread>
+
+namespace
+{
+struct NetTestState
+{
+	std::mutex m;
+	std::string received;
+	std::atomic<int> opened{0};
+	std::atomic<int> closed{0};
+	C_Socket* sock = nullptr; //for echoing
+};
+
+template<typename F>
+bool WaitFor(F&& f)
+{
+	for(int i = 0; i < 500 && !f(); ++i)
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	return f();
+}
+}
+
+TEST_CASE("C_API - network sockets")
+{
+	TestSetup();
+	ThreadPool pool;
+	//creating a port gives the library the host API
+	auto self = GetCurrentModule();
+	auto port_ = std::make_shared<odc::C_Port>("MockC", "NetPort", "conf.json", Json::Value(Json::objectValue), self);
+	REQUIRE(c_odc != nullptr);
+	REQUIRE(c_odc->socket_create != nullptr);
+
+	CHECK(c_odc->socket_create("not json", nullptr, nullptr) == nullptr);
+	CHECK(std::string(c_odc->net_last_error()) != "");
+	CHECK(c_odc->socket_create(R"({"host":"127.0.0.1","port":0})", nullptr, nullptr) == nullptr);
+	CHECK(c_odc->socket_create(R"({"host":"127.0.0.1","port":7,"bogus_member":1,"retry_ms":-1})", nullptr, nullptr) == nullptr);
+
+	const int port = 20000+(std::random_device()()%20000);
+	const auto port_str = std::to_string(port);
+
+	NetTestState server_state, client_state;
+	C_SocketCallbacks server_cb{};
+	server_cb.on_open = [](void* u, uint64_t) { ++static_cast<NetTestState*>(u)->opened; };
+	server_cb.on_data = [](void* u, const uint8_t* d, size_t n)
+				  {
+					  auto st = static_cast<NetTestState*>(u);
+					  c_odc->socket_write(st->sock, d, n); //echo
+				  };
+	server_cb.on_close = [](void* u, const char*) { ++static_cast<NetTestState*>(u)->closed; };
+	C_SocketCallbacks client_cb{};
+	client_cb.on_open = [](void* u, uint64_t)
+				  {
+					  auto st = static_cast<NetTestState*>(u);
+					  ++st->opened;
+					  const char* hello = "he\0llo";
+					  c_odc->socket_write(st->sock, reinterpret_cast<const uint8_t*>(hello), 6);
+				  };
+	client_cb.on_data = [](void* u, const uint8_t* d, size_t n)
+				  {
+					  auto st = static_cast<NetTestState*>(u);
+					  std::lock_guard<std::mutex> l(st->m);
+					  st->received.append(reinterpret_cast<const char*>(d), n);
+				  };
+	client_cb.on_close = [](void* u, const char*) { ++static_cast<NetTestState*>(u)->closed; };
+
+	server_state.sock = c_odc->socket_create(("{\"host\":\"127.0.0.1\",\"port\":"+port_str+",\"server\":true,\"auto_reopen\":true}").c_str(), &server_cb, &server_state);
+	INFO(c_odc->net_last_error());
+	REQUIRE(server_state.sock != nullptr);
+	REQUIRE(c_odc->socket_open(server_state.sock) == 0);
+
+	client_state.sock = c_odc->socket_create(("{\"host\":\"127.0.0.1\",\"port\":"+port_str+",\"auto_reopen\":true,\"retry_ms\":50}").c_str(), &client_cb, &client_state);
+	REQUIRE(client_state.sock != nullptr);
+	CHECK(c_odc->socket_write(client_state.sock, reinterpret_cast<const uint8_t*>("x"), 1) != 0); //not connected
+	REQUIRE(c_odc->socket_open(client_state.sock) == 0);
+
+	REQUIRE(WaitFor([&]{ std::lock_guard<std::mutex> l(client_state.m); return client_state.received.size() >= 6; }));
+	{
+		std::lock_guard<std::mutex> l(client_state.m);
+		CHECK(client_state.received == std::string("he\0llo", 6)); //binary safe
+	}
+	CHECK(client_state.opened == 1);
+	CHECK(server_state.opened == 1);
+
+	c_odc->socket_close(client_state.sock);
+	CHECK(WaitFor([&]{ return client_state.closed == 1 && server_state.closed == 1; }));
+
+	c_odc->socket_destroy(client_state.sock);
+	c_odc->socket_destroy(server_state.sock);
+
+	TestTearDown();
+}
+
+TEST_CASE("C_API - network HTTP server and client")
+{
+	TestSetup();
+	ThreadPool pool;
+	//creating a port gives the library the host API
+	auto self = GetCurrentModule();
+	auto port_ = std::make_shared<odc::C_Port>("MockC", "NetPort", "conf.json", Json::Value(Json::objectValue), self);
+	REQUIRE(c_odc != nullptr);
+	REQUIRE(c_odc->http_server_create != nullptr);
+
+	auto server = c_odc->http_server_create(R"({"address":"127.0.0.1","port":0})");
+	INFO(c_odc->net_last_error());
+	REQUIRE(server != nullptr);
+	CHECK(c_odc->http_server_route(server, "GET", "(unclosed", [](void*, const C_HttpRequest*, C_HttpExchange*){}, nullptr) != 0);
+
+	auto handler = [](void*, const C_HttpRequest* req, C_HttpExchange* ex)
+			   {
+				   std::string reply = std::string(req->method)+" "+req->path+"?"+req->query_string+" "+std::string(reinterpret_cast<const char*>(req->body), req->body_size);
+				   C_HttpHeader h{"X-Test", "yes"};
+				   CHECK(c_odc->http_server_respond(ex, 999, &h, 1, nullptr, 0) != 0); //not a status code: still to be answered
+				   CHECK(c_odc->http_server_respond(ex, 201, &h, 1, reinterpret_cast<const uint8_t*>(reply.data()), reply.size()) == 0);
+			   };
+	REQUIRE(c_odc->http_server_route(server, "*", "/echo.*", handler, nullptr) == 0);
+	uint16_t port = 0;
+	REQUIRE(c_odc->http_server_start(server, &port) == 0);
+	REQUIRE(port != 0);
+
+	struct Result { std::promise<void> done; std::string error; int status = 0; std::string body; std::string header; };
+	auto request = [&](const std::string& opts, const std::string& body)
+			   {
+				   Result r;
+				   auto f = r.done.get_future();
+				   REQUIRE(c_odc->http_request(opts.c_str(), reinterpret_cast<const uint8_t*>(body.data()), body.size(),
+					   [](void* u, const C_HttpResponse* resp)
+					   {
+						   auto r = static_cast<Result*>(u);
+						   if(resp->error)
+							   r->error = resp->error;
+						   r->status = resp->status;
+						   r->body.assign(reinterpret_cast<const char*>(resp->body), resp->body_size);
+						   for(size_t i = 0; i < resp->header_count; ++i)
+							   if(std::string(resp->headers[i].name) == "X-Test")
+								   r->header = resp->headers[i].value;
+						   r->done.set_value();
+					   }, &r) == 0);
+				   REQUIRE(f.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+				   return r;
+			   };
+
+	const auto base = "http://127.0.0.1:"+std::to_string(port);
+	auto r = request("{\"url\":\""+base+"/echo/a?b=c\",\"method\":\"POST\"}", "payload");
+	CHECK(r.error.empty());
+	CHECK(r.status == 201);
+	CHECK(r.header == "yes");
+	CHECK(r.body == "POST /echo/a?b=c payload");
+
+	r = request("{\"url\":\""+base+"/nothing\"}", "");
+	CHECK(r.error.empty());
+	CHECK(r.status == 404);
+
+	// bad requests are refused up front, without a callback
+	auto never = [](void*, const C_HttpResponse*) { FAIL("callback called"); };
+	CHECK(c_odc->http_request(R"({"url":"ftp://x/"})", nullptr, 0, never, nullptr) != 0);
+	CHECK(c_odc->http_request(R"({"url":"http://x/","method":"GET\r\nX: y"})", nullptr, 0, never, nullptr) != 0);
+	CHECK(c_odc->http_request(R"({"url":"http://x/","headers":{"A":"b\r\nC: d"}})", nullptr, 0, never, nullptr) != 0);
+
+	c_odc->http_server_stop(server);
+	c_odc->http_server_destroy(server);
+
+	// nothing is listening now
+	r = request("{\"url\":\""+base+"/echo\",\"timeout_ms\":5000}", "");
+	CHECK_FALSE(r.error.empty());
 
 	TestTearDown();
 }

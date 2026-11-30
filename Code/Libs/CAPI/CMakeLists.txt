@@ -25,7 +25,7 @@ add_library(${PROJECT_NAME} SHARED ${${PROJECT_NAME}_SRC})
 odc_apply_common_pch(${PROJECT_NAME})
 
 target_include_directories(${PROJECT_NAME} PUBLIC include)
-target_link_libraries(${PROJECT_NAME} ODC)
+target_link_libraries(${PROJECT_NAME} ODC simple-web-server)
 
 install(TARGETS ${PROJECT_NAME} LIBRARY DESTINATION ${INSTALLDIR_SHARED} ARCHIVE DESTINATION ${INSTALLDIR_LIBS} RUNTIME DESTINATION ${INSTALLDIR_SHARED})
 set_target_properties(${PROJECT_NAME} PROPERTIES FOLDER libs)

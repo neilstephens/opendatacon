@@ -37,6 +37,24 @@
 
 #include "CAPI/C_Port.h"
 
+//  Network functions of the host API (C_Net.cpp)
+extern "C"
+{
+C_Socket* odc_SocketCreate(const char* options_json, const struct C_SocketCallbacks* callbacks, void* user);
+int odc_SocketOpen(C_Socket* socket);
+int odc_SocketWrite(C_Socket* socket, const uint8_t* data, size_t size);
+void odc_SocketClose(C_Socket* socket);
+void odc_SocketDestroy(C_Socket* socket);
+int odc_HttpRequest(const char* options_json, const uint8_t* body, size_t body_size, C_HttpResponseFunc_t callback, void* user);
+C_HttpServer* odc_HttpServerCreate(const char* options_json);
+int odc_HttpServerRoute(C_HttpServer* server, const char* method, const char* path_regex, C_HttpHandlerFunc_t handler, void* user);
+int odc_HttpServerStart(C_HttpServer* server, uint16_t* out_port);
+void odc_HttpServerStop(C_HttpServer* server);
+void odc_HttpServerDestroy(C_HttpServer* server);
+int odc_HttpServerRespond(C_HttpExchange* exchange, int status, const struct C_HttpHeader* headers, size_t header_count, const uint8_t* body, size_t body_size);
+const char* odc_NetLastError(void);
+}
+
 //  Internal C_StatusCallback — opaque to C, wraps pSharedStatusCallback
 struct C_StatusCallback
 {
