@@ -120,6 +120,8 @@ public:
 		std::string Channel;
 		std::vector<uint8_t> Key;
 		std::vector<uint8_t> Value;
+		//the serialiser kept the event for a later message: there's nothing to send (yet)
+		bool Deferred = false;
 	};
 
 	//Forward
@@ -129,6 +131,9 @@ public:
 	//Reverse
 	//	returns nullptr if there's no deserialiser or it failed. *matched says which.
 	std::shared_ptr<EventInfo> Deserialise(const std::string& Channel, const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size, bool* matched = nullptr) const;
+	//	A payload can hold many events: returns them in order, empty if there's no deserialiser or it failed.
+	//	(Deserialise() returns just the first.) A key hint can only describe one point, so it's ignored for payloads with more.
+	std::vector<std::shared_ptr<EventInfo>> DeserialiseAll(const std::string& Channel, const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size, bool* matched = nullptr) const;
 
 	//All the channels the engine knows about (the default, and any per-point ones)
 	const std::set<std::string>& Channels() const;

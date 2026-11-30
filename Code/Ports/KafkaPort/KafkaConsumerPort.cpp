@@ -238,7 +238,7 @@ void KafkaConsumerPort::ProcessRecord(const KCC::ConsumerRecord& record)
 
 	//the engine looks up the deserialiser using the topic and key
 	bool matched = false;
-	std::shared_ptr<EventInfo> event = pConf->pEngine->Deserialise(
+	auto events = pConf->pEngine->DeserialiseAll(
 		record.topic(),
 		static_cast<const uint8_t*>(record.key().data()), record.key().size(),
 		static_cast<const uint8_t*>(record.value().data()), record.value().size(),
@@ -247,15 +247,19 @@ void KafkaConsumerPort::ProcessRecord(const KCC::ConsumerRecord& record)
 	if(!matched)
 		Log.Warn("{}: No deserialiser found for topic '{}' and key '{}'", Name, record.topic(), record.key().toString());
 
-	if(!event)
+	if(events.empty())
 	{
 		Log.Error("{}: Failed to translate kafka record to EventInfo: '{}'", Name, record.toString());
 		return;
 	}
 
-	//if the source port is not set, claim it
-	if(event->GetSourcePort().empty())
-		event->SetSource(Name);
+	//a record can hold many events: publish them in order
+	for(auto& event : events)
+	{
+		//if the source port is not set, claim it
+		if(event->GetSourcePort().empty())
+			event->SetSource(Name);
 
-	PublishEvent(event);
+		PublishEvent(event);
+	}
 }

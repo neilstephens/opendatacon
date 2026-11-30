@@ -27,6 +27,7 @@
 #include <opendatacon/TranslationEngine.h>
 #include <opendatacon/CBORTranslation.h>
 #include <catch.hpp>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -171,6 +172,211 @@ TEST_CASE(SUITE("Wrapper functions in scripts"))
 	engine = TranslationEngine::Create(s, EmptyPTM(), TranslationEngine::Direction::Forward);
 	auto direct = CBORSerialiser(R"(["INDEX","EVENTTYPE"])").Serialise(MakeAnalog(4, 1.5), "me", {});
 	CHECK(engine->Serialise(MakeAnalog(4, 1.5), "me").Value == direct);
+}
+
+
+TEST_CASE(SUITE("Deserialise a list of events"))
+{
+	RegisterLuaTranslation();
+	TranslationSettings s;
+	s.DefaultChannel = "c";
+	s.ClashDetection = KeyClashDetection::Dynamic; //any message is deserialised by the default
+	s.TranslationMethod = EventTranslationMethod::Lua;
+	s.DefaultLua = R"lua(
+function serialise(event, sender, extra) return "x" end
+function deserialise(payload, key, hint)
+	local analog = function(i, v) return { EventType = odc.EventType.Analog, Index = i, Payload = v } end
+	if payload == "list" then return { analog(3, 1.5), analog(1, 2.5), analog(2, 3.5) } end
+	if payload == "single" then return analog(7, 4.5) end
+	if payload == "badlist" then return { analog(1, 1.5), { Index = 2 } } end
+	if payload == "empty" then return {} end
+	return nil
+end
+)lua";
+	auto engine = TranslationEngine::Create(s, EmptyPTM(), TranslationEngine::Direction::Reverse);
+	const auto All = [&](const std::string& payload, bool* matched = nullptr)
+			     {
+				     return engine->DeserialiseAll("c", nullptr, 0, reinterpret_cast<const uint8_t*>(payload.data()), payload.size(), matched);
+			     };
+
+	bool matched = false;
+	auto events = All("list", &matched);
+	CHECK(matched);
+	REQUIRE(events.size() == 3);
+	CHECK(events[0]->GetIndex() == 3);
+	CHECK(events[1]->GetIndex() == 1);
+	CHECK(events[2]->GetIndex() == 2);
+	CHECK(events[2]->GetPayload<EventType::Analog>() == 3.5);
+
+	events = All("single");
+	REQUIRE(events.size() == 1);
+	CHECK(events[0]->GetIndex() == 7);
+
+	//all or nothing
+	CHECK(All("badlist").empty());
+	CHECK(All("empty").empty());
+	CHECK(All("nothing").empty());
+
+	//the single event call gets the first
+	std::string list = "list";
+	auto first = engine->Deserialise("c", nullptr, 0, reinterpret_cast<const uint8_t*>(list.data()), list.size());
+	REQUIRE(first);
+	CHECK(first->GetIndex() == 3);
+}
+
+TEST_CASE(SUITE("Serialise can defer the message"))
+{
+	RegisterLuaTranslation();
+	TranslationSettings s;
+	s.DefaultChannel = "c";
+	s.TranslationMethod = EventTranslationMethod::Lua;
+	s.DefaultLua = R"lua(
+local batch = {}
+function serialise(event, sender, extra)
+	batch[#batch + 1] = event.Payload
+	if #batch < 3 then return nil end
+	local msg = "[" .. table.concat(batch, ",") .. "]"
+	batch = {}
+	return msg
+end
+function deserialise(payload, key, hint) return nil end
+)lua";
+	auto engine = TranslationEngine::Create(s, EmptyPTM(), TranslationEngine::Direction::Forward);
+
+	auto msg = engine->Serialise(MakeAnalog(1, 1.5), "snd");
+	CHECK(msg.Deferred);
+	msg = engine->Serialise(MakeAnalog(1, 2.5), "snd");
+	CHECK(msg.Deferred);
+	msg = engine->Serialise(MakeAnalog(1, 3.5), "snd");
+	CHECK_FALSE(msg.Deferred);
+	CHECK(Str(msg.Value) == "[1.5,2.5,3.5]");
+	CHECK(engine->Serialise(MakeAnalog(1, 4.5), "snd").Deferred);
+}
+
+namespace
+{
+std::vector<std::shared_ptr<EventInfo>> DOEEvents(const std::string& doe)
+{
+	RegisterLuaTranslation();
+	TranslationSettings s;
+	s.DefaultChannel = "doe";
+	s.ClashDetection = KeyClashDetection::Dynamic;
+	s.TranslationMethod = EventTranslationMethod::Lua;
+	s.DefaultLuaFile = ODC_DOE_SCHEDULE_SCRIPT;
+	auto engine = TranslationEngine::Create(s, EmptyPTM(), TranslationEngine::Direction::Reverse);
+	return engine->DeserialiseAll("doe", nullptr, 0, reinterpret_cast<const uint8_t*>(doe.data()), doe.size());
+}
+
+//the index and value of an AnalogOutputDouble64 event
+double AO(const std::shared_ptr<EventInfo>& event, size_t expected_index)
+{
+	REQUIRE(event->GetEventType() == EventType::AnalogOutputDouble64);
+	REQUIRE(event->GetIndex() == expected_index);
+	return event->GetPayload<EventType::AnalogOutputDouble64>().first;
+}
+
+void CHECK_BO(const std::shared_ptr<EventInfo>& event, size_t expected_index)
+{
+	REQUIRE(event->GetEventType() == EventType::ControlRelayOutputBlock);
+	CHECK(event->GetIndex() == expected_index);
+	CHECK(event->GetPayload<EventType::ControlRelayOutputBlock>().functionCode == ControlCode::LATCH_ON);
+}
+}
+
+TEST_CASE(SUITE("DOE message to 1815.2 schedule"))
+{
+	const std::string doe = R"json({
+		"messageId": "ABCD1234", "type": "Network", "connectionPointId": "12345678901",
+		"batterymRID": "12345678901aabbccddeeffgghhjjkkm",
+		"creationTime": "2026-11-01T00:00:00+11:00", "publishTime": "2026-11-01T00:01:00+11:00",
+		"publishDate": "2026-11-01", "intervalDuration": 300,
+		"intervals": [
+			{ "intervalId": 1, "minActivePower": 0, "maxActivePower": 5000, "targetActivePower": 2500, "minEnergy": 180000, "maxEnergy": 180000 },
+			{ "intervalId": 2, "minActivePower": -3000, "maxActivePower": 0, "targetActivePower": -1500, "stateOfEnergyWh": 160000 },
+			{ "intervalId": 3, "minActivePower": 0, "maxActivePower": 5000, "targetActivePower": 3000, "stateOfEnergyWh": 190000 }
+		]})json";
+
+	auto events = DOEEvents(doe);
+
+	//header (10) + 13 steps of 4 AOs + submit + enable
+	constexpr size_t steps = 13;
+	REQUIRE(events.size() == 10 + 4*steps + 2);
+
+	//the schedule starts at midnight on 2026-11-01 in +11:00, which is 13:00 UTC the day before
+	const auto start_day = std::chrono::sys_days{std::chrono::year{2026}/10/31}.time_since_epoch().count();
+	CHECK(AO(events[0],3000) == 1);  //schedule index
+	CHECK(AO(events[1],3001) > 0);   //id
+	CHECK(AO(events[2],3002) == 45); //priority
+	CHECK(AO(events[3],3003) == start_day);
+	CHECK(AO(events[4],3004) == 13*3600*1000);
+	CHECK(AO(events[5],3005) == start_day); //stops 3 x 300 s later
+	CHECK(AO(events[6],3006) == 13*3600*1000 + 900*1000);
+	CHECK(AO(events[7],3007) == 0);
+	CHECK(AO(events[8],3008) == 0);
+	CHECK(AO(events[9],3009) == steps);
+
+	//the step AOs: time offset, action (1 AO, 2 BO, 3 stop), index, value
+	const auto Step = [&](size_t n, double offset, double action, double index, double value)
+				{
+					const size_t first = 10 + 4*(n-1);
+					const size_t point = 3010 + 4*(n-1);
+					CHECK(AO(events[first],point) == offset);
+					CHECK(AO(events[first+1],point+1) == action);
+					CHECK(AO(events[first+2],point+2) == index);
+					CHECK(AO(events[first+3],point+3) == value);
+				};
+	Step(1,  0,   2,  45, 1);    //watts, not percent
+	Step(2,  0,   2,  17, 1);    //enable active power limit
+	Step(3,  0,   2,  18, 1);    //enable charge/discharge target
+	Step(4,  0,   1, 509, 5000); //interval 1: max, min, target
+	Step(5,  0,   1, 510, 0);
+	Step(6,  0,   1, 500, 2500);
+	Step(7,  300, 1, 509, 0); //interval 2
+	Step(8,  300, 1, 510, -3000);
+	Step(9,  300, 1, 500, -1500);
+	Step(10, 600, 1, 509, 5000); //interval 3
+	Step(11, 600, 1, 510, 0);
+	Step(12, 600, 1, 500, 3000);
+	Step(13, 900, 3, -1, 0); //stop
+
+	CHECK_BO(events[events.size()-2],3000); //submit
+	CHECK_BO(events[events.size()-1],3001); //enable
+}
+
+TEST_CASE(SUITE("DOE message skips unchanged values and splits into schedules of 100 steps"))
+{
+	//a day of 5 minute intervals, every value changing every interval
+	std::string doe = R"json({"publishTime": "2026-11-01T00:01:00+11:00", "publishDate": "2026-11-01", "intervalDuration": 300, "intervals": [)json";
+	for(int i = 1; i <= 288; i++)
+		doe += std::string(i > 1 ? "," : "") + "{\"intervalId\":" + std::to_string(i) + ",\"minActivePower\":" + std::to_string(-i) + ",\"maxActivePower\":" + std::to_string(i) + ",\"targetActivePower\":" + std::to_string(i*2) + "}";
+	doe += "]}";
+
+	auto events = DOEEvents(doe);
+
+	//3 enables + 32 intervals of 3 values + stop = 100 steps
+	constexpr size_t chunk_events = 10 + 4*100 + 2;
+	REQUIRE(events.size() == 9*chunk_events);
+	for(size_t chunk = 0; chunk < 9; chunk++)
+	{
+		const auto first = chunk*chunk_events;
+		CHECK(AO(events[first],3000) == chunk + 1);
+		CHECK(AO(events[first+9],3009) == 100);
+		CHECK_BO(events[first+chunk_events-2],3000);
+		CHECK_BO(events[first+chunk_events-1],3001);
+	}
+	//the second schedule starts where the first stopped
+	CHECK(AO(events[chunk_events+4],3004) == AO(events[6],3006));
+
+	//a repeated value is only set when it changes
+	std::string flat = R"json({"publishTime": "2026-11-01T00:01:00+11:00", "publishDate": "2026-11-01", "intervalDuration": 300, "intervals": [
+		{"intervalId":1,"maxActivePower":5000},{"intervalId":2,"maxActivePower":5000},{"intervalId":3,"maxActivePower":4000}]})json";
+	events = DOEEvents(flat);
+	REQUIRE(events.size() == 10 + 4*(2+2+1) + 2); //2 enables, 2 sets, stop
+	CHECK(AO(events[9],3009) == 5);
+
+	//bad messages
+	CHECK(DOEEvents("not json").empty());
+	CHECK(DOEEvents(R"json({"publishTime": "2026-11-01T00:01:00+11:00", "publishDate": "2026-11-01", "intervalDuration": 300, "intervals": []})json").empty());
 }
 
 TEST_CASE(SUITE("Lua file"))

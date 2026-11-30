@@ -163,6 +163,9 @@ class ISerialiser
 public:
 	virtual ~ISerialiser() = default;
 	virtual std::vector<uint8_t> Serialise(const std::shared_ptr<const EventInfo>& event, const std::string& SenderName, const ExtraPointFields& extra_fields) const = 0;
+	//Like Serialise(), but a serialiser that batches events can return nothing: the message is deferred (no message yet).
+	virtual std::optional<std::vector<uint8_t>> TrySerialise(const std::shared_ptr<const EventInfo>& event, const std::string& SenderName, const ExtraPointFields& extra_fields) const
+	{ return Serialise(event, SenderName, extra_fields); }
 	//Returns a description of the first element that makes the output depend on more than the
 	//	point identity (eg. <TIMESTAMP>), or an empty string if the output is static for any one point.
 	//	<SENDERNAME> and <SOURCEPORT> are static only if they are the point lookup source.
@@ -174,6 +177,15 @@ class IDeserialiser
 public:
 	virtual ~IDeserialiser() = default;
 	virtual std::shared_ptr<EventInfo> Deserialise(const uint8_t* data, size_t size, const KeyContext& key) = 0;
+	//A payload may hold more than one event. They're in the order they should be published.
+	//	An empty result means the payload couldn't be deserialised.
+	virtual std::vector<std::shared_ptr<EventInfo>> DeserialiseAll(const uint8_t* data, size_t size, const KeyContext& key)
+	{
+		auto event = Deserialise(data, size, key);
+		if(!event)
+			return std::vector<std::shared_ptr<EventInfo> >();
+		return {std::move(event)};
+	}
 	//The unique names of the <POINT:name> placeholders that the deserialiser captures, in the order it passes
 	//	their values to KeyContext::Resolver. Together they form the id of a point (its extra field values).
 	virtual std::vector<std::string> PointFieldNames() const { return {}; }

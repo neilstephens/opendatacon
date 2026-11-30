@@ -91,6 +91,15 @@ public:
 
 	std::vector<uint8_t> Serialise(const std::shared_ptr<const odc::EventInfo>& event, const std::string& SenderName, const odc::ExtraPointFields& extra_fields) const override
 	{
+		auto result = TrySerialise(event,SenderName,extra_fields);
+		if(!result)
+			throw std::runtime_error(Name+": Lua serialise() returned nil, but a message is needed.");
+		return std::move(*result);
+	}
+
+	//A payload serialiser can return nil to defer: it has kept the event for a later message
+	std::optional<std::vector<uint8_t>> TrySerialise(const std::shared_ptr<const odc::EventInfo>& event, const std::string& SenderName, const odc::ExtraPointFields& extra_fields) const override
+	{
 		std::scoped_lock lck(mtx);
 		StackGuard guard(L);
 
@@ -107,6 +116,8 @@ public:
 
 		if(lua_pcall(L,3,1,0) != LUA_OK)
 			throw std::runtime_error(Name+": Lua "+func_name+"() error: "+ErrString());
+		if(Role == odc::TranslationRole::Payload && lua_isnil(L,-1))
+			return std::nullopt;
 		if(!lua_isstring(L,-1))
 			throw std::runtime_error(Name+": Lua "+func_name+"() didn't return a string");
 		size_t len;
@@ -114,7 +125,7 @@ public:
 		return std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(str),reinterpret_cast<const uint8_t*>(str)+len);
 	}
 
-	std::shared_ptr<odc::EventInfo> Deserialise(const uint8_t* data, size_t size, const odc::KeyContext& key) override
+	std::vector<std::shared_ptr<odc::EventInfo>> DeserialiseAll(const uint8_t* data, size_t size, const odc::KeyContext& key) override
 	{
 		std::scoped_lock lck(mtx);
 		StackGuard guard(L);
@@ -144,18 +155,29 @@ public:
 		if(lua_pcall(L,3,1,0) != LUA_OK)
 		{
 			Log.Error("{}: Lua deserialise() error: {}",Name,ErrString());
-			return nullptr;
+			return {};
 		}
+
+		//a table without an EventType is a list of events
+		if(lua_istable(L,-1))
+		{
+			lua_getfield(L,-1,"EventType");
+			const bool is_list = lua_isnil(L,-1) && lua_rawlen(L,-2) > 0;
+			lua_pop(L,1);
+			if(is_list)
+				return EventListFromLua(L,key);
+		}
+
 		auto event = EventInfoFromLua(L,Name,Config.LogName,-1);
 		if(!event)
-			return nullptr;
+			return std::vector<std::shared_ptr<odc::EventInfo> >();
 
 		if(key.Hint)
 		{
 			if(event->GetEventType() != key.Hint->Type)
 			{
 				Log.Error("{}: Lua deserialise() returned EventType {}, but the key says {}. Dropping.",Name,odc::ToString(event->GetEventType()),odc::ToString(key.Hint->Type));
-				return nullptr;
+				return {};
 			}
 			if(event->GetIndex() != key.Hint->Index)
 			{
@@ -169,10 +191,41 @@ public:
 				event->SetSource(*key.Hint->SourcePort);
 			}
 		}
-		return event;
+		return {event};
+	}
+
+	std::shared_ptr<odc::EventInfo> Deserialise(const uint8_t* data, size_t size, const odc::KeyContext& key) override
+	{
+		auto events = DeserialiseAll(data,size,key);
+		return events.empty() ? nullptr : events.front();
 	}
 
 private:
+	//the list is at the top of the stack. All of it converts, or none of it: a partial sequence of events would be misleading
+	std::vector<std::shared_ptr<odc::EventInfo>> EventListFromLua(lua_State* const L, const odc::KeyContext& key) const
+	{
+		if(key.Hint)
+			Log.Debug("{}: Lua deserialise() returned a list of events, so the key's point is ignored.",Name);
+
+		const int list_idx = lua_gettop(L);
+		const auto count = lua_rawlen(L,list_idx);
+		std::vector<std::shared_ptr<odc::EventInfo>> events;
+		events.reserve(count);
+		for(lua_Unsigned i = 1; i <= count; i++)
+		{
+			lua_rawgeti(L,list_idx,static_cast<lua_Integer>(i));
+			auto event = EventInfoFromLua(L,Name,Config.LogName,list_idx+1);
+			lua_settop(L,list_idx);
+			if(!event)
+			{
+				Log.Error("{}: Lua deserialise() returned a list, but item {} isn't a valid event. Dropping all {} items.",Name,i,count);
+				return {};
+			}
+			events.push_back(std::move(event));
+		}
+		return events;
+	}
+
 	//restore the Lua stack size at the end of a call
 	struct StackGuard
 	{

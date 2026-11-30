@@ -70,7 +70,8 @@ void KafkaProducerPort::Build()
 				try
 				{
 					auto msg = pConf->pEngine->Serialise(dummy_event, "");
-					Log.Trace("{} -> {}: {} {}: {}", source, Name, msg.Channel, std::string(msg.Key.begin(),msg.Key.end()), std::string(msg.Value.begin(),msg.Value.end()));
+					if(!msg.Deferred)
+						Log.Trace("{} -> {}: {} {}: {}", source, Name, msg.Channel, std::string(msg.Key.begin(),msg.Key.end()), std::string(msg.Value.begin(),msg.Value.end()));
 				}
 				catch(const std::exception& e)
 				{
@@ -229,6 +230,11 @@ void KafkaProducerPort::Event(std::shared_ptr<const EventInfo> event, const std:
 		Log.Error("{}: Failed to serialise event from {}(Source: {}): {}({}): {}",
 			Name, SenderName, ultimate_event->GetSourcePort(), ToString(ultimate_event->GetEventType()), ultimate_event->GetIndex(), e.what());
 		(*pStatusCallback)(odc::CommandStatus::NOT_SUPPORTED);
+		return;
+	}
+	if(msg.Deferred) //the serialiser is batching: the event is taken care of
+	{
+		(*pStatusCallback)(odc::CommandStatus::SUCCESS);
 		return;
 	}
 	Send(msg.Channel, OctetStringBuffer(std::move(msg.Key)), OctetStringBuffer(std::move(msg.Value)), pStatusCallback);

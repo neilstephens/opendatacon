@@ -282,6 +282,12 @@ enum C_TranslationResult
 	C_TRANSLATION_FAILED   = 2  /* a deserialiser was found, but it couldn't make an event */
 };
 
+/* translation_serialise() results other than 0 (success) and 1 (failure) */
+enum C_TranslationSerialiseResult
+{
+	C_TRANSLATION_DEFERRED = 2 /* no message: the serialiser kept the event for a later one. Nothing to free */
+};
+
 /* A serialised message. Release with translation_free_message(). */
 struct C_TranslationMessage
 {
@@ -424,6 +430,7 @@ struct C_ODC_HostAPI
 		const struct C_EventInfo* event, const char* sender_name);
 
 	/* Serialise an event to a message (forward engines). Returns 0 on success,
+	   C_TRANSLATION_DEFERRED if the serialiser batches events and has no message yet,
 	   otherwise non-zero: see translation_last_error().
 	   Release the message with translation_free_message(). */
 	int (*translation_serialise)(C_TranslationEngine* engine,
@@ -434,6 +441,7 @@ struct C_ODC_HostAPI
 	void (*translation_free_message)(struct C_TranslationMessage* message);
 
 	/* Deserialise a message to an event (reverse engines). Returns a C_TranslationResult.
+	   If the message holds more than one event, only the first is returned.
 	   On C_TRANSLATION_OK, *out_event is filled in and *out_owner must be released with
 	   translation_release_event(). *out_event's source_port and any octet string payload are
 	   borrowed from the owner, so are valid until then. */

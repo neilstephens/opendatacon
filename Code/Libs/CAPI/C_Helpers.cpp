@@ -969,6 +969,8 @@ extern "C" int odc_TranslationSerialise(C_TranslationEngine* engine, const struc
 	try
 	{
 		auto msg = engine->pEngine->Serialise(EventFromC(event), sender_name ? sender_name : "");
+		if(msg.Deferred)
+			return C_TRANSLATION_DEFERRED;
 
 		auto copy = [](const std::vector<uint8_t>& v)
 				{

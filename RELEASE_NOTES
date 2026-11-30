@@ -19,6 +19,9 @@
     * Generate message keys per point using templates, CBOR or Lua
     * Consumers can use the key to identify a point without index and event type in the payload
     * New `KeyClashDetection` option: `WARN` (default), `STRICT`, `DYNAMIC`
+    * A deserialiser can produce several events from one message, published in order: a Lua `deserialise()` returns a list of event tables
+    * A Lua `serialise()` can return `nil` to defer the message, so a script can batch events into one message
+    * Example: `ExampleConfig/Kafka-DOE-DNP3` turns a dynamic operating envelope into IEEE 1815.2 schedule writes
   * C API 1.2
     * Translation and datetime options functions added to `C_ODC_HostAPI`
     * The host accepts libraries built against the same major version and an equal or older minor version

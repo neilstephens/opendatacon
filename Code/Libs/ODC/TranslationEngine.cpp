@@ -684,7 +684,13 @@ TranslationEngine::Message TranslationEngine::Serialise(const std::shared_ptr<co
 
 	Message msg;
 	msg.Channel = fp.Channel;
-	msg.Value = fp.Serialiser->Serialise(event, SenderName, *fp.Extra);
+	auto value = fp.Serialiser->TrySerialise(event, SenderName, *fp.Extra);
+	if(!value)
+	{
+		msg.Deferred = true;
+		return msg;
+	}
+	msg.Value = std::move(*value);
 	if(fp.KeySerialiser)
 		msg.Key = fp.KeySerialiser->Serialise(event, SenderName, *fp.Extra);
 	else
@@ -692,7 +698,7 @@ TranslationEngine::Message TranslationEngine::Serialise(const std::shared_ptr<co
 	return msg;
 }
 
-std::shared_ptr<EventInfo> TranslationEngine::Deserialise(const std::string& Channel, const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size, bool* matched) const
+std::vector<std::shared_ptr<EventInfo>> TranslationEngine::DeserialiseAll(const std::string& Channel, const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size, bool* matched) const
 {
 	KeyContext ctx;
 	ctx.Key = key;
@@ -712,8 +718,14 @@ std::shared_ptr<EventInfo> TranslationEngine::Deserialise(const std::string& Cha
 	if(matched)
 		*matched = pDes != nullptr;
 	if(!pDes)
-		return nullptr;
-	return pDes->Deserialise(value, value_size, ctx);
+		return std::vector<std::shared_ptr<EventInfo> >();
+	return pDes->DeserialiseAll(value, value_size, ctx);
+}
+
+std::shared_ptr<EventInfo> TranslationEngine::Deserialise(const std::string& Channel, const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size, bool* matched) const
+{
+	auto events = DeserialiseAll(Channel, key, key_size, value, value_size, matched);
+	return events.empty() ? nullptr : events.front();
 }
 
 const std::set<std::string>& TranslationEngine::Channels() const

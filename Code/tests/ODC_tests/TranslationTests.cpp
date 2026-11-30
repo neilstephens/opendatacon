@@ -117,6 +117,24 @@ TEST_CASE(SUITE("Template round trip"))
 	CheckSameEvent(des.Deserialise(bytes.data(), bytes.size(), KeyContext()), event);
 }
 
+TEST_CASE(SUITE("DeserialiseAll of a one event deserialiser"))
+{
+	TranslationConfig config;
+	TemplateSerialiser ser(DefaultJSONwPlaceholders(), config);
+	TemplateDeserialiser des(DefaultJSONwPlaceholders(), config);
+
+	auto event = MakeAnalog(7, 123.5);
+	auto bytes = ser.Serialise(event, "SenderA", {});
+	CHECK(ser.TrySerialise(event, "SenderA", {}).value() == bytes);
+
+	auto events = des.DeserialiseAll(bytes.data(), bytes.size(), KeyContext());
+	REQUIRE(events.size() == 1);
+	CheckSameEvent(events[0], event);
+
+	std::string garbage = "garbage";
+	CHECK(des.DeserialiseAll(reinterpret_cast<const uint8_t*>(garbage.data()), garbage.size(), KeyContext()).empty());
+}
+
 TEST_CASE(SUITE("Template static check"))
 {
 	CHECK(TemplateSerialiser("ai/<INDEX>/<EVENTTYPE>/<POINT:x>", {}).FindNonStaticElement(SourceLookupMethod::None) == "");
