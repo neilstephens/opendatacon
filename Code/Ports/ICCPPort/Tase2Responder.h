@@ -78,6 +78,8 @@ namespace tase2
 {
 
 using LogFn = std::function<void (stack::LogLevel, const std::string&)>;
+//lets a session skip building a message that wouldn't be logged. Without one, everything is enabled
+using LogEnabledFn = std::function<bool (stack::LogLevel)>;
 
 struct Timebase
 {
@@ -204,6 +206,11 @@ class ResponderSession
 public:
 	ResponderSession(ResponderModel& model, stack::Connection& connection, Timebase timebase, LogFn log);
 	~ResponderSession();
+
+	void SetLogEnabled(LogEnabledFn fn)
+	{
+		logEnabled = std::move(fn);
+	}
 
 	void SetControlHandler(ControlHandler handler)
 	{
@@ -340,6 +347,7 @@ private:
 	stack::Connection& conn;
 	Timebase time;
 	LogFn log;
+	LogEnabledFn logEnabled;
 	std::vector<TransferSetRuntime> transferSets;
 	std::map<std::string, ResponderModel::DataSet> clientDataSets;
 	size_t reportsSent = 0;
@@ -369,6 +377,10 @@ private:
 	{
 		if(log)
 			log(level, text);
+	}
+	bool LogEnabled(stack::LogLevel level) const
+	{
+		return log && (!logEnabled || logEnabled(level));
 	}
 	static std::string Key(const mms::ObjectName& n);
 	const ResponderModel::DataSet* FindDataSet(const mms::ObjectName& name) const;

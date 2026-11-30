@@ -1307,7 +1307,7 @@ void ResponderSession::BufferChange(TransferSetRuntime& rt, size_t pointIndex)
 				replaced = true;
 				break;
 			}
-		if(!first)
+		if(!first && LogEnabled(stack::LogLevel::Trace))
 			Log(stack::LogLevel::Trace, "transfer set " + rt.name + ": the buffer is full (" + std::to_string(rt.changes.size()) + " changes): " +
 				(replaced ? "the latest buffered change of point " + model.Point(pointIndex).name + " was replaced by its new value"
 				          : "a change of point " + model.Point(pointIndex).name + " was added, it had none in the buffer"));

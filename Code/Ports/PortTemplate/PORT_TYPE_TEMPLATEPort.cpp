@@ -25,6 +25,7 @@
  */
 
 #include "<PORT_TYPE_TEMPLATE>Port.h"
+#include "Log.h"
 #include <opendatacon/util.h>
 #include <opendatacon/spdlog.h>
 
@@ -46,8 +47,8 @@ void <PORT_TYPE_TEMPLATE>Port::Build()
 }
 void <PORT_TYPE_TEMPLATE>Port::Event(std::shared_ptr<const EventInfo> event, const std::string& SenderName, SharedStatusCallback_t pStatusCallback)
 {
-	if(auto log = odc::spdlog_get("<PORT_TYPE_TEMPLATE>Port"))
-		log->trace("{}: {} event from {}", Name, ToString(event->GetEventType()), SenderName);
+	if(Log.ShouldLog(spdlog::level::trace))
+		Log.Trace("{}: {} event from {}", Name, ToString(event->GetEventType()), SenderName);
 
 	(*pStatusCallback)(CommandStatus::SUCCESS);
 }

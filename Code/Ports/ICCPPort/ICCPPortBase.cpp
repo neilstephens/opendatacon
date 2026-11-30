@@ -447,12 +447,21 @@ ICCPPortBase::~ICCPPortBase()
 	model.reset();
 }
 
+bool ICCPPortBase::LogEnabled(stack::LogLevel level) const
+{
+	//only trace is expensive to ask about: it has a cached answer, the rest are logged as they are
+	return level != stack::LogLevel::Trace || ::Log.ShouldLog(spdlog::level::trace);
+}
+
 void ICCPPortBase::Log(stack::LogLevel level, const std::string& text) const
 {
 	//::Log is the LogHelpers instance (Log.h); the member of the same name hides it here
 	switch(level)
 	{
-		case stack::LogLevel::Trace: ::Log.Trace("{}: {}", Name, text); break;
+		case stack::LogLevel::Trace:
+			if(::Log.ShouldLog(spdlog::level::trace))
+				::Log.Trace("{}: {}", Name, text);
+			break;
 		case stack::LogLevel::Debug: ::Log.Debug("{}: {}", Name, text); break;
 		case stack::LogLevel::Info: ::Log.Info("{}: {}", Name, text); break;
 		case stack::LogLevel::Warn: ::Log.Warn("{}: {}", Name, text); break;
@@ -975,6 +984,7 @@ void ICCPPortBase::StartAssociation()
 	assoc->conn = std::make_unique<stack::Connection>(role, sc, std::move(cb));
 	auto logFn = [this](stack::LogLevel l, const std::string& t) { Log(l, t); };
 	assoc->responder = std::make_unique<tase2::ResponderSession>(*model, *assoc->conn, timebase, logFn);
+	assoc->responder->SetLogEnabled([this](stack::LogLevel l) { return LogEnabled(l); });
 	assoc->responder->SetControlHandler([this](const tase2::ControlOperation& op, std::function<void(CommandStatus)> done) { PublishControl(op, std::move(done)); });
 	CreateClientSession(*assoc);
 	assoc->conn->Start();

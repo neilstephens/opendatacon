@@ -151,6 +151,7 @@ protected:
 	//run f on the port strand (if the port still exists)
 	void Post(std::function<void(ICCPPortBase&)> f);
 	void Log(iccp::stack::LogLevel level, const std::string& text) const;
+	bool LogEnabled(iccp::stack::LogLevel level) const;
 	void PublishConnection(ConnectState state);
 	//the association is up (client side: the peer was verified): publish CONNECTED
 	void MarkConnected();
