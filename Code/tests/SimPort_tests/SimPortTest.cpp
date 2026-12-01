@@ -482,6 +482,31 @@ inline bool WaitForValue(const std::shared_ptr<DataPort>& sim_port, const std::s
 }
 
 /*
+  function     : PollPointValuesUntil
+  description  : this function samples a point's current value at regular intervals until it
+                 reaches 'final_value' (or the timeout), and returns the set of distinct values observed
+  param        : sim_port, the port to sample
+  param        : payload_key, "AnalogPayload" or "BinaryPayload"
+  param        : index, point index
+  param        : final_value, the value to stop at
+  param        : timeout, the longest to sample for
+  return       : std::set<double>, the distinct values observed
+*/
+inline std::set<double> PollPointValuesUntil(const std::shared_ptr<DataPort>& sim_port, const std::string& payload_key,
+	std::size_t index, double final_value, std::chrono::milliseconds timeout = std::chrono::milliseconds(10000))
+{
+	std::set<double> seen;
+	auto end = std::chrono::steady_clock::now() + timeout;
+	do
+	{
+		seen.insert(std::stod(sim_port->GetCurrentState()[payload_key][std::to_string(index)].asString()));
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	while(seen.find(final_value) == seen.end() && std::chrono::steady_clock::now() < end);
+	return seen;
+}
+
+/*
   function     : ContainsAll
   description  : this function checks every value in 'expected' was observed in 'seen' -
                  used instead of exact equality since polling can also catch transient
@@ -2706,7 +2731,7 @@ TEST_CASE("SQLiteDB_AbsoluteFastForward")
 		CreateSQLitePlaybackDB(db_path, {
 			{static_cast<int64_t>(now)-2000, 1.0, 0},
 			{static_cast<int64_t>(now)-1000, 2.0, 0},
-			{static_cast<int64_t>(now)+150, 3.0, 0}
+			{static_cast<int64_t>(now)+500, 3.0, 0} //(far enough ahead that a slow start can't make it past)
 		});
 
 		Json::Value conf = GetTestConfigJSON();
@@ -2722,7 +2747,7 @@ TEST_CASE("SQLiteDB_AbsoluteFastForward")
 
 		//the two past rows (1.0, 2.0) must never be observed - only the StartVal (0.0)
 		//until the future row (3.0) fires
-		auto seen = PollPointValues(sim_port, "AnalogPayload", 500006, std::chrono::milliseconds(400));
+		auto seen = PollPointValuesUntil(sim_port, "AnalogPayload", 500006, 3.0);
 		CHECK(sim_port->Enabled());
 		CHECK(ContainsAll(seen, {3.0}));
 		CHECK_FALSE(ContainsAll(seen, {1.0}));

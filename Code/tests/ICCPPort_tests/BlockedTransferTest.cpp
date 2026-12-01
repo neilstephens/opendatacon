@@ -2938,7 +2938,16 @@ TEST_CASE(SUITE("over TCP: Critical blocked reports are acknowledged, the server
 	CHECK(s["DataFailures"].asUInt64() == 0);
 	CHECK(s["ReportNacksReceived"].asUInt64() == 0);
 	//(the server counts an acknowledgement as it arrives; the client counts it just after sending it)
-	CHECK(WaitFor([&] { return h.client->GetStatistics()["ReportAcksSent"].asUInt64() == s["CriticalReportsSent"].asUInt64(); }));
+	uint64_t clientAcks = 0;
+	const bool acked = WaitFor([&] { clientAcks = h.client->GetStatistics()["ReportAcksSent"].asUInt64(); return clientAcks == s["CriticalReportsSent"].asUInt64(); });
+	const auto serverSent = s["CriticalReportsSent"].asUInt64();
+	const auto serverAcked = s["CriticalReportsAcknowledged"].asUInt64();
+	const auto serverSentNow = h.server->GetStatistics()["CriticalReportsSent"].asUInt64();
+	CAPTURE(clientAcks, serverSent, serverAcked, serverSentNow);
+	INFO("server statistics: " << h.server->GetStatistics().toStyledString());
+	INFO("client statistics: " << h.client->GetStatistics().toStyledString());
+	INFO("client status: " << h.client->GetStatus().toStyledString());
+	CHECK(acked);
 	CHECK(h.client->GetStatistics()["BlockedReportsUndecodable"].asUInt64() == 0);
 }
 
