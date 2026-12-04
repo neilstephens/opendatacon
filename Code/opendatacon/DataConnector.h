@@ -69,21 +69,44 @@ public:
 	const std::vector<TransformInfo>& GetTransforms() const { return transforms; }
 
 protected:
+	//destination name and address
+	using Flow_t = std::pair<std::string,IOHandler*>;
+	using Flows_t = std::vector<Flow_t>;
+	struct SenderFlows_t
+	{
+		//flows that get every event
+		Flows_t All;
+		//flows that get events with a matching SourcePort
+		std::unordered_map<std::string,Flows_t> BySourcePort;
+	};
+	using SenderTransforms_t = std::unordered_map<std::string,std::vector<std::shared_ptr<Transform>>>;
+
 	void ProcessElements(const Json::Value& JSONRoot) override;
 
-	inline const std::unordered_multimap<std::string,std::pair<std::string,IOHandler*>>& GetConnections()
+	template<typename Func>
+	void ForEachFlow(Func&& func)
 	{
-		return SenderConnections;
+		for(auto& sender_flows : SenderFlows)
+		{
+			for(auto& flow : sender_flows.second.All)
+				func(flow);
+			for(auto& source_flows : sender_flows.second.BySourcePort)
+				for(auto& flow : source_flows.second)
+					func(flow);
+		}
 	}
 
 	void ReplaceAddress(std::string PortName, IOHandler* Addr);
 
-	//All the names and addrs to send to for each sender
-	std::unordered_multimap<std::string,std::pair<std::string,IOHandler*>> SenderConnections;
+	//The flows for each sender
+	std::unordered_map<std::string,SenderFlows_t> SenderFlows;
 	//The transforms to perform for each sender
-	std::unordered_map<std::string,std::vector<std::shared_ptr<Transform>>> SenderTransforms;
+	SenderTransforms_t SenderTransforms;
 
 private:
+	void AddFlow(Flows_t& flows, const std::string& Destination);
+	void AddRestrictedFlow(const std::string& Sender, const std::string& Destination, const std::vector<std::string>& SourcePorts);
+
 	std::vector<TransformInfo> transforms;
 };
 

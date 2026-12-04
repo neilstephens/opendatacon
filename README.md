@@ -424,6 +424,28 @@ Here are the available keys for configuration of a connection in opendatacon. An
 |-----|------------|-------------|-----------|---------------|
 | "Name" | string | <span>The name of the connection. This needs to be a unique identifier.</span> | Yes | N/A |
 | "Port1" and <span>"Port2"</span> | string | The names of the ports that the connection routes between. Notice that there isn't a 'from' or 'to' port, because a connection is bidirectional. | Yes | N/A |
+| "EventSourceRestriction" | string or array of strings | Restricts the events routed over this connection to those whose `SourcePort` (evaluated after any transforms) matches one of the given values. Events originating from Port1 or Port2 themselves always pass, including connection state events. If omitted, all events are routed. See below. | No | Not restricted |
+
+#### Routing one port's events to many ports by source
+
+A single port that produces events for many devices (for example a Kafka consumer) can be connected to a separate port per device, within one connector. Each connection uses "EventSourceRestriction" to select the events for its device by `SourcePort`, which the producing port must set per device.
+
+```json
+{
+	"Connections" :
+	[
+		{ "Name" : "devA", "Port1" : "Kafka", "Port2" : "DNP3_A", "EventSourceRestriction" : ["deviceA"] },
+		{ "Name" : "devB", "Port1" : "Kafka", "Port2" : "DNP3_B", "EventSourceRestriction" : "deviceB" }
+	]
+}
+```
+
+Notes:
+* The restriction applies in both directions, with one list. For events sent by a port, a `SourcePort` equal to that port's own name always matches. So in the example, events from `DNP3_A` with `SourcePort` of `DNP3_A` or `deviceA` reach `Kafka`, but events with any other `SourcePort` do not.
+* Because events from a port with its own name as `SourcePort` reach every restricted connection of that port, a producer that leaves `SourcePort` unassigned will send those events to all of them. The Kafka consumer port sets an empty `SourcePort` to its own name.
+* The restriction is evaluated after the sender's transforms, so a transform that changes `SourcePort` changes the routing. Transforms are per sender, not per connection.
+* An event that matches no connection is dropped and the status callback is called with `UNDEFINED`.
+* If the same two ports also have an unrestricted connection, the unrestricted connection takes precedence: events are delivered once.
 
 ### Transform configuration
 

@@ -1779,13 +1779,15 @@ bool DataConcentrator::ReloadConfig(const std::string &filename, const size_t di
 
 		//if it's a connector, also disable connected ports
 		if(auto pConn = dynamic_cast<DataConnector*>(IOHandler::GetIOHandlers().at(name)))
-			for(auto conn_pair : pConn->GetConnections())
-				if(conn_pair.second.second->Enabled() && delete_or_changeIOHs.find(conn_pair.second.second->GetName()) == delete_or_changeIOHs.end())
+			pConn->ForEachFlow([&](const auto& flow)
 				{
-					Log.Debug("Temporary disablement of IOHandler '{}', connected to changing connection '{}'.",conn_pair.second.second->GetName(),pConn->GetName());
-					conn_pair.second.second->Disable();
-					reenable.insert(conn_pair.second.second->GetName());
-				}
+					if(flow.second->Enabled() && delete_or_changeIOHs.find(flow.second->GetName()) == delete_or_changeIOHs.end())
+					{
+						Log.Debug("Temporary disablement of IOHandler '{}', connected to changing connection '{}'.",flow.second->GetName(),pConn->GetName());
+						flow.second->Disable();
+						reenable.insert(flow.second->GetName());
+					}
+				});
 	}
 
 	Log.Debug("DataConcentrator::ReloadConfig() validated changes in {}ms", msSinceEpoch() - before);
@@ -1835,8 +1837,7 @@ bool DataConcentrator::ReloadConfig(const std::string &filename, const size_t di
 	for(auto name : delete_or_changeIOHs)
 	{
 		if(auto pConn = dynamic_cast<DataConnector*>(IOHandler::GetIOHandlers().at(name)))
-			for(auto conn_pair : pConn->GetConnections())
-				conn_pair.second.second->UnSubscribe(pConn->GetName());
+			pConn->ForEachFlow([&](const auto& flow) { flow.second->UnSubscribe(pConn->GetName()); });
 	}
 
 	//delete old objects

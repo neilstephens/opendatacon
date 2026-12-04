@@ -62,6 +62,25 @@ public:
 	}
 };
 
+class SetSourceTransform: public Transform
+{
+public:
+	SetSourceTransform(const std::string& Name, const std::string& from, const std::string& to):
+		Transform(Name,Json::Value()),
+		from(from),
+		to(to)
+	{}
+	void Event(std::shared_ptr<EventInfo> event, EvtHandler_ptr pAllow)
+	{
+		if(event && event->GetSourcePort() == from)
+			event->SetSource(to);
+		return (*pAllow)(event);
+	}
+private:
+	const std::string from;
+	const std::string to;
+};
+
 class BadTransform: public Transform
 {
 public:
