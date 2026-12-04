@@ -256,7 +256,7 @@ Connectors are simply a 'container' structure for logically delineating grouping
 
 #### Connections
 
-Connections simply open a bi-directional data path between two ports, by subscribing to two ports and routing data between them.
+Connections simply open a bi-directional data path between two ports (or two connectors, or a port and a connector), by subscribing to both and routing data between them. A connection can also be restricted to events from particular sources.
 
 #### Transforms
 
@@ -423,7 +423,7 @@ Here are the available keys for configuration of a connection in opendatacon. An
 | Key | Value Type | Description | Mandatory | Default Value |
 |-----|------------|-------------|-----------|---------------|
 | "Name" | string | <span>The name of the connection. This needs to be a unique identifier.</span> | Yes | N/A |
-| "Port1" and <span>"Port2"</span> | string | The names of the ports that the connection routes between. Notice that there isn't a 'from' or 'to' port, because a connection is bidirectional. | Yes | N/A |
+| "Port1" and <span>"Port2"</span> | string | The names of the ports (or connectors - see below) that the connection routes between. Notice that there isn't a 'from' or 'to' port, because a connection is bidirectional. | Yes | N/A |
 | "EventSourceRestriction" | string or array of strings | Restricts the events routed over this connection to those whose `SourcePort` (evaluated after any transforms) matches one of the given values. Events originating from Port1 or Port2 themselves always pass, including connection state events. If omitted, all events are routed. See below. | No | Not restricted |
 
 #### Routing one port's events to many ports by source
@@ -479,7 +479,7 @@ Here are the available keys for configuration of a transform in opendatacon. An 
 | Key | Value Type | Description | Mandatory | Default Value |
 |-----|------------|-------------|-----------|---------------|
 | "Type" | string | This defines the specific transform implementation to use. Built-in transform types are "IndexOffset", "IndexMap", "Threshold", "Rand", "RateLimit", "LogicInv", "BlackHole", and "AnalogScaling". Additional transform types can be loaded from shared libraries. | Yes | N/A |
-| "Sender" | string | This should be set to the name of the port that the transform applies to. Any connections in the same connector as the transform, will route data from the specified sender to the transform before routing to the opposite port. | Yes | N/A |
+| "Sender" | string or array of strings | This should be set to the name of the port (or connector) that the transform applies to, or a list of them. Any connections in the same connector as the transform, will route data from the specified sender to the transform before routing to the opposite port. Anything other than strings is an error, and the transform is skipped. | Yes | N/A |
 | "Parameters" | value | JSON value to pass to the transform for implementation specific configuration. |
 | "Library" | string | The base name of the library containing the <span>transform</span> implementation. This is required if the library contains multiple <span>transform</span> implementations, and hence can't be derived from the <span>transform</span> type. Eg. By default the library base name is assumed to be "Type"Transform. | No | Derived from "Type" |
 

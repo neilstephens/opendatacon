@@ -1,6 +1,6 @@
-# opendatacon version 1.12.0-RC1
+# opendatacon version 1.12.0-RC2
 
-## 1.12.0-RC1
+## 1.12.0-RC2
   * New ICCPPort for IEC 60870-6 TASE.2
     * Client, server and peer roles
     * Point reads and serving, data-set reporting, and device controls
@@ -33,12 +33,20 @@
     * New `TransformList`, `TransformConfiguration`, `TransformCurrentState`, `TransformStatistics` and `TransformStatus` commands
     * LuaTransform scripts can define `GetCurrentState()`, `GetStatistics()` and `GetStatus()`
     * Lua `odc.EncodeJSON(value, maxDepth)` accepts an optional depth limit; deeper tables and cycles are reported as `"ERROR_MAX_DEPTH"`
-  * Breaking configuration change: rename `PointTraslationSource` to `PointTranslationSource`
+  * Connectors can be connected to each other
+    * `Port1` and `Port2` of a Connection can name another Connector
+    * so Connectors can be chained or fanned out, each with its own transforms
+  * New `EventSourceRestriction` Connection option
+    * For routing events based on their 'SourcePort'
+  * Breaking configuration changes:
+    * Renamed KafkaPort `PointTraslationSource` to `PointTranslationSource`
+    * Transform `Sender` entries must be strings
   * SimPort fixes and improvements
     * `RELATIVE_TOD` mode accepts a `DayStart` setting
     * Fixed time-of-day playback wrapping
   * Stability and shutdown fixes for sockets, DNP3, ICCP, Lua and WebUI
-  * Fixed FileTransferPort receive handling
+  * Fixed FileTransferPort receive handling, error handling
+  * Other misc. minor fixes
 
 ## 1.11.0
   * New C API — implement custom Ports, Transforms, and UI plugins in C, or any language that can impement C bindings
