@@ -84,9 +84,13 @@ TEST_CASE(SUITE("StatusCallback"))
 	Conn4Conf["Connections"][3]["Port2"] = "Null8";
 
 	DataConnector Conn1("Conn1","",Conn1Conf);
+	Conn1.Build();
 	DataConnector Conn2("Conn2","",Conn2Conf);
+	Conn2.Build();
 	DataConnector Conn3("Conn3","",Conn3Conf);
+	Conn3.Build();
 	DataConnector Conn4("Conn4","",Conn4Conf);
+	Conn4.Build();
 	DataConnector* Conns[4] = {&Conn1,&Conn2,&Conn3,&Conn4};
 
 	for(auto& c :Conns)

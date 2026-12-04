@@ -144,6 +144,7 @@ TEST_CASE(SUITE("Port and its connector removed"))
 	auto Conn2 = std::make_unique<DataConnector>("Conn2","",MakeConnectionConf({
 		{"H","C"}
 	}));
+	Conn2->Build();
 	Conn2->Enable();
 	REQUIRE(Subscribed(*T.H,"Conn2"));
 
@@ -166,6 +167,7 @@ TEST_CASE(SUITE("Port shared by two connectors replaced"))
 	auto Conn2 = std::make_unique<DataConnector>("Conn2","",MakeConnectionConf({
 		{"H","B"}
 	}));
+	Conn2->Build();
 	Conn2->Enable();
 
 	ReplacePort(T.H);

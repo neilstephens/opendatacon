@@ -104,6 +104,16 @@ protected:
 	SenderTransforms_t SenderTransforms;
 
 private:
+	struct Connection_t
+	{
+		std::string Name;
+		std::string Port1;
+		std::string Port2;
+		bool Restricted;
+		std::vector<std::string> Restriction;
+	};
+	std::vector<Connection_t> pendingConnections;
+
 	void AddFlow(Flows_t& flows, const std::string& Destination);
 	void AddRestrictedFlow(const std::string& Sender, const std::string& Destination, const std::vector<std::string>& SourcePorts);
 

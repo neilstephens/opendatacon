@@ -237,6 +237,7 @@ inline void ReplaceConnector(std::unique_ptr<DataConnector>& conn, const Json::V
 	auto name = conn->GetName();
 	RemoveConnector(conn);
 	conn = std::make_unique<DataConnector>(name,"",conf);
+	conn->Build();
 	conn->Enable();
 }
 
@@ -262,6 +263,7 @@ struct Topology
 	explicit Topology(const Json::Value& conf = MakeConnectionConf({{"H","A"},{"H","B"},{"H","C"}})):
 		Conn(std::make_unique<DataConnector>("Conn","",conf))
 	{
+		Conn->Build();
 		Conn->Enable();
 	}
 

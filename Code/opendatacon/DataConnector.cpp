@@ -115,47 +115,20 @@ void DataConnector::ProcessElements(const Json::Value& JSONRoot)
 					Log.Error("Invalid Connection config: need at least Port1 and Port2: \n'{}\n' : ignoring", JConnections[n].toStyledString());
 					continue;
 				}
-				auto ConName = JConnections[n]["Name"].asString();
-				auto ConPort1 = JConnections[n]["Port1"].asString();
-				auto ConPort2 = JConnections[n]["Port2"].asString();
-				if ((GetIOHandlers().count(ConPort1) == 0) || (GetIOHandlers().count(ConPort2) == 0))
+				Connection_t connection{JConnections[n]["Name"].asString(), JConnections[n]["Port1"].asString(), JConnections[n]["Port2"].asString(),
+					                  JConnections[n].isMember("EventSourceRestriction"), {}
+				};
+				if(connection.Restricted && !ParseStringList(JConnections[n]["EventSourceRestriction"], connection.Restriction))
 				{
-					Log.Error("Invalid port on connection '{}' skipping...", ConName);
+					Log.Error("Invalid EventSourceRestriction on connection '{}': should be a string or array of strings : skipping...", connection.Name);
 					continue;
 				}
-
-				const bool restricted = JConnections[n].isMember("EventSourceRestriction");
-				std::vector<std::string> restriction;
-				if(restricted && !ParseStringList(JConnections[n]["EventSourceRestriction"], restriction))
-				{
-					Log.Error("Invalid EventSourceRestriction on connection '{}': should be a string or array of strings : skipping...", ConName);
-					continue;
-				}
-
-				//connections are in both directions
-				for(const auto& [sender, destination] : {std::make_pair(ConPort1, ConPort2), std::make_pair(ConPort2, ConPort1)})
-				{
-					if(restricted)
-						AddRestrictedFlow(sender, destination, restriction);
-					else
-						AddFlow(SenderFlows[sender].All, destination);
-					//Subscribe to recieve events for the connection
-					GetIOHandlers()[sender]->Subscribe(this, this->Name);
-				}
+				pendingConnections.push_back(std::move(connection));
 			}
 			catch (std::exception& e)
 			{
 				Log.Error("Exception raised when creating Connection from config: \n'{}\n' : ignoring", JConnections[n].toStyledString());
 			}
-		}
-
-		//a destination with an unrestricted flow already gets every event
-		for(auto& sender_flows : SenderFlows)
-		{
-			auto& flows = sender_flows.second;
-			for(auto& source_flows : flows.BySourcePort)
-				std::erase_if(source_flows.second, [&](const auto& flow) { return HasFlow(flows.All, flow.first); });
-			std::erase_if(flows.BySourcePort, [](const auto& source_flows) { return source_flows.second.empty(); });
 		}
 	}
 	if(JSONRoot.isMember("Transforms"))
@@ -398,8 +371,39 @@ void DataConnector::Event(std::shared_ptr<const EventInfo> event, const std::str
 	(*pStatusCallback)(CommandStatus::UNDEFINED);
 }
 
+//Connections are resolved here so they can refer to anything constructed by then
 void DataConnector::Build()
-{}
+{
+	for(const auto& connection : pendingConnections)
+	{
+		if((GetIOHandlers().count(connection.Port1) == 0) || (GetIOHandlers().count(connection.Port2) == 0))
+		{
+			Log.Error("Invalid port on connection '{}' skipping...", connection.Name);
+			continue;
+		}
+
+		//connections are in both directions
+		for(const auto& [sender, destination] : {std::make_pair(connection.Port1, connection.Port2), std::make_pair(connection.Port2, connection.Port1)})
+		{
+			if(connection.Restricted)
+				AddRestrictedFlow(sender, destination, connection.Restriction);
+			else
+				AddFlow(SenderFlows[sender].All, destination);
+			//Subscribe to recieve events for the connection
+			GetIOHandlers()[sender]->Subscribe(this, this->Name);
+		}
+	}
+	pendingConnections.clear();
+
+	//a destination with an unrestricted flow already gets every event
+	for(auto& sender_flows : SenderFlows)
+	{
+		auto& flows = sender_flows.second;
+		for(auto& source_flows : flows.BySourcePort)
+			std::erase_if(source_flows.second, [&](const auto& flow) { return HasFlow(flows.All, flow.first); });
+		std::erase_if(flows.BySourcePort, [](const auto& source_flows) { return source_flows.second.empty(); });
+	}
+}
 void DataConnector::Enable()
 {
 	for(auto& st : SenderTransforms)

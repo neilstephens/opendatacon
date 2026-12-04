@@ -118,6 +118,7 @@ TEST_CASE("TransformTests")
 	ConnConf["Connections"][9]["Port2"] = "P5";
 
 	DataConnector Conn("Conn","",ConnConf);
+	Conn.Build();
 
 	DataConcentrator DC(Conn);
 

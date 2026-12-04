@@ -35,6 +35,7 @@ TEST_CASE(SUITE("Bidirectional routing"))
 	DataConnector Conn("Conn","",MakeConnectionConf({
 		{"H","A"}
 	}));
+	Conn.Build();
 	Conn.Enable();
 
 	CHECK(SendEvent(Conn,MakeAnalog(5,"H"),"H") == CommandStatus::SUCCESS);
@@ -59,6 +60,7 @@ TEST_CASE(SUITE("One sender to several destinations"))
 	DataConnector Conn("Conn","",MakeConnectionConf({
 		{"H","A"},{"H","B"},{"H","C"}
 	}));
+	Conn.Build();
 	Conn.Enable();
 
 	CHECK(SendEvent(Conn,MakeAnalog(1,"H"),"H") == CommandStatus::SUCCESS);
@@ -84,6 +86,7 @@ TEST_CASE(SUITE("Status callback aggregation"))
 	DataConnector Conn("Conn","",MakeConnectionConf({
 		{"H","A"},{"H","B"},{"H","C"}
 	}));
+	Conn.Build();
 	Conn.Enable();
 
 	SECTION("all succeed")
@@ -118,6 +121,7 @@ TEST_CASE(SUITE("Unknown sender is discarded"))
 	DataConnector Conn("Conn","",MakeConnectionConf({
 		{"H","A"}
 	}));
+	Conn.Build();
 	Conn.Enable();
 
 	CHECK(SendEvent(Conn,MakeAnalog(1,"Nobody"),"Nobody") == CommandStatus::UNDEFINED);
@@ -133,6 +137,7 @@ TEST_CASE(SUITE("Disabled connector discards events"))
 	DataConnector Conn("Conn","",MakeConnectionConf({
 		{"H","A"}
 	}));
+	Conn.Build();
 
 	CHECK(SendEvent(Conn,MakeAnalog(1,"H"),"H") == CommandStatus::UNDEFINED);
 	CHECK(A.Count() == 0);
@@ -157,6 +162,7 @@ TEST_CASE(SUITE("Transform can drop events"))
 	conf["Transforms"][0]["Type"] = "BlackHole";
 	conf["Transforms"][0]["Sender"] = "H";
 	DataConnector Conn("Conn","",conf);
+	Conn.Build();
 	Conn.Enable();
 
 	CHECK(SendEvent(Conn,MakeAnalog(1,"H"),"H") == CommandStatus::UNDEFINED);
@@ -180,6 +186,7 @@ TEST_CASE(SUITE("Transform modifies events for every destination"))
 	conf["Transforms"][0]["Sender"] = "H";
 	conf["Transforms"][0]["Parameters"]["Offset"] = 100;
 	DataConnector Conn("Conn","",conf);
+	Conn.Build();
 	Conn.Enable();
 
 	CHECK(SendEvent(Conn,MakeAnalog(5,"H"),"H") == CommandStatus::SUCCESS);
@@ -209,6 +216,7 @@ TEST_CASE(SUITE("Transform Sender must be strings"))
 				    conf["Transforms"][0]["Sender"] = sender;
 				    conf["Transforms"][0]["Parameters"]["Offset"] = 100;
 				    DataConnector Conn("Conn","",conf);
+				    Conn.Build();
 				    Conn.Enable();
 
 				    A.Clear();
@@ -235,6 +243,7 @@ TEST_CASE(SUITE("Duplicate connections deliver once"))
 	DataConnector Conn("Conn","",MakeConnectionConf({
 		{"H","A"},{"H","A"}
 	}));
+	Conn.Build();
 	Conn.Enable();
 
 	CHECK(DataConcentrator::ConnectorFlows(Conn).at("H").All.size() == 1);
@@ -251,6 +260,7 @@ TEST_CASE(SUITE("Connection state forwarding"))
 	DataConnector Conn("Conn","",MakeConnectionConf({
 		{"H1","L"},{"H2","L"}
 	}));
+	Conn.Build();
 	Conn.Enable();
 
 	CHECK_FALSE(PortInDemand(L,"Conn"));
@@ -273,6 +283,44 @@ TEST_CASE(SUITE("Connection state forwarding"))
 	CHECK(L.Records()[1] == RecordingPort::Record{EventType::ConnectState,0,"H2","Conn"});
 }
 
+TEST_CASE(SUITE("Connections are resolved in Build"))
+{
+	TestEnv env;
+	RecordingPort H("H");
+	DataConnector Conn("Conn","",MakeConnectionConf({
+		{"H","BuildTestPortCreatedLater"}
+	}));
+	Conn.Enable();
+	RecordingPort A("BuildTestPortCreatedLater");
+
+	CHECK(DataConcentrator::ConnectorFlows(Conn).empty());
+	CHECK_FALSE(Subscribed(H,"Conn"));
+	CHECK(SendEvent(Conn,MakeAnalog(1,"H"),"H") == CommandStatus::UNDEFINED);
+
+	Conn.Build();
+	CHECK(Subscribed(H,"Conn"));
+	CHECK(Subscribed(A,"Conn"));
+	CHECK(SendEvent(Conn,MakeAnalog(2,"H"),"H") == CommandStatus::SUCCESS);
+	CHECK(A.Count() == 1);
+}
+
+TEST_CASE(SUITE("Build more than once"))
+{
+	TestEnv env;
+	RecordingPort H("H");
+	RecordingPort A("A");
+	DataConnector Conn("Conn","",MakeConnectionConf({
+		{"H","A"}
+	}));
+	Conn.Build();
+	Conn.Build();
+	Conn.Enable();
+
+	CHECK(DataConcentrator::ConnectorFlows(Conn).at("H").All.size() == 1);
+	CHECK(SendEvent(Conn,MakeAnalog(1,"H"),"H") == CommandStatus::SUCCESS);
+	CHECK(A.Count() == 1);
+}
+
 TEST_CASE(SUITE("Invalid connections are skipped"))
 {
 	TestEnv env;
@@ -290,6 +338,7 @@ TEST_CASE(SUITE("Invalid connections are skipped"))
 	conf["Connections"][3]["Port1"] = "H";
 	conf["Connections"][3]["Port2"] = "A";
 	DataConnector Conn("Conn","",conf);
+	Conn.Build();
 	Conn.Enable();
 
 	CHECK(DataConcentrator::ConnectorFlows(Conn).size() == 2);
@@ -306,6 +355,7 @@ TEST_CASE(SUITE("Flows go in both directions of every connection"))
 	DataConnector Conn("Conn","",MakeConnectionConf({
 		{"H","A"},{"H","B"}
 	}));
+	Conn.Build();
 
 	const auto& flows = DataConcentrator::ConnectorFlows(Conn);
 	CHECK(flows.size() == 3);
@@ -336,6 +386,7 @@ TEST_CASE(SUITE("ReplaceAddress redirects routing"))
 	DataConnector Conn("Conn","",MakeConnectionConf({
 		{"H","A"},{"H","B"}
 	}));
+	Conn.Build();
 	Conn.Enable();
 
 	pA = nullptr;
