@@ -2757,6 +2757,29 @@ bool WaitFor(Pred&& pred, int timeoutMs = 10000)
 	return true;
 }
 
+//Each port refreshes its statistics on its own tick, so one reading can lag the other port's (or its own, a moment later):
+//wait until the figures stop changing
+template<typename Read>
+bool WaitStable(Read read, int stableMs = 250, int timeoutMs = 10000)
+{
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+	auto last = read();
+	auto changed = std::chrono::steady_clock::now();
+	while(std::chrono::steady_clock::now() - changed < std::chrono::milliseconds(stableMs))
+	{
+		if(std::chrono::steady_clock::now() >= deadline)
+			return false;
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		auto now = read();
+		if(now != last)
+		{
+			last = std::move(now);
+			changed = std::chrono::steady_clock::now();
+		}
+	}
+	return true;
+}
+
 void Feed(ICCPPortBase& server, odc::EventType type, size_t index, double value, odc::msSinceEpoch_t ts)
 {
 	auto event = std::make_shared<odc::EventInfo>(type, index, "TestHarness", odc::QualityFlags::ONLINE, ts);
@@ -2930,24 +2953,24 @@ TEST_CASE(SUITE("over TCP: Critical blocked reports are acknowledged, the server
 	h.Run();
 	FeedRound(h, 1);
 	FeedRound(h, 2);
-	REQUIRE(WaitFor([&] { return h.server->GetStatistics()["CriticalReportsSent"].asUInt64() > 0; }));
-	REQUIRE(WaitFor([&] { return h.server->GetStatistics()["CriticalReportsOutstanding"].asUInt64() == 0; }));
+	REQUIRE(WaitStable([&]
+		{
+			const auto s = h.server->GetStatistics();
+			const auto c = h.client->GetStatistics();
+			return std::vector<uint64_t>{s["CriticalReportsSent"].asUInt64(), s["CriticalReportsAcknowledged"].asUInt64(), s["CriticalReportsOutstanding"].asUInt64(),
+			                             s["BlockedReportsSent"].asUInt64(), c["ReportAcksSent"].asUInt64(), c["BlockedReportsReceived"].asUInt64()};
+		}));
 	const auto s = h.server->GetStatistics();
+	const auto clientAcks = h.client->GetStatistics()["ReportAcksSent"].asUInt64();
+	INFO("server statistics: " << s.toStyledString());
+	INFO("client statistics: " << h.client->GetStatistics().toStyledString());
+	REQUIRE(s["CriticalReportsSent"].asUInt64() > 0);
+	CHECK(s["CriticalReportsOutstanding"].asUInt64() == 0);
 	CHECK(s["CriticalReportsAcknowledged"].asUInt64() == s["CriticalReportsSent"].asUInt64());
 	CHECK(s["BlockedReportsSent"].asUInt64() == s["CriticalReportsSent"].asUInt64());
 	CHECK(s["DataFailures"].asUInt64() == 0);
 	CHECK(s["ReportNacksReceived"].asUInt64() == 0);
-	//(the server counts an acknowledgement as it arrives; the client counts it just after sending it)
-	uint64_t clientAcks = 0;
-	const bool acked = WaitFor([&] { clientAcks = h.client->GetStatistics()["ReportAcksSent"].asUInt64(); return clientAcks == s["CriticalReportsSent"].asUInt64(); });
-	const auto serverSent = s["CriticalReportsSent"].asUInt64();
-	const auto serverAcked = s["CriticalReportsAcknowledged"].asUInt64();
-	const auto serverSentNow = h.server->GetStatistics()["CriticalReportsSent"].asUInt64();
-	CAPTURE(clientAcks, serverSent, serverAcked, serverSentNow);
-	INFO("server statistics: " << h.server->GetStatistics().toStyledString());
-	INFO("client statistics: " << h.client->GetStatistics().toStyledString());
-	INFO("client status: " << h.client->GetStatus().toStyledString());
-	CHECK(acked);
+	CHECK(clientAcks == s["CriticalReportsSent"].asUInt64());
 	CHECK(h.client->GetStatistics()["BlockedReportsUndecodable"].asUInt64() == 0);
 }
 
