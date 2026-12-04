@@ -232,11 +232,19 @@ inline void RemoveConnector(std::unique_ptr<DataConnector>& conn)
 	conn = nullptr;
 }
 
+//Other connectors can refer to a connector, so (like ReloadConfig) restore its subscribers and their addresses
 inline void ReplaceConnector(std::unique_ptr<DataConnector>& conn, const Json::Value& conf)
 {
 	auto name = conn->GetName();
+	auto subscribers = conn->GetSubscribers();
 	RemoveConnector(conn);
 	conn = std::make_unique<DataConnector>(name,"",conf);
+	for(const auto& sub : subscribers)
+	{
+		conn->Subscribe(sub.second,sub.first);
+		if(auto pConn = dynamic_cast<DataConnector*>(sub.second))
+			DataConcentrator::ConnectorReplaceAddress(*pConn,name,conn.get());
+	}
 	conn->Build();
 	conn->Enable();
 }
@@ -256,6 +264,78 @@ inline void CheckInvariants(DataConnector& Con)
 			CHECK(flow.second == IOHandler::GetIOHandlers().at(flow.first));
 		});
 }
+
+//Connectors that can refer to each other: build them all before starting any
+class ConnectorSet
+{
+public:
+	void Add(const std::string& name, const Json::Value& conf)
+	{
+		connectors.push_back(std::make_unique<DataConnector>(name,"",conf));
+	}
+	void Start()
+	{
+		for(auto& conn : connectors)
+			conn->Build();
+		for(auto& conn : connectors)
+			conn->Enable();
+	}
+	DataConnector& operator[](size_t index) { return *connectors.at(index); }
+private:
+	std::vector<std::unique_ptr<DataConnector>> connectors;
+};
+
+//Fanout connector: Hub to each Dev<X> connector, restricted to the device's SourcePort and its leaf's name
+inline Json::Value FanoutConf(std::initializer_list<std::string> devices)
+{
+	Json::Value conf;
+	Json::ArrayIndex n = 0;
+	for(const auto& device : devices)
+	{
+		conf["Connections"][n]["Name"] = "Hubto"+device;
+		conf["Connections"][n]["Port1"] = "Hub";
+		conf["Connections"][n]["Port2"] = "Dev"+device;
+		conf["Connections"][n]["EventSourceRestriction"] = Strings({"device"+device,"Leaf"+device});
+		n++;
+	}
+	return conf;
+}
+
+//Device connector: Fanout to Leaf<X>, with an index offset applied to what comes from Fanout
+inline Json::Value DeviceConf(const std::string& device, int offset)
+{
+	Json::Value conf;
+	conf["Connections"][0]["Name"] = "Fanoutto"+device;
+	conf["Connections"][0]["Port1"] = "Fanout";
+	conf["Connections"][0]["Port2"] = "Leaf"+device;
+	conf["Transforms"][0]["Type"] = "IndexOffset";
+	conf["Transforms"][0]["Sender"] = "Fanout";
+	conf["Transforms"][0]["Parameters"]["Offset"] = offset;
+	return conf;
+}
+
+//Hub -> Fanout -> DevA, DevB -> LeafA, LeafB
+struct FanoutTopology
+{
+	FanoutTopology()
+	{
+		Fanout = std::make_unique<DataConnector>("Fanout","",FanoutConf({"A","B"}));
+		DevA = std::make_unique<DataConnector>("DevA","",DeviceConf("A",100));
+		DevB = std::make_unique<DataConnector>("DevB","",DeviceConf("B",200));
+		for(auto pConn : {Fanout.get(),DevA.get(),DevB.get()})
+			pConn->Build();
+		for(auto pConn : {Fanout.get(),DevA.get(),DevB.get()})
+			pConn->Enable();
+	}
+
+	TestEnv env;
+	std::unique_ptr<RecordingPort> Hub = std::make_unique<RecordingPort>("Hub");
+	std::unique_ptr<RecordingPort> LeafA = std::make_unique<RecordingPort>("LeafA");
+	std::unique_ptr<RecordingPort> LeafB = std::make_unique<RecordingPort>("LeafB");
+	std::unique_ptr<DataConnector> Fanout;
+	std::unique_ptr<DataConnector> DevA;
+	std::unique_ptr<DataConnector> DevB;
+};
 
 //Hub H connected to leaves A, B and C
 struct Topology

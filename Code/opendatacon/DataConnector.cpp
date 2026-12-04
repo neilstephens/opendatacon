@@ -323,15 +323,22 @@ void DataConnector::Event(std::shared_ptr<const EventInfo> event, const std::str
 							   if(Log.ShouldLog(spdlog::level::trace))
 								   Log.Trace("{} {} {} Payload {} Event {} => {}", evt->GetSourcePort(), ToString(evt->GetEventType()),evt->GetIndex(), evt->HasPayload() ? evt->GetPayloadString() : "", Name, flow.second->GetName());
 
+							   auto flow_callback = OneShotWrap(multi_callback);
 							   if(evt->GetEventType() == EventType::ConnectState)
 							   {
 								   auto state = evt->GetPayload<EventType::ConnectState>();
 								   auto& ReceiverName = flow.second->GetName();
 								   if(MuxConnectionEvents(state, SenderName,ReceiverName))
 									   flow.second->Event(state, Name);
+								   else if(dynamic_cast<DataConnector*>(flow.second))
+								   {
+									   //a connector routes the event on regardless, which would defeat the demand aggregation
+									   (*flow_callback)(CommandStatus::SUCCESS);
+									   return;
+								   }
 							   }
 
-							   flow.second->Event(evt, this->Name, OneShotWrap(multi_callback));
+							   flow.second->Event(evt, this->Name, flow_callback);
 						   };
 				for(const auto& flow : pFlows->All)
 					deliver(flow);

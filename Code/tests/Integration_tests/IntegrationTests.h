@@ -27,8 +27,17 @@
 #ifndef INTEGRATIONTESTS_H
 #define INTEGRATIONTESTS_H
 
+#include "../Code/Plugins/ConsoleUI/ConsoleUI.h"
+#include "../../../opendatacon/DataConcentrator.h"
+#include <memory>
 #include <string>
+#include <thread>
+#include <tuple>
 
 extern std::string level_str;
+
+using DataconHandles = std::tuple<std::shared_ptr<DataConcentrator>,std::shared_ptr<std::thread>,std::shared_ptr<spdlog::logger>,ConsoleUI*>;
+DataconHandles StartupDatacon(std::string config_filename);
+void ShutdownDatacon(DataconHandles& handles);
 
 #endif // INTEGRATIONTESTS_H

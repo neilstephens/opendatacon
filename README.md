@@ -447,6 +447,29 @@ Notes:
 * An event that matches no connection is dropped and the status callback is called with `UNDEFINED`.
 * If the same two ports also have an unrestricted connection, the unrestricted connection takes precedence: events are delivered once.
 
+#### Connecting connectors to each other
+
+"Port1" and "Port2" can also name another connector, so connectors can be composed. For example, a fan-out connector can route by `SourcePort` to a connector per device, and each device connector can have its own transforms:
+
+```
+Kafka <-> Fanout <-> DevA [IndexOffset] <-> DNP3_A
+                 <-> DevB [IndexOffset] <-> DNP3_B
+```
+
+```json
+{ "Name" : "Fanout", "Connections" : [
+	{ "Name" : "toA", "Port1" : "Kafka", "Port2" : "DevA", "EventSourceRestriction" : ["deviceA", "DNP3_A"] },
+	{ "Name" : "toB", "Port1" : "Kafka", "Port2" : "DevB", "EventSourceRestriction" : ["deviceB", "DNP3_B"] } ] }
+{ "Name" : "DevA", "Connections" : [ { "Name" : "A", "Port1" : "Fanout", "Port2" : "DNP3_A" } ],
+	"Transforms" : [ { "Type" : "IndexOffset", "Sender" : "Fanout", "Parameters" : { "Offset" : 100 } } ] }
+```
+
+Notes:
+* A connector sees the connector that sent an event as the event's sender, so its connections and transforms refer to that connector by name (`"Sender" : "Fanout"` above).
+* The implied `EventSourceRestriction` rule applies at each connector. Events coming back from `DNP3_A` reach `Fanout` from sender `DevA`, but keep their `SourcePort` of `DNP3_A`. So `DNP3_A` has to be listed in the restriction on the `Fanout` connection, as in the example.
+* Connection state is aggregated across connectors: a port is only told that it is no longer in demand when nothing upstream, through any connector, is still connected.
+* Connectors are connected after all of them have been created, so they can refer to each other in any order. Loops of connectors aren't detected: if a loop is intended, the transforms in it have to make sure events eventually stop.
+
 ### Transform configuration
 
 #### Keys

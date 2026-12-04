@@ -1306,6 +1306,12 @@ void DataConcentrator::Build()
 	{
 		Name_n_UI.second->Build();
 	}
+	//Connectors subscribe to their ports when built, so build them first - in case a port publishes from its Build()
+	Log.Info("Initialising DataConnectors...");
+	for(auto& Name_n_Conn : DataConnectors)
+	{
+		Name_n_Conn.second->Build();
+	}
 	Log.Info("Initialising DataPorts...");
 	for(auto& Name_n_Port : DataPorts)
 	{
@@ -1317,11 +1323,6 @@ void DataConcentrator::Build()
 		{
 			throw std::runtime_error("Port '"+Name_n_Port.first+"' Build() threw exception: " + e.what());
 		}
-	}
-	Log.Info("Initialising DataConnectors...");
-	for(auto& Name_n_Conn : DataConnectors)
-	{
-		Name_n_Conn.second->Build();
 	}
 }
 
@@ -1777,11 +1778,11 @@ bool DataConcentrator::ReloadConfig(const std::string &filename, const size_t di
 		//disable IOHandlers marked for delete/change
 		IOHandler::GetIOHandlers().at(name)->Disable();
 
-		//if it's a connector, also disable connected ports
+		//if it's a connector, also disable connected ports (but not connected connectors - they just get UNDEFINED from this one)
 		if(auto pConn = dynamic_cast<DataConnector*>(IOHandler::GetIOHandlers().at(name)))
 			pConn->ForEachFlow([&](const auto& flow)
 				{
-					if(flow.second->Enabled() && delete_or_changeIOHs.find(flow.second->GetName()) == delete_or_changeIOHs.end())
+					if(flow.second->Enabled() && !dynamic_cast<DataConnector*>(flow.second) && delete_or_changeIOHs.find(flow.second->GetName()) == delete_or_changeIOHs.end())
 					{
 						Log.Debug("Temporary disablement of IOHandler '{}', connected to changing connection '{}'.",flow.second->GetName(),pConn->GetName());
 						flow.second->Disable();
@@ -1927,6 +1928,10 @@ bool DataConcentrator::ReloadConfig(const std::string &filename, const size_t di
 		auto ioh_it = IOHandler::GetIOHandlers().find(name);
 		if(ioh_it != IOHandler::GetIOHandlers().end())
 		{
+			//other connectors can refer to a connector, so it needs its subscriptions restored too
+			if(dynamic_cast<DataConnector*>(ioh_it->second))
+				for(auto sub_pair : old_subs[name])
+					ioh_it->second->Subscribe(sub_pair.second,sub_pair.first);
 			auto bounds = needs_new_addr.equal_range(name);
 			for(auto aMatch_it = bounds.first; aMatch_it != bounds.second; aMatch_it++)
 				aMatch_it->second->ReplaceAddress(name,ioh_it->second);
@@ -1949,6 +1954,12 @@ bool DataConcentrator::ReloadConfig(const std::string &filename, const size_t di
 	for(auto name : changedIUIs)
 		created_or_changeIUIs.insert(name);
 
+	//Connectors subscribe to their ports when built, so build them first - in case a port publishes from its Build()
+	Log.Debug("Building new and replacement Connectors.");
+	for(auto& conn_pair : DataConnectors)
+		if(created_or_changeIOHs.find(conn_pair.first) != created_or_changeIOHs.end())
+			conn_pair.second->Build();
+
 	std::set<std::string> do_not_enable;
 	Log.Debug("Building new and replacement Ports.");
 	for(auto& port_pair : DataPorts)
@@ -1964,11 +1975,6 @@ bool DataConcentrator::ReloadConfig(const std::string &filename, const size_t di
 			do_not_enable.insert(port_pair.first);
 		}
 	}
-
-	Log.Debug("Building new and replacement Connectors.");
-	for(auto& conn_pair : DataConnectors)
-		if(created_or_changeIOHs.find(conn_pair.first) != created_or_changeIOHs.end())
-			conn_pair.second->Build();
 
 	Log.Debug("Building new and replacement Plugins.");
 	RefreshIUIResponders();
