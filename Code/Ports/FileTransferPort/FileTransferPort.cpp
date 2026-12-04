@@ -1118,7 +1118,14 @@ void FileTransferPort::TxPath(std::string path, const std::string& tx_name, bool
 	}
 
 	//now make sure it's a subdirectory of our configered dir
-	auto rel_path = std::filesystem::relative(std_path,base_path);
+	//(a file can vanish at any point here: the error_code versions don't throw)
+	std::error_code ec;
+	auto rel_path = std::filesystem::relative(std_path,base_path,ec);
+	if(ec)
+	{
+		Log.Warn("{}: Skipping '{}': {}", Name, std_path.string(), ec.message());
+		return;
+	}
 	if(rel_path.string() == "" || rel_path.string().substr(0,2) == "..")
 	{
 		Log.Warn("{}: Requested path not in transfer directory: '{}'", Name, std_path.string());
@@ -1127,7 +1134,7 @@ void FileTransferPort::TxPath(std::string path, const std::string& tx_name, bool
 
 	path = std_path.string();
 
-	if(!std::filesystem::exists(path))
+	if(!std::filesystem::exists(path,ec))
 	{
 		Log.Warn("{}: File not found: '{}'", Name, path);
 		FileModTimes.erase(path);
@@ -1136,7 +1143,12 @@ void FileTransferPort::TxPath(std::string path, const std::string& tx_name, bool
 
 	if(only_modified)
 	{
-		auto updated_time = std::filesystem::last_write_time(path);
+		auto updated_time = std::filesystem::last_write_time(path,ec);
+		if(ec)
+		{
+			Log.Warn("{}: Skipping '{}': {}", Name, path, ec.message());
+			return;
+		}
 
 		if((std::filesystem::file_time_type::clock::now() - updated_time) < pConf->ModifiedDwellTimems)
 			return;
@@ -1183,15 +1195,23 @@ void FileTransferPort::Tx(bool only_modified)
 						TxPath(file.path().string(), tx_name, only_modified);
 					}
 				};
-	if(pConf->Recursive)
+	try
 	{
-		for(const auto& file : std::filesystem::recursive_directory_iterator(pConf->Directory))
-			file_visit(file);
+		if(pConf->Recursive)
+		{
+			for(const auto& file : std::filesystem::recursive_directory_iterator(pConf->Directory))
+				file_visit(file);
+		}
+		else
+		{
+			for(const auto& file : std::filesystem::directory_iterator(pConf->Directory))
+				file_visit(file);
+		}
 	}
-	else
+	catch(const std::filesystem::filesystem_error& ex)
 	{
-		for(const auto& file : std::filesystem::directory_iterator(pConf->Directory))
-			file_visit(file);
+		//files and directories can be removed during the scan
+		Log.Warn("{}: Directory scan of '{}' stopped early: {}", Name, pConf->Directory, ex.what());
 	}
 
 	TxFileDirCount = dir_count;
