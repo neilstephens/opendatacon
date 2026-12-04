@@ -33,6 +33,8 @@
 #include <asio/ssl/impl/src.hpp>
 #endif
 
+#include <thread>
+
 namespace odc
 {
 
