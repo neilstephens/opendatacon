@@ -152,10 +152,10 @@ void DataConnector::ProcessElements(const Json::Value& JSONRoot)
 		//a destination with an unrestricted flow already gets every event
 		for(auto& sender_flows : SenderFlows)
 		{
-			auto& [all, by_source] = sender_flows.second;
-			for(auto& source_flows : by_source)
-				std::erase_if(source_flows.second, [&](const auto& flow) { return HasFlow(all, flow.first); });
-			std::erase_if(by_source, [](const auto& source_flows) { return source_flows.second.empty(); });
+			auto& flows = sender_flows.second;
+			for(auto& source_flows : flows.BySourcePort)
+				std::erase_if(source_flows.second, [&](const auto& flow) { return HasFlow(flows.All, flow.first); });
+			std::erase_if(flows.BySourcePort, [](const auto& source_flows) { return source_flows.second.empty(); });
 		}
 	}
 	if(JSONRoot.isMember("Transforms"))
