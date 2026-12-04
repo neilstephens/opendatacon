@@ -58,6 +58,7 @@ public:
 	void Enable() override;
 	void Disable() override;
 	void Build();
+	void RestoreDemands(const std::map<std::string,Demands_t>& old_demands);
 
 	// The index is the position in the connector's configured Transforms array.
 	struct TransformInfo

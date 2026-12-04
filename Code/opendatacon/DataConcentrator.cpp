@@ -1863,7 +1863,6 @@ bool DataConcentrator::ReloadConfig(const std::string &filename, const size_t di
 						needs_new_addr.insert({name,pConn});
 		}
 
-		//FIXME: backup OnDemand state??? anything else stateful???
 		IOHandler::GetIOHandlers().erase(name);
 		if(DataPorts.find(name) != DataPorts.end())
 			to_delete.push_back(DataPorts.at(name));
@@ -1958,7 +1957,12 @@ bool DataConcentrator::ReloadConfig(const std::string &filename, const size_t di
 	Log.Debug("Building new and replacement Connectors.");
 	for(auto& conn_pair : DataConnectors)
 		if(created_or_changeIOHs.find(conn_pair.first) != created_or_changeIOHs.end())
+		{
 			conn_pair.second->Build();
+			auto old_demand_it = old_demands.find(conn_pair.first);
+			if(old_demand_it != old_demands.end())
+				conn_pair.second->RestoreDemands(old_demand_it->second);
+		}
 
 	std::set<std::string> do_not_enable;
 	Log.Debug("Building new and replacement Ports.");

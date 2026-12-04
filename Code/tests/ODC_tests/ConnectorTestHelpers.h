@@ -232,11 +232,12 @@ inline void RemoveConnector(std::unique_ptr<DataConnector>& conn)
 	conn = nullptr;
 }
 
-//Other connectors can refer to a connector, so (like ReloadConfig) restore its subscribers and their addresses
+//Other connectors can refer to a connector, so (like ReloadConfig) restore its subscribers, their addresses and its demands
 inline void ReplaceConnector(std::unique_ptr<DataConnector>& conn, const Json::Value& conf)
 {
 	auto name = conn->GetName();
 	auto subscribers = conn->GetSubscribers();
+	auto demands = conn->GetDemands();
 	RemoveConnector(conn);
 	conn = std::make_unique<DataConnector>(name,"",conf);
 	for(const auto& sub : subscribers)
@@ -246,6 +247,7 @@ inline void ReplaceConnector(std::unique_ptr<DataConnector>& conn, const Json::V
 			DataConcentrator::ConnectorReplaceAddress(*pConn,name,conn.get());
 	}
 	conn->Build();
+	conn->RestoreDemands(demands);
 	conn->Enable();
 }
 
@@ -281,6 +283,7 @@ public:
 			conn->Enable();
 	}
 	DataConnector& operator[](size_t index) { return *connectors.at(index); }
+	std::unique_ptr<DataConnector>& Slot(size_t index) { return connectors.at(index); }
 private:
 	std::vector<std::unique_ptr<DataConnector>> connectors;
 };

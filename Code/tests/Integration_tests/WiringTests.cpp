@@ -307,13 +307,14 @@ TEST_CASE(SUITE("Recording and Null ports through one connector"))
 	auto datacon = Start(files,conf);
 
 	CHECK(PublishAndWait(Rec("P"),Analog(5,"P")) == CommandStatus::SUCCESS);
-	REQUIRE(Rec("Q").Records().size() == 1);
-	CHECK(Rec("Q").Records()[0].index == 5);
-	CHECK(Rec("Q").Records()[0].sender == "C1");
+	REQUIRE(Rec("Q").Records(EventType::Analog).size() == 1);
+	CHECK(Rec("Q").Records(EventType::Analog)[0].index == 5);
+	CHECK(Rec("Q").Records(EventType::Analog)[0].sender == "C1");
 
+	//the Null port tells P its connection state, some time after it's enabled
 	CHECK(PublishAndWait(Rec("Q"),Analog(6,"Q")) == CommandStatus::SUCCESS);
-	REQUIRE(Rec("P").Records().size() == 1);
-	CHECK(Rec("P").Records()[0].index == 6);
+	REQUIRE(Rec("P").Records(EventType::Analog).size() == 1);
+	CHECK(Rec("P").Records(EventType::Analog)[0].index == 6);
 }
 
 TEST_CASE(SUITE("Fanout connector to ports"))
@@ -367,14 +368,15 @@ TEST_CASE(SUITE("Port and connector flows on the same sender"))
 	auto datacon = Start(files,conf);
 
 	CHECK(PublishAndWait(Rec("P"),Analog(1,"P")) == CommandStatus::SUCCESS);
-	REQUIRE(Rec("Q").Records().size() == 1);
-	REQUIRE(Rec("R").Records().size() == 1);
-	CHECK(Rec("Q").Records()[0].sender == "C1");
-	CHECK(Rec("R").Records()[0].sender == "C2");
+	REQUIRE(Rec("Q").Records(EventType::Analog).size() == 1);
+	REQUIRE(Rec("R").Records(EventType::Analog).size() == 1);
+	CHECK(Rec("Q").Records(EventType::Analog)[0].sender == "C1");
+	CHECK(Rec("R").Records(EventType::Analog)[0].sender == "C2");
 
+	//the Null port tells P its connection state, some time after it's enabled
 	CHECK(PublishAndWait(Rec("R"),Analog(2,"R")) == CommandStatus::SUCCESS);
-	REQUIRE(Rec("P").Records().size() == 1);
-	CHECK(Rec("Q").Records().size() == 1);
+	REQUIRE(Rec("P").Records(EventType::Analog).size() == 1);
+	CHECK(Rec("Q").Records(EventType::Analog).size() == 1);
 }
 
 TEST_CASE(SUITE("A loop of connectors ends when a transform drops the event"))
@@ -1052,4 +1054,33 @@ TEST_CASE(SUITE("Reload - port to port connection rewired through a connector an
 		CHECK(datacon->DC().ReloadConfig(files.Write(direct),1));
 		CheckPair(false);
 	}
+}
+
+TEST_CASE(SUITE("Reload - demand through a changed connector that no port is next to"))
+{
+	ConfFiles files;
+	auto make_conf = [](int offset)
+			     {
+				     return MainConf({Port("P1","Recording"),Port("P2","Recording"),Port("Q","Recording")},
+					     {Connector("M",{Connection("A1","Q"),Connection("A2","Q")},{IndexOffset("A1",offset)}),
+						Connector("A2",{Connection("P2","M")}),
+						Connector("A1",{Connection("P1","M")})});
+			     };
+	auto datacon = Start(files,make_conf(5));
+
+	CHECK(PublishAndWait(Rec("P1"),State("P1",ConnectState::CONNECTED)) == CommandStatus::SUCCESS);
+	CHECK(PublishAndWait(Rec("P2"),State("P2",ConnectState::CONNECTED)) == CommandStatus::SUCCESS);
+	REQUIRE(Rec("Q").DemandedBy("M"));
+
+	//M is changed, but P1 and P2 aren't next to it, so they don't get disabled and tell it their state again
+	const auto conf = make_conf(6);
+	CHECK(datacon->DC().ReloadConfig(files.Write(conf),1));
+	REQUIRE(WaitFor([&]{ return AllEnabled(conf); }));
+	CheckSubscriptions(conf);
+
+	//P2 is still connected
+	CHECK(PublishAndWait(Rec("P1"),State("P1",ConnectState::DISCONNECTED)) == CommandStatus::SUCCESS);
+	CHECK(Rec("Q").DemandedBy("M"));
+	CHECK(PublishAndWait(Rec("P2"),State("P2",ConnectState::DISCONNECTED)) == CommandStatus::SUCCESS);
+	CHECK_FALSE(Rec("Q").DemandedBy("M"));
 }

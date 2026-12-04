@@ -83,6 +83,15 @@ public:
 		std::lock_guard<std::mutex> lck(mtx);
 		return records;
 	}
+	//just the events of one type: other ports can publish connection state events at any time
+	std::vector<Record> Records(odc::EventType type) const
+	{
+		std::vector<Record> matching;
+		for(const auto& record : Records())
+			if(record.type == type)
+				matching.push_back(record);
+		return matching;
+	}
 	void Clear()
 	{
 		std::lock_guard<std::mutex> lck(mtx);

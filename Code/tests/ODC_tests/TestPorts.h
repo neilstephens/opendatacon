@@ -116,6 +116,8 @@ public:
 		{
 			std::lock_guard<std::mutex> lck(mtx);
 			records.push_back({event->GetEventType(), event->GetIndex(), event->GetSourcePort(), SenderName});
+			if(event->GetEventType() == EventType::ConnectState)
+				state_demands.push_back(InDemand());
 		}
 		(*pStatusCallback)(reply);
 	}
@@ -125,6 +127,12 @@ public:
 		return records;
 	}
 	size_t Count() const { return Records().size(); }
+	//InDemand() as each ConnectState event arrived
+	std::vector<bool> StateDemands() const
+	{
+		std::lock_guard<std::mutex> lck(mtx);
+		return state_demands;
+	}
 	void Publish(std::shared_ptr<EventInfo> event, SharedStatusCallback_t pStatusCallback = nullptr)
 	{
 		PublishEvent(event,pStatusCallback);
@@ -133,12 +141,14 @@ public:
 	{
 		std::lock_guard<std::mutex> lck(mtx);
 		records.clear();
+		state_demands.clear();
 	}
 
 	CommandStatus reply;
 private:
 	mutable std::mutex mtx;
 	std::vector<Record> records;
+	std::vector<bool> state_demands;
 };
 
 class CustomEventHandlerPort: public NullPort

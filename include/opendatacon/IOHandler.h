@@ -51,6 +51,7 @@ class DemandMap
 public:
 	bool InDemand(const std::string& ReceiverName) const;
 	bool MuxConnectionEvents(ConnectState state, const std::string& SenderName, const std::string& ReceiverName);
+	void SetDemand(const std::string& SenderName, const std::string& ReceiverName, bool demand);
 	std::map<std::string,Demands_t> GetDemands();
 private:
 	std::map<std::string,Demands_t> connection_demands;
@@ -96,6 +97,8 @@ protected:
 	inline bool InDemand() const { return mDemandMap.InDemand(""); }
 	inline bool MuxConnectionEvents(ConnectState state, const std::string& SenderName, const std::string& ReceiverName = "")
 	{ return mDemandMap.MuxConnectionEvents(state, SenderName, ReceiverName); }
+	inline void SetDemand(const std::string& SenderName, const std::string& ReceiverName, bool demand)
+	{ mDemandMap.SetDemand(SenderName, ReceiverName, demand); }
 
 	inline void PublishEvent(ConnectState state)
 	{

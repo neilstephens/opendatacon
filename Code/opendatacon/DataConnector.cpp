@@ -78,15 +78,14 @@ DataConnector::DataConnector(const std::string& aName, const std::string& aConfF
 template<typename Flows>
 static bool HasFlow(const Flows& flows, const std::string& destination)
 {
-	const bool has_flow = std::any_of(flows.begin(), flows.end(), [&](const auto& flow) { return flow.first == destination; });
-	if(has_flow)
-		Log.Warn("Connections to {} being merged.", destination);
-	return has_flow;
+	return std::any_of(flows.begin(), flows.end(), [&](const auto& flow) { return flow.first == destination; });
 }
 
 void DataConnector::AddFlow(Flows_t& flows, const std::string& Destination)
 {
-	if(!HasFlow(flows, Destination))
+	if(HasFlow(flows, Destination))
+		Log.Warn("Connections to {} being merged.", Destination);
+	else
 		flows.emplace_back(Destination, GetIOHandlers()[Destination]);
 }
 
@@ -378,7 +377,28 @@ void DataConnector::Event(std::shared_ptr<const EventInfo> event, const std::str
 	(*pStatusCallback)(CommandStatus::UNDEFINED);
 }
 
-//Connections are resolved here so they can refer to anything constructed by then
+//Ports tell a new connector their connection state again when they're enabled after a reload, but connectors
+//	don't, so carry over what the old instance had been told by the connectors that send to it
+void DataConnector::RestoreDemands(const std::map<std::string,Demands_t>& old_demands)
+{
+	auto has_flow = [this](const std::string& src, const std::string& dst)
+			    {
+				    const auto pFlows = FindOrNull(SenderFlows, src);
+				    return pFlows && (HasFlow(pFlows->All, dst)
+				                      || std::any_of(pFlows->BySourcePort.begin(), pFlows->BySourcePort.end(),
+								    [&](const auto& source_flows) { return HasFlow(source_flows.second, dst); }));
+			    };
+	//the old demands are keyed by destination, then by the source that demanded
+	for(const auto& dst_demands : old_demands)
+		for(const auto& src_demand : dst_demands.second)
+		{
+			const auto src_it = GetIOHandlers().find(src_demand.first);
+			if(src_it != GetIOHandlers().end() && dynamic_cast<DataConnector*>(src_it->second) && has_flow(src_demand.first, dst_demands.first))
+				SetDemand(src_demand.first, dst_demands.first, src_demand.second);
+		}
+}
+
+//Wire up connections in Build, because everything is constructed by then
 void DataConnector::Build()
 {
 	for(const auto& connection : pendingConnections)
@@ -407,7 +427,13 @@ void DataConnector::Build()
 	{
 		auto& flows = sender_flows.second;
 		for(auto& source_flows : flows.BySourcePort)
-			std::erase_if(source_flows.second, [&](const auto& flow) { return HasFlow(flows.All, flow.first); });
+			std::erase_if(source_flows.second, [&](const auto& flow)
+				{
+					const bool covered = HasFlow(flows.All, flow.first);
+					if(covered)
+						Log.Warn("Dropping restricted flow to {}: there is an unrestricted flow to it.", flow.first);
+					return covered;
+				});
 		std::erase_if(flows.BySourcePort, [](const auto& source_flows) { return source_flows.second.empty(); });
 	}
 }
