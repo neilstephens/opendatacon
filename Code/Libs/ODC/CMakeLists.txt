@@ -82,7 +82,7 @@ if(ODC_ASIO_SSL)
 	set(OPENSSL_USE_STATIC_LIBS ${OPENSSL_USE_STATIC_LIBS} PARENT_SCOPE)
 	set(OPENSSL_MSVC_STATIC_RT ${OPENSSL_MSVC_STATIC_RT} PARENT_SCOPE)
 
-	find_package(OpenSSL 1.1.1 REQUIRED)
+	find_package(OpenSSL 3.0 REQUIRED)
 
 	# zlib and zstd are needed by OpenSSL's compression API regardless of static/dynamic linking
 	find_package(ZLIB QUIET)
@@ -105,7 +105,7 @@ if(ODC_ASIO_SSL)
 	endif()
 endif()
 
-target_link_libraries(${PROJECT_NAME} JSON $<$<BOOL:${ODC_ASIO_SSL}>:OpenSSL::SSL> $<$<BOOL:${ODC_ASIO_SSL}>:${ZLIB_LIB}> $<$<BOOL:${ODC_ASIO_SSL}>:${ZSTD_LIB}> ${ADD_LIBS} ${RT} ${FS})
+target_link_libraries(${PROJECT_NAME} JSON $<$<BOOL:${ODC_ASIO_SSL}>:OpenSSL::SSL> $<$<BOOL:${ODC_ASIO_SSL}>:${ZLIB_LIB}> $<$<BOOL:${ODC_ASIO_SSL}>:${ZSTD_LIB}> ${ADD_LIBS} ${FS})
 
 install(TARGETS ${PROJECT_NAME} LIBRARY DESTINATION ${INSTALLDIR_SHARED} ARCHIVE DESTINATION ${INSTALLDIR_LIBS} RUNTIME DESTINATION ${INSTALLDIR_SHARED})
 set_target_properties(${PROJECT_NAME} PROPERTIES FOLDER libs)

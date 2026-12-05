@@ -74,7 +74,7 @@
         * OS: Operating System - either Linux, Darwin (for OSX), or Windows
         * Arch: Architecture - processor family, bits and/or extensions - x86/i386, x64/x86_64/AMD64, arm(hf|el) etc.
         * OS_ver: target platform details - this doesn't have to match your system exactly because most dependencies are bundled.
-            * el7: for Linux systems with older system libraries (glibc), like RHEL/CentOS/OEL 7
+            * el9: RHEL 9 and compatible (the oldest supported Linux)
             * rpi: Raspbian linux
             * version numbers for OSX and Windows system/SDK.
 
@@ -109,8 +109,8 @@ opendatacon uses the CMake build system.
 
 *   CMake 3.21+
 *   Modern C++20 compiler (currently developed under msvc, g++ and clang)
-*   OpenSSL 1.1.1+ development files (needed for TLS, Kafka; `FULL=ON`)
-*   Go 1.21+ (GoModbusPort), Python 3 development files (PyPort), libmodbus (ModbusPort)
+*   OpenSSL 3.0+ development files (needed for TLS, Kafka; `FULL=ON`)
+*   Go 1.21+ (GoModbusPort), Python 3 development files (PyPort, deprecated), libmodbus (ModbusPort)
 
 ### Dependencies
 
@@ -142,7 +142,7 @@ Plugin specific dependencies:
 * WEBUI - Build the http(s) web user interface
 * DNP3PORT - Build DNP3 Port
 * JSONPORT - Build JSON Port
-* PYPORT - Build Python Port
+* PYPORT - Build Python Port (deprecated: use the Lua port)
 * MODBUSPORT - Build Modbus Port
 * SIMPORT - Build Simulation Port
 * MD3PORT - Build MD3 Port
@@ -242,7 +242,7 @@ Ports are the interface between opendatacon and the outside world. A Port transl
 *   Conitel Master and Outstation ports
 *   MD3 Master and Outstation ports
 *   File transfer port
-*   Python port (deprecated in favour of Lua port below)
+*   Python port - **DEPRECATED**. Still supported for legacy applications, but receives only critical fixes and may be removed in a future release. Use the Lua port (below) for new work
 *   Kafka producer and consumer ports
 *   GoModbus client and server ports (via C API)
 *   ICCP client and server ports (IEC 60870-6 TASE.2); see [ICCPPort documentation](Code/Ports/ICCPPort/README.md)
