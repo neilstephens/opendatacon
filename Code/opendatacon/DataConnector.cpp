@@ -33,18 +33,69 @@
 #include "ThresholdTransform.h"
 #include "BlackHoleTransform.h"
 #include "AnalogScalingTransform.h"
-#include <iostream>
+#include "TypeConversionTransform.h"
+#include <algorithm>
+#include <set>
 
 #include "CAPI/C_Transform.h"
 #include <opendatacon/Platform.h>
 #include <opendatacon/spdlog.h>
 #include <opendatacon/util.h>
 
+//a string or an array of strings
+static bool ParseStringList(const Json::Value& value, std::vector<std::string>& strings)
+{
+	if(value.isString())
+	{
+		strings.push_back(value.asString());
+		return true;
+	}
+	if(!value.isArray())
+		return false;
+	for(const auto& item : value)
+	{
+		if(!item.isString())
+			return false;
+		strings.push_back(item.asString());
+	}
+	return true;
+}
+
+template<typename Map>
+static const typename Map::mapped_type* FindOrNull(const Map& map, const std::string& key)
+{
+	const auto it = map.find(key);
+	return it == map.end() ? nullptr : &it->second;
+}
+
 DataConnector::DataConnector(const std::string& aName, const std::string& aConfFilename, const Json::Value& aConfOverrides):
 	IOHandler(aName),
 	ConfigParser(aConfFilename, aConfOverrides)
 {
 	ProcessFile();
+}
+
+template<typename Flows>
+static bool HasFlow(const Flows& flows, const std::string& destination)
+{
+	return std::any_of(flows.begin(), flows.end(), [&](const auto& flow) { return flow.first == destination; });
+}
+
+void DataConnector::AddFlow(Flows_t& flows, const std::string& Destination)
+{
+	if(HasFlow(flows, Destination))
+		Log.Warn("Connections to {} being merged.", Destination);
+	else
+		flows.emplace_back(Destination, GetIOHandlers()[Destination]);
+}
+
+//Events from the sender's own name always pass
+void DataConnector::AddRestrictedFlow(const std::string& Sender, const std::string& Destination, const std::vector<std::string>& SourcePorts)
+{
+	std::set<std::string> allowed(SourcePorts.begin(), SourcePorts.end());
+	allowed.insert(Sender);
+	for(const auto& source : allowed)
+		AddFlow(SenderFlows[Sender].BySourcePort[source], Destination);
 }
 
 void DataConnector::ProcessElements(const Json::Value& JSONRoot)
@@ -63,20 +114,15 @@ void DataConnector::ProcessElements(const Json::Value& JSONRoot)
 					Log.Error("Invalid Connection config: need at least Port1 and Port2: \n'{}\n' : ignoring", JConnections[n].toStyledString());
 					continue;
 				}
-				auto ConName = JConnections[n]["Name"].asString();
-				auto ConPort1 = JConnections[n]["Port1"].asString();
-				auto ConPort2 = JConnections[n]["Port2"].asString();
-				if ((GetIOHandlers().count(ConPort1) == 0) || (GetIOHandlers().count(ConPort2) == 0))
+				Connection_t connection{JConnections[n]["Name"].asString(), JConnections[n]["Port1"].asString(), JConnections[n]["Port2"].asString(),
+					                  JConnections[n].isMember("EventSourceRestriction"), {}
+				};
+				if(connection.Restricted && !ParseStringList(JConnections[n]["EventSourceRestriction"], connection.Restriction))
 				{
-					Log.Error("Invalid port on connection '{}' skipping...", ConName);
+					Log.Error("Invalid EventSourceRestriction on connection '{}': should be a string or array of strings : skipping...", connection.Name);
 					continue;
 				}
-				//insert the connections in both directions
-				SenderConnections.insert({ConPort1, std::make_pair(ConPort2, GetIOHandlers()[ConPort2])});
-				SenderConnections.insert({ConPort2, std::make_pair(ConPort1, GetIOHandlers()[ConPort1])});
-				//Subscribe to recieve events for the connection
-				GetIOHandlers()[ConPort1]->Subscribe(this, this->Name);
-				GetIOHandlers()[ConPort2]->Subscribe(this, this->Name);
+				pendingConnections.push_back(std::move(connection));
 			}
 			catch (std::exception& e)
 			{
@@ -100,14 +146,7 @@ void DataConnector::ProcessElements(const Json::Value& JSONRoot)
 				std::string txname = Transforms[n].isMember("Name") ? Transforms[n]["Name"].asString() : Name+" Transform "+std::to_string(n);
 				std::vector<std::string> tx_senders;
 
-				if(Transforms[n]["Sender"].isString())
-					tx_senders.push_back(Transforms[n]["Sender"].asString());
-				else if(Transforms[n]["Sender"].isArray())
-				{
-					for(auto const& sender : Transforms[n]["Sender"])
-						tx_senders.push_back(sender.asString());
-				}
-				else
+				if(!ParseStringList(Transforms[n]["Sender"], tx_senders))
 				{
 					Log.Error("Invalid Transform config: 'Sender' should be a string or array of strings: \n'{}\n' : ignoring", Transforms[n].toStyledString());
 					continue;
@@ -132,6 +171,8 @@ void DataConnector::ProcessElements(const Json::Value& JSONRoot)
 					tx_ptr.reset(new BlackHoleTransform(txname,Transforms[n]["Parameters"]), tx_delete);
 				else if (Transforms[n]["Type"].asString() == "AnalogScaling")
 					tx_ptr.reset(new AnalogScalingTransform(txname,Transforms[n]["Parameters"]), tx_delete);
+				else if (Transforms[n]["Type"].asString() == "TypeConversion")
+					tx_ptr.reset(new TypeConversionTransform(txname,Transforms[n]["Parameters"]), tx_delete);
 				else
 				{
 
@@ -159,12 +200,24 @@ void DataConnector::ProcessElements(const Json::Value& JSONRoot)
 						continue;
 					}
 
+					//Create a logger if we haven't already (used by both C++ and C API transforms)
+					if(!odc::spdlog_get(libname))
+					{
+						if(auto log = Log.GetLog())
+						{
+							auto pLogger = std::make_shared<spdlog::async_logger>(libname, log->sinks().begin(), log->sinks().end(),
+								odc::spdlog_thread_pool(), spdlog::async_overflow_policy::overrun_oldest);
+							pLogger->set_level(log->level());
+							odc::spdlog_register_logger(pLogger);
+						}
+					}
+
 					//Check for C API library
 					auto c_api_version = reinterpret_cast<const char*(*)()>(LoadSymbol(txlib, "odc_c_api_version"));
 					if(c_api_version != nullptr)
 					{
 						Log.Info("{} : Detected C API (v{}) transform library — creating C_Transform wrapper", txname, c_api_version());
-						tx_ptr.reset(new odc::C_Transform(Transforms[n]["Type"].asString(), txname, Transforms[n]["Parameters"], txlib), [txlib] (Transform* pTx){delete pTx; UnLoadModule(txlib);});
+						tx_ptr.reset(new odc::C_Transform(Transforms[n]["Type"].asString(), txname, Transforms[n]["Parameters"], txlib, libname), [txlib] (Transform* pTx){delete pTx; UnLoadModule(txlib);});
 						//Continue to sender registration below (skip C++ symbol lookup)
 					}
 					else
@@ -187,18 +240,6 @@ void DataConnector::ProcessElements(const Json::Value& JSONRoot)
 							continue;
 						}
 
-						//Create a logger if we haven't already
-						if(!odc::spdlog_get(libname))
-						{
-							if(auto log = Log.GetLog())
-							{
-								auto pLogger = std::make_shared<spdlog::async_logger>(libname, log->sinks().begin(), log->sinks().end(),
-									odc::spdlog_thread_pool(), spdlog::async_overflow_policy::overrun_oldest);
-								pLogger->set_level(log->level());
-								odc::spdlog_register_logger(pLogger);
-							}
-						}
-
 						tx_delete = [=](Transform* tx)
 								{
 									delete_tx_func(tx);
@@ -209,6 +250,12 @@ void DataConnector::ProcessElements(const Json::Value& JSONRoot)
 						tx_ptr.reset(new_tx_func(txname,Transforms[n]["Parameters"]),tx_delete);
 					}
 				}
+				if(!tx_ptr)
+				{
+					Log.Error("Transform '{}' creation returned null - skipping", txname);
+					continue;
+				}
+				transforms.push_back({n, Transforms[n], tx_ptr});
 				//insert the transform into the chain of transforms for each applicable sender
 				for(const auto& sender : tx_senders)
 					SenderTransforms[sender].push_back(tx_ptr);
@@ -225,11 +272,11 @@ void DataConnector::ProcessElements(const Json::Value& JSONRoot)
 //	it calls this so we can update our records
 void DataConnector::ReplaceAddress(std::string PortName, IOHandler* Addr)
 {
-	for(auto& connection : SenderConnections)
-	{
-		if(connection.second.first == PortName)
-			connection.second.second = Addr;
-	}
+	ForEachFlow([&](Flow_t& flow)
+		{
+			if(flow.first == PortName)
+				flow.second = Addr;
+		});
 }
 
 void DataConnector::Event(ConnectState state, const std::string& SenderName)
@@ -245,9 +292,9 @@ void DataConnector::Event(std::shared_ptr<const EventInfo> event, const std::str
 		return;
 	}
 
-	auto connection_count = SenderConnections.count(SenderName);
+	const auto pFlows = FindOrNull(SenderFlows, SenderName);
 	//Do we have a connection for this sender?
-	if(connection_count > 0)
+	if(pFlows)
 	{
 		EvtHandler_ptr ToDestination = std::make_shared<EvtHandler_ptr::element_type>([=, this](std::shared_ptr<EventInfo> evt)
 			{
@@ -259,30 +306,51 @@ void DataConnector::Event(std::shared_ptr<const EventInfo> event, const std::str
 					return;
 				}
 
-				auto multi_callback = SyncMultiCallback(connection_count,pStatusCallback);
-				auto bounds = SenderConnections.equal_range(SenderName);
-				for(auto aMatch_it = bounds.first; aMatch_it != bounds.second; aMatch_it++)
+				const auto pRestricted = FindOrNull(pFlows->BySourcePort, evt->GetSourcePort());
+				const auto flow_count = pFlows->All.size() + (pRestricted ? pRestricted->size() : 0);
+				if(flow_count == 0)
 				{
 					if(Log.ShouldLog(spdlog::level::trace))
-						Log.Trace("{} {} {} Payload {} Event {} => {}", evt->GetSourcePort(), ToString(evt->GetEventType()),evt->GetIndex(), evt->HasPayload() ? evt->GetPayloadString() : "", Name, aMatch_it->second.second->GetName());
-
-					if(evt->GetEventType() == EventType::ConnectState)
-					{
-						auto state = evt->GetPayload<EventType::ConnectState>();
-						auto& ReceiverName = aMatch_it->second.second->GetName();
-						if(MuxConnectionEvents(state, SenderName,ReceiverName))
-							aMatch_it->second.second->Event(state, Name);
-					}
-
-					aMatch_it->second.second->Event(evt, this->Name, OneShotWrap(multi_callback));
+						Log.Trace("{} {} {} Payload {} Event {} => no connection for SourcePort", evt->GetSourcePort(), ToString(evt->GetEventType()),evt->GetIndex(), evt->HasPayload() ? evt->GetPayloadString() : "", Name);
+					(*pStatusCallback)(CommandStatus::UNDEFINED);
+					return;
 				}
+
+				auto multi_callback = SyncMultiCallback(flow_count,pStatusCallback);
+				auto deliver = [&](const Flow_t& flow)
+						   {
+							   if(Log.ShouldLog(spdlog::level::trace))
+								   Log.Trace("{} {} {} Payload {} Event {} => {}", evt->GetSourcePort(), ToString(evt->GetEventType()),evt->GetIndex(), evt->HasPayload() ? evt->GetPayloadString() : "", Name, flow.second->GetName());
+
+							   auto flow_callback = OneShotWrap(multi_callback);
+							   if(evt->GetEventType() == EventType::ConnectState)
+							   {
+								   auto state = evt->GetPayload<EventType::ConnectState>();
+								   auto& ReceiverName = flow.second->GetName();
+								   if(MuxConnectionEvents(state, SenderName,ReceiverName))
+									   flow.second->Event(state, Name);
+								   else if(dynamic_cast<DataConnector*>(flow.second))
+								   {
+									   //a connector routes the event on regardless, which would defeat the demand aggregation
+									   (*flow_callback)(CommandStatus::SUCCESS);
+									   return;
+								   }
+							   }
+
+							   flow.second->Event(evt, this->Name, flow_callback);
+						   };
+				for(const auto& flow : pFlows->All)
+					deliver(flow);
+				if(pRestricted)
+					for(const auto& flow : *pRestricted)
+						deliver(flow);
 			});
 		ToDestination = OneShotWrap(ToDestination);
-		if(SenderTransforms.find(SenderName) != SenderTransforms.end())
+		if(const auto pTransforms = FindOrNull(SenderTransforms, SenderName))
 		{
 			//create a chain of callbacks to the destination
-			auto Tx_it = SenderTransforms.at(SenderName).rbegin();
-			const auto rend = SenderTransforms.at(SenderName).rend();
+			auto Tx_it = pTransforms->rbegin();
+			const auto rend = pTransforms->rend();
 			while(Tx_it != rend)
 			{
 				ToDestination = std::make_shared<EvtHandler_ptr::element_type>([=, this](std::shared_ptr<EventInfo> evt)
@@ -309,8 +377,66 @@ void DataConnector::Event(std::shared_ptr<const EventInfo> event, const std::str
 	(*pStatusCallback)(CommandStatus::UNDEFINED);
 }
 
+//Ports tell a new connector their connection state again when they're enabled after a reload, but connectors
+//	don't, so carry over what the old instance had been told by the connectors that send to it
+void DataConnector::RestoreDemands(const std::map<std::string,Demands_t>& old_demands)
+{
+	auto has_flow = [this](const std::string& src, const std::string& dst)
+			    {
+				    const auto pFlows = FindOrNull(SenderFlows, src);
+				    return pFlows && (HasFlow(pFlows->All, dst)
+				                      || std::any_of(pFlows->BySourcePort.begin(), pFlows->BySourcePort.end(),
+								    [&](const auto& source_flows) { return HasFlow(source_flows.second, dst); }));
+			    };
+	//the old demands are keyed by destination, then by the source that demanded
+	for(const auto& dst_demands : old_demands)
+		for(const auto& src_demand : dst_demands.second)
+		{
+			const auto src_it = GetIOHandlers().find(src_demand.first);
+			if(src_it != GetIOHandlers().end() && dynamic_cast<DataConnector*>(src_it->second) && has_flow(src_demand.first, dst_demands.first))
+				SetDemand(src_demand.first, dst_demands.first, src_demand.second);
+		}
+}
+
+//Wire up connections in Build, because everything is constructed by then
 void DataConnector::Build()
-{}
+{
+	for(const auto& connection : pendingConnections)
+	{
+		if((GetIOHandlers().count(connection.Port1) == 0) || (GetIOHandlers().count(connection.Port2) == 0))
+		{
+			Log.Error("Invalid port on connection '{}' skipping...", connection.Name);
+			continue;
+		}
+
+		//connections are in both directions
+		for(const auto& [sender, destination] : {std::make_pair(connection.Port1, connection.Port2), std::make_pair(connection.Port2, connection.Port1)})
+		{
+			if(connection.Restricted)
+				AddRestrictedFlow(sender, destination, connection.Restriction);
+			else
+				AddFlow(SenderFlows[sender].All, destination);
+			//Subscribe to recieve events for the connection
+			GetIOHandlers()[sender]->Subscribe(this, this->Name);
+		}
+	}
+	pendingConnections.clear();
+
+	//a destination with an unrestricted flow already gets every event
+	for(auto& sender_flows : SenderFlows)
+	{
+		auto& flows = sender_flows.second;
+		for(auto& source_flows : flows.BySourcePort)
+			std::erase_if(source_flows.second, [&](const auto& flow)
+				{
+					const bool covered = HasFlow(flows.All, flow.first);
+					if(covered)
+						Log.Warn("Dropping restricted flow to {}: there is an unrestricted flow to it.", flow.first);
+					return covered;
+				});
+		std::erase_if(flows.BySourcePort, [](const auto& source_flows) { return source_flows.second.empty(); });
+	}
+}
 void DataConnector::Enable()
 {
 	for(auto& st : SenderTransforms)

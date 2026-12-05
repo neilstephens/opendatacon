@@ -29,6 +29,59 @@
 #include <Lua/CLua.h>
 #include <Lua/Wrappers.h>
 #include <opendatacon/util.h>
+#include <chrono>
+#include <future>
+
+const Json::Value LuaTransform::GetCurrentState() const
+{
+	return GetLuaValue("GetCurrentState");
+}
+
+const Json::Value LuaTransform::GetStatistics() const
+{
+	return GetLuaValue("GetStatistics");
+}
+
+const Json::Value LuaTransform::GetStatus() const
+{
+	return GetLuaValue("GetStatus");
+}
+
+Json::Value LuaTransform::GetLuaValue(const char* function) const
+{
+	if(pLuaSyncStrand->running_in_this_thread() || pIOS->stopped())
+		return Json::Value();
+
+	auto result = std::make_shared<std::promise<Json::Value>>();
+	auto future = result->get_future();
+	// Let a UI command on the sole I/O worker run the getter inline when the strand is idle.
+	pLuaSyncStrand->dispatch([this,result,function,h{handler_tracker}]()
+		{
+			result->set_value(GetLuaValue_(function));
+		});
+	if(future.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
+		return Json::Value();
+	return future.get();
+}
+
+Json::Value LuaTransform::GetLuaValue_(const char* function) const
+{
+	lua_getglobal(LuaState,function);
+	if(!lua_isfunction(LuaState,-1))
+	{
+		lua_pop(LuaState,1);
+		return Json::Value();
+	}
+	if(lua_pcall(LuaState,0,1,0) != LUA_OK)
+	{
+		Log.Error("{}: Lua {}() call error: {}",Name,function,lua_tostring(LuaState,-1));
+		lua_pop(LuaState,1);
+		return Json::Value();
+	}
+	auto result = JSONFromLua(LuaState,-1);
+	lua_pop(LuaState,1);
+	return result;
+}
 
 LuaTransform::LuaTransform(const std::string& Name, const Json::Value& params): Transform(Name,params)
 {
@@ -44,7 +97,13 @@ LuaTransform::LuaTransform(const std::string& Name, const Json::Value& params): 
 	lua_setglobal(LuaState,"odc");
 
 	luaL_openlibs(LuaState);
-	ExportWrappersToLua(LuaState,pLuaSyncStrand,handler_tracker,Name,"LuaTransform");
+	const std::string LuaFile = params["LuaFile"].asString();
+	const auto net = DecideNetAccess(params["NetEnabled"],&LuaFile);
+	if(net.config_error)
+		Log.Error("{}: {}",Name,net.why);
+	else
+		Log.Info("{}: network access {} ({})",Name,net.allowed ? "on" : "off",net.why);
+	ExportWrappersToLua(LuaState,pLuaSyncStrand,handler_tracker,Name,"LuaTransform",net.allowed);
 
 	//load the lua code
 	auto ret = luaL_dofile(LuaState, params["LuaFile"].asCString());
@@ -88,7 +147,7 @@ void LuaTransform::Enable_()
 }
 
 //only called on Lua sync strand
-void LuaTransform::Disable_()
+void LuaTransform::Disable_(const std::shared_ptr<void>& tracker)
 {
 	lua_getglobal(LuaState, "Disable");
 	if(lua_isfunction(LuaState, -1)) //Disable is optional
@@ -104,7 +163,7 @@ void LuaTransform::Disable_()
 	}
 	//Force garbage collection. Lingering shared_ptr finalizers can block shutdown etc
 	//post() just in case anything is queued on the strand
-	this->pLuaSyncStrand->post([this,h{handler_tracker}]()
+	this->pLuaSyncStrand->post([this,h{tracker}]()
 		{
 			lua_gc(LuaState,LUA_GCCOLLECT);
 		});

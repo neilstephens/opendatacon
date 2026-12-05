@@ -23,12 +23,14 @@
  *  Created on: 18/06/2023
  *      Author: Neil Stephens
  */
+#include "UtilWrappers.h"
 #include <whereami++.h>
 #include <Lua/CLua.h>
 #include <opendatacon/util.h>
 #include <opendatacon/IOTypes.h>
 #include <opendatacon/Platform.h>
 #include <json/json.h>
+#include <limits>
 
 //Convert JSON to a Lua table on the Lua stack
 void PushJSON(lua_State* const L, const Json::Value& JSON)
@@ -83,8 +85,7 @@ void PushJSON(lua_State* const L, const Json::Value& JSON)
 	return;
 }
 
-Json::Value JSONFromLua(lua_State* const L, int idx, bool asKey = false);
-Json::Value JSONFromTable(lua_State* const L, int idx)
+Json::Value JSONFromTable(lua_State* const L, int idx, lua_Integer maxDepth)
 {
 	if(idx < 0)
 		idx = lua_gettop(L) + (idx+1);
@@ -102,8 +103,8 @@ Json::Value JSONFromTable(lua_State* const L, int idx)
 	while (lua_next(L, idx) != 0)
 	{
 		isArr = ((isArr || arr_idx == 1) && lua_isinteger(L,-2) && lua_tointeger(L,-2) == arr_idx);
-		keys.push_back(JSONFromLua(L,-2,true).asString());
-		vals.push_back(JSONFromLua(L,-1));
+		keys.push_back(JSONFromLua(L,-2,true,maxDepth).asString());
+		vals.push_back(JSONFromLua(L,-1,false,maxDepth));
 		lua_pop(L,1);
 		arr_idx++;
 	}
@@ -129,7 +130,7 @@ std::string ToString(const void* ptr)
 	return oss.str();
 }
 
-Json::Value JSONFromLua(lua_State* const L, int idx, bool asKey)
+Json::Value JSONFromLua(lua_State* const L, int idx, bool asKey, lua_Integer maxDepth)
 {
 	if(idx < 0)
 		idx = lua_gettop(L) + (idx+1);
@@ -160,7 +161,9 @@ Json::Value JSONFromLua(lua_State* const L, int idx, bool asKey)
 		{
 			if(asKey)
 				return "LUA_TTABLE_"+ToString(lua_topointer(L,idx));
-			return JSONFromTable(L,idx);
+			if(maxDepth <= 0 || !lua_checkstack(L,2))
+				return "ERROR_MAX_DEPTH";
+			return JSONFromTable(L,idx,maxDepth-1);
 		}
 		case LUA_TLIGHTUSERDATA:
 			return "LUA_TLIGHTUSERDATA_"+ToString(lua_topointer(L,idx));
@@ -222,6 +225,48 @@ inline void CoroutineLoop(lua_State* const L,
 	luaL_unref(L, LUA_REGISTRYINDEX, LuaCRref);
 }
 
+static odc::DateTimeOptions LuaDateTimeOptions(lua_State* L, int index)
+{
+	if(index == 2 && !lua_isnoneornil(L,3))
+		throw std::runtime_error("Conflicting datetime options");
+
+	odc::DateTimeOptions options;
+	auto field = [&](const char* key)
+			 {
+				 lua_getfield(L,index,key);
+				 if(lua_isnil(L,-1))
+				 {
+					 lua_pop(L,1);
+					 return std::string{};
+				 }
+
+				 if(lua_type(L,-1) != LUA_TSTRING)
+					 throw std::runtime_error(std::string("Invalid datetime option: ")+key);
+				 std::string value(lua_tostring(L,-1));
+				 lua_pop(L,1);
+				 return value;
+			 };
+
+	options.zone = field("zone");
+	options.format = field("format");
+
+	const auto style = field("style");
+	if(style == "legacy")
+		options.style = odc::DateTimeFormatStyle::Legacy;
+	else if(!style.empty() && style != "chrono")
+		throw std::runtime_error("Invalid datetime style");
+
+	const auto ambiguous = field("ambiguous");
+	if(ambiguous == "earliest")
+		options.ambiguous = odc::AmbiguousTimePolicy::Earliest;
+	else if(ambiguous == "latest")
+		options.ambiguous = odc::AmbiguousTimePolicy::Latest;
+	else if(!ambiguous.empty() && ambiguous != "reject")
+		throw std::runtime_error("Invalid ambiguity policy");
+
+	return options;
+}
+
 extern "C" void ExportUtilWrappers(lua_State* const L,
 	std::shared_ptr<odc::strand_t> pSyncStrand,
 	std::shared_ptr<void> handler_tracker,
@@ -250,11 +295,27 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 			Json::CharReaderBuilder JSONReader;
 			std::string err_str;
 			Json::Value JSON;
-			bool parse_success = Json::parseFromStream(JSONReader,json_ss, &JSON, &err_str);
+			bool parse_success = false;
+			try
+			{
+				parse_success = Json::parseFromStream(JSONReader,json_ss, &JSON, &err_str);
+			}
+			catch(const std::exception& e) //eg. nesting exceeds stackLimit
+			{
+				err_str = e.what();
+			}
 			if (!parse_success)
 			{
 				if(auto log = odc::spdlog_get(logname))
 					log->error("{}: Failed to parse JSON: '{}'.",name,err_str);
+				lua_pushnil(L);
+				return 1;
+			}
+			// Each nested object can need a table and a key on the Lua stack.
+			if(!lua_checkstack(L,2 * (JSONReader["stackLimit"].asInt()+1)))
+			{
+				if(auto log = odc::spdlog_get(logname))
+					log->error("{}: DecodeJSON() could not reserve Lua stack space.",name);
 				lua_pushnil(L);
 				return 1;
 			}
@@ -266,7 +327,8 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 	//EncodeJSON - wouldn't be nice to provide decode without encode
 	lua_pushcfunction(L, [](lua_State* const L) -> int
 		{
-			auto json = JSONFromLua(L,1);
+			auto maxDepth = lua_isinteger(L,2) && lua_tointeger(L,2) >= 0 ? lua_tointeger(L,2) : JSON_DEFAULT_MAX_DEPTH;
+			auto json = JSONFromLua(L,1,false,maxDepth);
 
 			Json::StreamWriterBuilder wbuilder;
 			lua_getglobal(L,"PrettyPrintJSON");
@@ -277,7 +339,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 		});
 	lua_setfield(L,-2,"EncodeJSON");
 
-	//Expose msSinceEpoch()
+	//Expose msSinceEpoch([datetime, format, UTC]); local time (with automatic DST) is the default.
 	lua_pushstring(L,Name.c_str());
 	lua_pushstring(L,LogName.c_str());
 	lua_pushcclosure(L, [](lua_State* const L) -> int
@@ -286,12 +348,29 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 			{
 				try
 				{
-					if(lua_isstring(L,2)) //there's also a format string
+					odc::msSinceEpoch_t result;
+					if(lua_istable(L,2) || lua_istable(L,3))
 					{
-						lua_pushinteger(L, odc::datetime_to_since_epoch(lua_tostring(L,1),lua_tostring(L,2)));
-						return 1;
+						auto options = LuaDateTimeOptions(L,lua_istable(L,2) ? 2 : 3);
+						if(lua_istable(L,3) && lua_isstring(L,2))
+						{
+							if(!options.format.empty())
+								throw std::runtime_error("Conflicting datetime formats");
+							options.format = lua_tostring(L,2);
+						}
+
+						result = odc::datetime_to_since_epoch(lua_tostring(L,1),options);
 					}
-					lua_pushinteger(L, odc::datetime_to_since_epoch(lua_tostring(L,1)));
+					else
+					{
+						const bool UTC = lua_isboolean(L,3) && lua_toboolean(L,3);
+						const std::string format = lua_isstring(L,2) ? lua_tostring(L,2) : "%Y-%m-%d %H:%M:%S.%e";
+						result = odc::datetime_to_since_epoch(lua_tostring(L,1),format,UTC);
+					}
+
+					if(result > static_cast<odc::msSinceEpoch_t>(std::numeric_limits<lua_Integer>::max()))
+						throw std::out_of_range("Timestamp exceeds Lua integer range");
+					lua_pushinteger(L,static_cast<lua_Integer>(result));
 					return 1;
 				}
 				catch(const std::exception& e)
@@ -309,7 +388,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 		},2);
 	lua_setfield(L,-2,"msSinceEpoch");
 
-	//DateTime string conversion
+	//DateTime string conversion: msSinceEpochToDateTime(ms[, format, UTC]).
 	lua_pushstring(L,Name.c_str());
 	lua_pushstring(L,LogName.c_str());
 	lua_pushcclosure(L, [](lua_State* const L) -> int
@@ -325,10 +404,30 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 			}
 			try
 			{
-				if(lua_isstring(L,2)) //there's a format string
-					lua_pushstring(L, odc::since_epoch_to_datetime(lua_tointeger(L,1),lua_tostring(L,2)).c_str());
+				if(lua_tointeger(L,1) < 0)
+					throw std::out_of_range("Negative timestamp");
+
+				std::string result;
+				if(lua_istable(L,2) || lua_istable(L,3))
+				{
+					auto options = LuaDateTimeOptions(L,lua_istable(L,2) ? 2 : 3);
+					if(lua_istable(L,3) && lua_isstring(L,2))
+					{
+						if(!options.format.empty())
+							throw std::runtime_error("Conflicting datetime formats");
+						options.format = lua_tostring(L,2);
+					}
+
+					result = odc::since_epoch_to_datetime(lua_tointeger(L,1),options);
+				}
 				else
-					lua_pushstring(L, odc::since_epoch_to_datetime(lua_tointeger(L,1)).c_str());
+				{
+					const bool UTC = lua_isboolean(L,3) && lua_toboolean(L,3);
+					const std::string format = lua_isstring(L,2) ? lua_tostring(L,2) : "%Y-%m-%d %H:%M:%S.%e";
+					result = odc::since_epoch_to_datetime(lua_tointeger(L,1),format,UTC);
+				}
+
+				lua_pushstring(L,result.c_str());
 			}
 			catch(const std::exception& e)
 			{

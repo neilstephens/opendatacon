@@ -127,19 +127,19 @@ static inline uint64_t odc_ms_since_epoch(void)
 	return 0;
 }
 
-static inline int odc_ms_since_epoch_to_datetime(uint64_t ms, const char* format,
+static inline int odc_ms_since_epoch_to_datetime_ex(uint64_t ms,
+	const char* zone, const char* format, int style, int ambiguous,
 	char* buf, size_t buflen)
 {
-	if(odc && odc->ms_since_epoch_to_datetime)
-		return odc->ms_since_epoch_to_datetime(ms, format, buf, buflen);
-	return -1;
-}
-
-static inline int odc_datetime_to_ms_since_epoch(const char* datetime,
-	const char* format, uint64_t* out_ms)
-{
-	if(odc && odc->datetime_to_ms_since_epoch)
-		return odc->datetime_to_ms_since_epoch(datetime, format, out_ms);
+	if(odc && odc->ms_since_epoch_to_datetime_ex)
+	{
+		struct C_DateTimeOptions options = C_DATETIME_OPTIONS_INIT;
+		options.zone = zone;
+		options.format = format;
+		options.style = style;
+		options.ambiguous = ambiguous;
+		return odc->ms_since_epoch_to_datetime_ex(ms, &options, buf, buflen);
+	}
 	return -1;
 }
 

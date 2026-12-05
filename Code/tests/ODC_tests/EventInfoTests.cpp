@@ -95,6 +95,7 @@ TEST_CASE(SUITE("PayloadTransport"))
 	ConnConf["Connections"][0]["Port1"] = "Source";
 	ConnConf["Connections"][0]["Port2"] = "Sink";
 	DataConnector Conn("Conn","",ConnConf);
+	Conn.Build();
 
 	Source.Enable();
 	Sink.Enable();

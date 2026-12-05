@@ -38,14 +38,14 @@ jobs:
             
           - name: Trixie i386 Release
             docker-file: Debian13Trixie
-            host-runner: ubuntu-latest
+            host-runner: ubuntu-24.04 #not -latest (26.04) while its Docker 29.4.2 blocks socketcall, which i386 glibc needs for DNS: actions/runner-images#14790
             build-type: Release
             docker-args: --platform linux/i386 --build-arg CMAKE_OPTIONS='-DARCH_DESC=x86'
             build-on: all
             
           - name: Trixie i386 Debug
             docker-file: Debian13Trixie
-            host-runner: ubuntu-latest
+            host-runner: ubuntu-24.04 #not -latest (26.04) while its Docker 29.4.2 blocks socketcall, which i386 glibc needs for DNS: actions/runner-images#14790
             build-type: Debug
             docker-args: --platform linux/i386 --build-arg CMAKE_OPTIONS='-DARCH_DESC=x86'
             build-on: all
@@ -182,39 +182,57 @@ jobs:
       name: Set 32-bit env
       run: |
         echo 'BITPLAT=x86' >> $env:GITHUB_ENV
-        Invoke-WebRequest -Uri "https://slproweb.com/download/Win32OpenSSL-3_6_3.exe" -OutFile "Win32OpenSSL-3_6_3.exe"
-        Start-Process -FilePath "Win32OpenSSL-3_6_3.exe" -ArgumentList "/verysilent /sp- /suppressmsgboxes" -Wait
-        Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.9.13/python-3.9.13.exe" -OutFile "python-installer-x86.exe"
-        Start-Process -FilePath "python-installer-x86.exe" -ArgumentList "/quiet ModifyAll=1 InstallAllUsers=1 Include_debug=1 TargetDir=C:\hostedtoolcache\windows\Python\3.9.13\x86" -Wait
-        echo "C:\hostedtoolcache\windows\Python\3.9.13\x86" >> $env:GITHUB_PATH
+        $opensslHashes = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/slproweb/opensslhashes/master/win32_openssl_hashes.json").Content | ConvertFrom-Json
+        $opensslFile = $opensslHashes.files.PSObject.Properties.Value | Where-Object {
+          $_.basever -match '^3\.5\.' -and $_.bits -eq 32 -and $_.arch -eq 'INTEL' -and $_.installer -eq 'exe' -and -not $_.light
+        } | Sort-Object { [version]$_.basever } -Descending | Select-Object -First 1
+        Write-Host "Latest OpenSSL 3.5 (LTS) (x86):" $opensslFile.basever
+        Invoke-WebRequest -Uri $opensslFile.url -OutFile "openssl-installer-x86.exe"
+        if ((Get-FileHash openssl-installer-x86.exe -Algorithm SHA256).Hash -ne $opensslFile.sha256) { throw 'openssl installer hash mismatch' }
+        Start-Process -FilePath "openssl-installer-x86.exe" -ArgumentList "/verysilent /sp- /suppressmsgboxes" -Wait
+        Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.13.17/python-3.13.17.exe" -OutFile "python-installer-x86.exe"
+        if ((Get-FileHash python-installer-x86.exe -Algorithm SHA256).Hash -ne '91cd5b0293162e11c5599f80dc5bd14658cf086c8234a3117b58cfcb93c4eff3') { throw 'python x86 installer hash mismatch' }
+        Start-Process -FilePath "python-installer-x86.exe" -ArgumentList "/quiet ModifyAll=1 InstallAllUsers=1 Include_debug=1 TargetDir=C:\hostedtoolcache\windows\Python\3.13.17\x86" -Wait
+        echo "C:\hostedtoolcache\windows\Python\3.13.17\x86" >> $env:GITHUB_PATH
         
     - if: matrix.bits == 64 && contains(matrix.os,'windows')
       name: Set 64-bit env
       run: |
         echo 'BITPLAT=x64' >> $env:GITHUB_ENV
-        Invoke-WebRequest -Uri "https://slproweb.com/download/Win64OpenSSL-3_6_3.exe" -OutFile "Win64OpenSSL-3_6_3.exe"
-        Start-Process -FilePath "Win64OpenSSL-3_6_3.exe" -ArgumentList "/verysilent /sp- /suppressmsgboxes" -Wait
-        Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.9.13/python-3.9.13-amd64.exe" -OutFile "python-installer-x64.exe"
-        Start-Process -FilePath "python-installer-x64.exe" -ArgumentList "/quiet ModifyAll=1 InstallAllUsers=1 Include_debug=1 TargetDir=C:\hostedtoolcache\windows\Python\3.9.13\x64" -Wait
+        $opensslHashes = (Invoke-WebRequest -Uri "https://raw.githubusercontent.com/slproweb/opensslhashes/master/win32_openssl_hashes.json").Content | ConvertFrom-Json
+        $opensslFile = $opensslHashes.files.PSObject.Properties.Value | Where-Object {
+          $_.basever -match '^3\.5\.' -and $_.bits -eq 64 -and $_.arch -eq 'INTEL' -and $_.installer -eq 'exe' -and -not $_.light
+        } | Sort-Object { [version]$_.basever } -Descending | Select-Object -First 1
+        Write-Host "Latest OpenSSL 3.5 (LTS) (x64):" $opensslFile.basever
+        Invoke-WebRequest -Uri $opensslFile.url -OutFile "openssl-installer-x64.exe"
+        if ((Get-FileHash openssl-installer-x64.exe -Algorithm SHA256).Hash -ne $opensslFile.sha256) { throw 'openssl installer hash mismatch' }
+        Start-Process -FilePath "openssl-installer-x64.exe" -ArgumentList "/verysilent /sp- /suppressmsgboxes" -Wait
+        Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.13.17/python-3.13.17-amd64.exe" -OutFile "python-installer-x64.exe"
+        if ((Get-FileHash python-installer-x64.exe -Algorithm SHA256).Hash -ne '5da012101ba2e17113a9a1cd901e9ce1441086f2b7ecb5de06ec94163899a190') { throw 'python x64 installer hash mismatch' }
+        Start-Process -FilePath "python-installer-x64.exe" -ArgumentList "/quiet ModifyAll=1 InstallAllUsers=1 Include_debug=1 TargetDir=C:\hostedtoolcache\windows\Python\3.13.17\x64" -Wait
+        echo "C:\hostedtoolcache\windows\Python\3.13.17\x64" >> $env:GITHUB_PATH
     
     - if: contains(matrix.os,'windows')
       name: Setup Windows Environment
       run: |
         If (-not (Test-Path C:\libmodbus\libmodbus)){
           Invoke-WebRequest -OutFile libmodbus.zip "https://www.dropbox.com/s/iqf95y9x1x4ol36/libmodbus.zip?dl=1"
+          if ((Get-FileHash libmodbus.zip -Algorithm SHA256).Hash -ne '0fe8402d31f298f4daa9307b888db9715f64a580e92e027ff127b7b70a415dec') { throw 'libmodbus hash mismatch' }
           7z x -y libmodbus.zip
           New-Item C:\libmodbus -ItemType Directory
           Move-Item .\libmodbus C:\libmodbus\libmodbus
         }
         choco install nsis -y
         choco install ninja -y
-        echo 'TOOLCHAIN_OPT=-DMODBUS_HOME=c:\libmodbus\libmodbus\windows${{matrix.bits}} -DPYTHON_HOME=C:\hostedtoolcache\windows\Python\3.9.13\${{env.BITPLAT}}' >> $env:GITHUB_ENV
+        echo 'TOOLCHAIN_OPT=-DARCH_DESC=${{env.BITPLAT}} -DMODBUS_HOME=c:\libmodbus\libmodbus\windows${{matrix.bits}} -DPYTHON_HOME=C:\hostedtoolcache\windows\Python\3.13.17\${{env.BITPLAT}}' >> $env:GITHUB_ENV
 
     - if: contains(matrix.os,'macos')
       name: Setup MacOS Environment
       run: |
-        brew install libmodbus socat
-        echo 'TOOLCHAIN_OPT=-DOPENSSL_ROOT_DIR=/usr/local/opt/openssl@3 -DPYTHON_HOME=/opt -DMODBUS_HOME=/opt/homebrew' >> $GITHUB_ENV
+        brew install libmodbus socat openssl@3
+        #the runner image links openssl@4, and its headers in /opt/homebrew/include would win over openssl@3's in the librdkafka build
+        brew list --versions openssl@4 && brew unlink openssl@4 || true
+        echo "TOOLCHAIN_OPT=-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3) -DPYTHON_HOME=/opt -DMODBUS_HOME=/opt/homebrew" >> $GITHUB_ENV
         echo 'BINDIR=bin/' >> $GITHUB_ENV
     
     - if: contains(matrix.os,'windows')
@@ -237,10 +255,10 @@ jobs:
       run: echo "GOPROXY=https://proxy.golang.org|https://goproxy.io|https://goproxy.cn|direct" >> $GITHUB_ENV
 
     - name: Configure CMake
-      run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DCMAKE_INSTALL_PREFIX=${{env.INSTALL_PREFIX}} ${{env.TOOLCHAIN_OPT}} ${{env.SYSVER_OPT}} -DFULL=ON -G Ninja
+      run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DCMAKE_INSTALL_PREFIX=${{env.INSTALL_PREFIX}} ${{env.TOOLCHAIN_OPT}} ${{env.SYSVER_OPT}} -DFULL=ON -DODC_TEST_FROM_INSTALL_TREE=ON -G Ninja
 
     - name: Build
-      run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}} --parallel 8
+      run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}}
 
     - name: Setup tmate session (if LOG_LVL is "debug")
       uses: mxschmitt/action-tmate@v3
@@ -257,45 +275,9 @@ jobs:
       shell: bash
       run: echo "INSTALL_DONE=true" >> $GITHUB_ENV
 
-    - name: ODC_tests
+    - name: Run all tests (parallel)
       if: ${{ always() && env.INSTALL_DONE == 'true' && !contains(github.ref, 'tag') }}
-      run: ${{github.workspace}}/build/install/${{env.BINDIR}}ODC_tests ${{env.LOG_LVL}} -d yes
-    - name: libLua_tests
-      if: ${{ always() && env.INSTALL_DONE == 'true' && !contains(github.ref, 'tag') }}
-      run: ${{github.workspace}}/build/install/${{env.BINDIR}}libLua_tests ${{env.LOG_LVL}} -d yes
-    - name: DNP3Port_tests
-      if: ${{ always() && env.INSTALL_DONE == 'true' && !contains(github.ref, 'tag') }}
-      run: ${{github.workspace}}/build/install/${{env.BINDIR}}DNP3Port_tests ${{env.LOG_LVL}} -d yes
-    - name: SimPort_tests
-      if: ${{ always() && env.INSTALL_DONE == 'true' && !contains(github.ref, 'tag') }}
-      run: ${{github.workspace}}/build/install/${{env.BINDIR}}SimPort_tests -d yes
-    - name: KafkaPort_tests
-      if: ${{ always() && env.INSTALL_DONE == 'true' && !contains(github.ref, 'tag') }}
-      run: ${{github.workspace}}/build/install/${{env.BINDIR}}KafkaPort_tests ${{env.LOG_LVL}} -d yes
-    - name: MD3Port_tests
-      if: ${{ always() && env.INSTALL_DONE == 'true' && !contains(github.ref, 'tag') }}
-      run: ${{github.workspace}}/build/install/${{env.BINDIR}}MD3Port_tests ${{env.LOG_LVL}} -d yes
-    - name: CBPort_tests
-      if: ${{ always() && env.INSTALL_DONE == 'true' && !contains(github.ref, 'tag') }}
-      run: ${{github.workspace}}/build/install/${{env.BINDIR}}CBPort_tests ${{env.LOG_LVL}} -d yes
-    - name: PyPort_tests
-      if: ${{ always() && env.INSTALL_DONE == 'true' && !contains(github.ref, 'tag') }}
-      run: ${{github.workspace}}/build/install/${{env.BINDIR}}PyPort_tests ${{env.LOG_LVL}} -d yes
-    - name: FileTransferPort_tests
-      if: ${{ always() && env.INSTALL_DONE == 'true' && !contains(github.ref, 'tag') }}
-      run: ${{github.workspace}}/build/install/${{env.BINDIR}}FileTransferPort_tests ${{env.LOG_LVL}} -d yes
-    - name: LuaPort_tests
-      if: ${{ always() && env.INSTALL_DONE == 'true' && !contains(github.ref, 'tag') }}
-      run: ${{github.workspace}}/build/install/${{env.BINDIR}}LuaPort_tests ${{env.LOG_LVL}} -d yes
-    - name: Integration_tests
-      if: ${{ always() && env.INSTALL_DONE == 'true' && !contains(github.ref, 'tag') }}
-      run: ${{github.workspace}}/build/install/${{env.BINDIR}}Integration_tests ${{env.LOG_LVL}} -d yes
-    - name: C_API_tests
-      if: ${{ always() && env.INSTALL_DONE == 'true' && !contains(github.ref, 'tag') }}
-      run: ${{github.workspace}}/build/install/${{env.BINDIR}}C_API_tests ${{env.LOG_LVL}} -d yes
-    - name: GoModbusPort_tests
-      if: ${{ always() && env.INSTALL_DONE == 'true' && !contains(github.ref, 'tag') && !(matrix.bits == 32 && contains(matrix.os, 'windows')) }}
-      run: ${{github.workspace}}/build/install/${{env.BINDIR}}GoModbusPort_tests ${{env.LOG_LVL}} -d yes
+      run: ctest --test-dir ${{github.workspace}}/build --output-on-failure --timeout 1200 --parallel 2
       
     - name: Upload Installer
       uses: actions/upload-artifact@v4

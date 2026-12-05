@@ -27,6 +27,8 @@
 #ifndef FileTransferPortConf_H_
 #define FileTransferPortConf_H_
 #include <opendatacon/DataPort.h>
+#include <opendatacon/util.h>
+#include <optional>
 #include <regex>
 #include <vector>
 
@@ -129,6 +131,7 @@ public:
 	int64_t SequenceIndexEOF = -1;
 	std::unordered_set<TransferTrigger> TransferTriggers;
 	FilenameConf FilenameInfo;
+	std::optional<DateTimeOptions> PortDateTimeOptions;
 	OverwriteMode Mode = OverwriteMode::FAIL;
 	std::chrono::milliseconds ModifiedDwellTimems = std::chrono::milliseconds(500);
 	ModifiedTimePersistence Persistence = ModifiedTimePersistence::INMEMORY;

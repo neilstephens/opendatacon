@@ -29,6 +29,7 @@
 
 #include <opendatacon/LogHelpers.h>
 #include <opendatacon/IOHandler.h>
+#include <opendatacon/IUIResponder.h>
 #include <opendatacon/IOTypes.h>
 #include <json/json.h>
 #include <string>
@@ -36,14 +37,24 @@
 namespace odc
 {
 using EvtHandler_ptr = std::shared_ptr<std::function<void (std::shared_ptr<EventInfo> event)>>;
-class Transform
+class Transform: public IUIResponder
 {
 public:
 	Transform(const std::string& Name, const Json::Value& params):
 		Name(Name),
 		params(params)
-	{}
+	{
+		AddCommand("Configuration", [this](const ParamCollection&) { return GetConfiguration(); }, "Returns the transform parameters");
+		AddCommand("CurrentState", [this](const ParamCollection&) { return GetCurrentState(); }, "Returns the transform's current state");
+		AddCommand("Statistics", [this](const ParamCollection&) { return GetStatistics(); }, "Returns the transform's statistics");
+		AddCommand("Status", [this](const ParamCollection&) { return GetStatus(); }, "Returns the transform's status");
+	}
 	virtual ~Transform(){}
+
+	virtual const Json::Value GetConfiguration() const { return params; }
+	virtual const Json::Value GetCurrentState() const { return Json::Value(); }
+	virtual const Json::Value GetStatistics() const { return Json::Value(); }
+	virtual const Json::Value GetStatus() const { return Json::Value(); }
 
 	virtual void Enable() {}
 	virtual void Disable() {}

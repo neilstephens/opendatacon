@@ -1,3 +1,6 @@
+-- (The network objects, odc.TCPSocket, odc.TLSSocket, odc.HTTPServer, odc.HTTPClient and odc.HTTP, are documented in
+--  Code/Libs/LuaWrappers/README.md, with the NetEnabled setting that decides which scripts get them.)
+
 --opendatacon mandates an Enable() function
 function Enable()
 	odc.log.info("Enable()");
@@ -64,11 +67,37 @@ function do_example_stuff()
   local Q = odc.QualityFlags(odc.QualityFlag.COMM_LOST,odc.QualityFlag.RESTART);
   odc.log.info("QualityFlags() returns " .. Q .. ": " .. odc.ToString.QualityFlags(Q));
   
-  -- You can get ms since epoch, and convert to something readable
-  -- msSinceEpoch() with no args gets the time 'now'
+  -- Datetime helpers default to local time and the legacy format (%e = milliseconds).
   local DT = odc.msSinceEpochToDateTime(odc.msSinceEpoch());
   odc.log.info("msSinceEpochToDateTime() returns "..DT);
-  -- You can get fancy and even use formatter strings
+
+  -- The optional third boolean selects UTC on the legacy interface.
+  local epoch = odc.msSinceEpoch("1970-01-01 00:00:00.000", nil, true);
+  local utc_text = odc.msSinceEpochToDateTime(epoch, nil, true);
+  odc.log.info("UTC epoch: "..utc_text);
+
+  -- New options default to UTC RFC 3339; named zones apply their DST rules.
+  local timestamp = odc.msSinceEpochToDateTime(1705320000123, {zone = "Australia/Sydney"});
+  local same_instant = odc.msSinceEpoch(timestamp, {zone = "Australia/Sydney"});
+  odc.log.info(timestamp.." is epoch milliseconds "..same_instant);
+
+  -- Offset-free wall times require a zone. Repeated DST times need a policy.
+  local repeated = odc.msSinceEpoch("2024-11-03 01:30:00.000", {
+    zone = "America/New_York",
+    format = "%F %T",
+    ambiguous = "latest"
+  });
+  odc.log.info("Latest occurrence of repeated local time: "..repeated);
+
+  -- Chrono %e means day of month. Select legacy style for old %e milliseconds.
+  local legacy_text = odc.msSinceEpochToDateTime(1705320000123, {
+    zone = "UTC",
+    format = "%Y-%m-%d %H:%M:%S.%e",
+    style = "legacy"
+  });
+  odc.log.info("Legacy formatted time: "..legacy_text);
+
+  -- Legacy callers may still supply a custom format positionally.
   local some_time_fmt1 = "09/02/1983 @ 13:42:01.234";
   local some_time_msse = odc.msSinceEpoch(some_time_fmt1,"%d/%m/%Y @ %H:%M:%S.%e");
   local some_time_fmt2 = odc.msSinceEpochToDateTime(some_time_msse, "%H-%M-%S.%e ON %Y-%m-%d");
@@ -81,6 +110,8 @@ function do_example_stuff()
   -- and if you need to encode json (handy for dumping tables for debugging)
   PrettyPrintJSON = true;
   local JSONFromTable = odc.EncodeJSON(TableFromJSON);
+  -- an optional second argument limits the nesting depth (default 128; root counts as 1); deeper tables and cycles become "ERROR_MAX_DEPTH"
+  local Shallow = odc.EncodeJSON(TableFromJSON, 2);
   
   odc.log.info("JSON: "..SomeJSON);
   odc.log.info("JSON after decode and re-encode with formatting: "..JSONFromTable);

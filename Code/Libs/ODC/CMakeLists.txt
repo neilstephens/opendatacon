@@ -21,12 +21,45 @@ project(ODC)
 
 file(GLOB ${PROJECT_NAME}_SRC *.cpp *.h *.def ${CMAKE_SOURCE_DIR}/include/opendatacon/*.h)
 
+include(FetchContent)
+
+FetchContent_Declare(odc_date
+	URL https://codeload.github.com/HowardHinnant/date/tar.gz/refs/tags/v3.0.6
+	URL_HASH SHA256=19f393877190e346ecbded5df4bbbb9bbfcc5aa57008becafeaacf5ea32d210b
+	SOURCE_SUBDIR odc_no_subdirectory)
+FetchContent_MakeAvailable(odc_date)
+
+if(NOT WIN32)
+	add_library(odc_date_tz STATIC ${odc_date_SOURCE_DIR}/src/tz.cpp)
+	set_target_properties(odc_date_tz PROPERTIES POSITION_INDEPENDENT_CODE ON)
+	target_include_directories(odc_date_tz SYSTEM PUBLIC ${odc_date_SOURCE_DIR}/include)
+	target_compile_definitions(odc_date_tz PUBLIC USE_OS_TZDB=1 HAS_REMOTE_API=0 AUTO_DOWNLOAD=0)
+endif()
+
 add_library(${PROJECT_NAME} SHARED ${${PROJECT_NAME}_SRC})
+target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE "${odc_date_SOURCE_DIR}/include")
+if(WIN32)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_USE_NATIVE_TIME_ZONE=1)
+else()
+	target_link_libraries(${PROJECT_NAME} odc_date_tz)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_USE_DATE=1)
+endif()
+
+odc_apply_common_pch(${PROJECT_NAME})
 target_include_directories(${PROJECT_NAME} PUBLIC
 	"../JSON"
 	"${CMAKE_SOURCE_DIR}/include"
 	"${SPDLOG_HOME}/include"
 	"${ASIO_HOME}/include")
+
+#the CBOR library used by the translation (de)serialisers
+#	(it's a whole json lib with CBOR extension, but the best CBOR interface I've found)
+#	header only, and only used internally, so it's a private include
+if(NOT EXISTS "${CMAKE_SOURCE_DIR}/Code/submodules/jsoncons/.git")
+	execute_process(COMMAND git submodule update --init -- Code/submodules/jsoncons
+	WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endif()
+target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/Code/submodules/jsoncons/include")
 
 set(ODC_ASIO_SSL OFF CACHE BOOL "Enable TLS/SSL is ASIO compiled into libODC (requires OpenSSL)")
 if(FULL)
@@ -49,7 +82,7 @@ if(ODC_ASIO_SSL)
 	set(OPENSSL_USE_STATIC_LIBS ${OPENSSL_USE_STATIC_LIBS} PARENT_SCOPE)
 	set(OPENSSL_MSVC_STATIC_RT ${OPENSSL_MSVC_STATIC_RT} PARENT_SCOPE)
 
-	find_package(OpenSSL 1.1.1 REQUIRED)
+	find_package(OpenSSL 3.0 REQUIRED)
 
 	# zlib and zstd are needed by OpenSSL's compression API regardless of static/dynamic linking
 	find_package(ZLIB QUIET)
@@ -72,7 +105,7 @@ if(ODC_ASIO_SSL)
 	endif()
 endif()
 
-target_link_libraries(${PROJECT_NAME} JSON $<$<BOOL:${ODC_ASIO_SSL}>:OpenSSL::SSL> $<$<BOOL:${ODC_ASIO_SSL}>:${ZLIB_LIB}> $<$<BOOL:${ODC_ASIO_SSL}>:${ZSTD_LIB}> ${ADD_LIBS} ${RT} ${FS})
+target_link_libraries(${PROJECT_NAME} JSON $<$<BOOL:${ODC_ASIO_SSL}>:OpenSSL::SSL> $<$<BOOL:${ODC_ASIO_SSL}>:${ZLIB_LIB}> $<$<BOOL:${ODC_ASIO_SSL}>:${ZSTD_LIB}> ${ADD_LIBS} ${FS})
 
 install(TARGETS ${PROJECT_NAME} LIBRARY DESTINATION ${INSTALLDIR_SHARED} ARCHIVE DESTINATION ${INSTALLDIR_LIBS} RUNTIME DESTINATION ${INSTALLDIR_SHARED})
 set_target_properties(${PROJECT_NAME} PROPERTIES FOLDER libs)

@@ -81,7 +81,7 @@ void DNP3MasterPort::Enable()
 	   && pConf->pPointConf->CommsPointRideThroughDemandPause)
 		pCommsRideThroughTimer->Pause();
 
-	pChanH->Post([this,pConf]()
+	PostToChannel([this,pConf]()
 		{
 			if(pConf->pPointConf->LinkUpIntegrityTrigger >= DNP3PointConf::LinkUpIntegrityTrigger_t::ON_FIRST)
 			{
@@ -162,6 +162,18 @@ void DNP3MasterPort::RePublishEvents()
 		if(ev->HasPayload())
 			PublishEvent(ev);
 	}
+	for (auto index : pConf->pPointConf->CounterIndexes)
+	{
+		auto ev = pDB->Get(pConf->pPointConf->CounterEventType(index),index);
+		if(ev && ev->HasPayload())
+			PublishEvent(ev);
+	}
+	for (auto index : pConf->pPointConf->FrozenCounterIndexes)
+	{
+		auto ev = pDB->Get(pConf->pPointConf->FrozenCounterEventType(index),index);
+		if(ev && ev->HasPayload())
+			PublishEvent(ev);
+	}
 	for (auto index : pConf->pPointConf->OctetStringIndexes)
 	{
 		auto ev = pDB->Get(EventType::OctetString,index);
@@ -206,6 +218,10 @@ void DNP3MasterPort::SetCommsFailed()
 
 		SetPointQuality<EventType::Binary, EventType::BinaryQuality>(pConf->pPointConf->BinaryIndexes, Set, Clear);
 		SetPointQuality<EventType::Analog, EventType::AnalogQuality>(pConf->pPointConf->AnalogIndexes, Set, Clear);
+		SetPointQuality<EventType::Counter, EventType::CounterQuality>(pConf->pPointConf->CounterIndexesNative, Set, Clear);
+		SetPointQuality<EventType::Analog, EventType::AnalogQuality>(pConf->pPointConf->CounterIndexesAsAnalog, Set, Clear);
+		SetPointQuality<EventType::FrozenCounter, EventType::FrozenCounterQuality>(pConf->pPointConf->FrozenCounterIndexesNative, Set, Clear);
+		SetPointQuality<EventType::Analog, EventType::AnalogQuality>(pConf->pPointConf->FrozenCounterIndexesAsAnalog, Set, Clear);
 		SetPointQuality<EventType::AnalogOutputStatus, EventType::AnalogOutputStatusQuality>(pConf->pPointConf->AnalogOutputStatusIndexes, Set, Clear);
 		SetPointQuality<EventType::BinaryOutputStatus, EventType::BinaryOutputStatusQuality>(pConf->pPointConf->BinaryOutputStatusIndexes, Set, Clear);
 		SetPointQuality<EventType::OctetString, EventType::OctetStringQuality>(pConf->pPointConf->OctetStringIndexes, Set, Clear);
@@ -213,7 +229,7 @@ void DNP3MasterPort::SetCommsFailed()
 		// An integrity scan will be needed when/if the link comes back
 		// It's the only way to get the true state upstream
 		// Can't just reset quality, because it would make new events for old values
-		pChanH->Post([this]()
+		PostToChannel([this]()
 			{
 				Log.Debug("{}: Setting IntegrityScanNeeded for SetQualityOnLinkStatus.",Name);
 				IntegrityScanNeeded = true;
@@ -231,13 +247,17 @@ void DNP3MasterPort::SetPointsStale()
 
 	SetPointQuality<EventType::Binary, EventType::BinaryQuality>(pConf->pPointConf->BinaryIndexes, Set, Clear);
 	SetPointQuality<EventType::Analog, EventType::AnalogQuality>(pConf->pPointConf->AnalogIndexes, Set, Clear);
+	SetPointQuality<EventType::Counter, EventType::CounterQuality>(pConf->pPointConf->CounterIndexesNative, Set, Clear);
+	SetPointQuality<EventType::Analog, EventType::AnalogQuality>(pConf->pPointConf->CounterIndexesAsAnalog, Set, Clear);
+	SetPointQuality<EventType::FrozenCounter, EventType::FrozenCounterQuality>(pConf->pPointConf->FrozenCounterIndexesNative, Set, Clear);
+	SetPointQuality<EventType::Analog, EventType::AnalogQuality>(pConf->pPointConf->FrozenCounterIndexesAsAnalog, Set, Clear);
 	SetPointQuality<EventType::AnalogOutputStatus, EventType::AnalogOutputStatusQuality>(pConf->pPointConf->AnalogOutputStatusIndexes, Set, Clear);
 	SetPointQuality<EventType::BinaryOutputStatus, EventType::BinaryOutputStatusQuality>(pConf->pPointConf->BinaryOutputStatusIndexes, Set, Clear);
 	SetPointQuality<EventType::OctetString, EventType::OctetStringQuality>(pConf->pPointConf->OctetStringIndexes, Set, Clear);
 
 	// Stale means we assume things have become out-of-date and changed in the meantime
 	// An integrity scan will be needed on the next connection
-	pChanH->Post([this]()
+	PostToChannel([this]()
 		{
 			Log.Debug("{}: Setting IntegrityScanNeeded after SetPointsStale().",Name);
 			IntegrityScanNeeded = true;
@@ -303,6 +323,7 @@ void DNP3MasterPort::LinkDeadnessChange(LinkDeadness from, LinkDeadness to)
 		PortUp();
 
 		StartPeriodicEnableUnsol();
+		StartPeriodicFreeze();
 
 		if(pConf->pPointConf->LinkUpIntegrityTrigger == DNP3PointConf::LinkUpIntegrityTrigger_t::ON_EVERY)
 		{
@@ -314,10 +335,11 @@ void DNP3MasterPort::LinkDeadnessChange(LinkDeadness from, LinkDeadness to)
 		NotifyOfConnection();
 
 		pStartupIntegrityGraceTimer->expires_from_now(std::chrono::milliseconds(pConf->pPointConf->LinkUpIntegrityGracePeriodms));
-		pStartupIntegrityGraceTimer->async_wait([this](asio::error_code err)
+		pStartupIntegrityGraceTimer->async_wait([weak{weak_from_this()},this](asio::error_code err)
 			{
 				if(err) return;
-				pChanH->Post([this](){ LinkUpIntegrityIfNeeded(); });
+				if(auto self = weak.lock())
+					PostToChannel([this](){ LinkUpIntegrityIfNeeded(); });
 			});
 
 		return;
@@ -331,6 +353,7 @@ void DNP3MasterPort::LinkDeadnessChange(LinkDeadness from, LinkDeadness to)
 		NotifyOfDisconnection();
 
 		StopPeriodicEnableUnsol();
+		StopPeriodicFreeze();
 
 		IntegrityScanDone = false;
 		pStartupIntegrityGraceTimer->cancel();
@@ -356,7 +379,7 @@ void DNP3MasterPort::OnReceiveIIN(const opendnp3::IINField& iin)
 	if(Log.ShouldLog(spdlog::level::trace))
 		Log.Trace("{}: OnReceiveIIN(MSB {}, LSB {}) called.", Name, iin.MSB, iin.LSB);
 	pChanH->LinkUp();
-	pChanH->Post([this,iin]()
+	PostToChannel([this,iin]()
 		{
 			if(pChanH->GetLinkDeadness() == LinkDeadness::LinkUpChannelUp)
 			{
@@ -441,6 +464,50 @@ void DNP3MasterPort::StopPeriodicEnableUnsol()
 		Log.Debug("{}: Stopping periodic EnableUnsol.", Name);
 		pEnableUnsolTimer->cancel();
 		pEnableUnsolTimer.reset();
+	}
+}
+
+//Only call on pChanH strand - kicks off coroutine to freeze counters periodically while link is up
+void DNP3MasterPort::StartPeriodicFreeze()
+{
+	const auto& pPointConf = static_cast<DNP3PortConf*>(this->pConf.get())->pPointConf;
+	auto period = pPointConf->FreezeScanRatems;
+	if(period == 0)
+		return;
+
+	const auto func = pPointConf->FreezeMode == DNP3PointConf::FreezeMode_t::FREEZE_CLEAR ?
+	                  opendnp3::FunctionCode::FREEZE_CLEAR : opendnp3::FunctionCode::IMMED_FREEZE;
+
+	Log.Debug("{}: Starting periodic freeze (interval {}ms).", Name, period);
+
+	// Freeze requests always use variation 0 of the live counter group
+	std::vector<opendnp3::Header> headers{opendnp3::Header::AllObjects(20,0)};
+
+	auto send_loop = [this,period,func,headers]() -> asio::awaitable<void>
+			     {
+				     while(pFreezeTimer)
+				     {
+					     pFreezeTimer->expires_after(std::chrono::milliseconds(period));
+					     auto [ec] = co_await pFreezeTimer->async_wait(asio::as_tuple(asio::use_awaitable));
+					     if(ec) co_return; // cancelled
+
+					     Log.Debug("{}: PeriodicFreeze: sending counter freeze request.", Name);
+					     pMaster->PerformFunction("PeriodicFreeze", func, headers);
+				     }
+			     };
+
+	pFreezeTimer = pIOS->make_steady_timer();
+	pIOS->co_spawn(send_loop,asio::detached);
+}
+
+//Only call on pChanH strand
+void DNP3MasterPort::StopPeriodicFreeze()
+{
+	if(pFreezeTimer)
+	{
+		Log.Debug("{}: Stopping periodic freeze.", Name);
+		pFreezeTimer->cancel();
+		pFreezeTimer.reset();
 	}
 }
 
@@ -566,7 +633,19 @@ inline void DNP3MasterPort::LoadT(const opendnp3::ICollection<opendnp3::Indexed<
 				    || (TSO == DNP3PointConf::TimestampOverride_t::ZERO && pair.value.time.value == 0))
 					event->SetTimestamp(msSinceEpoch()+sys_time_offset);
 
-			bool unknown_point = !pDB->Set(event);
+			std::shared_ptr<const EventInfo> final_event = event;
+			if constexpr(std::is_same<T,opendnp3::Counter>())
+			{
+				if(pConf->pPointConf->CounterEventType(pair.index) == EventType::Analog)
+					final_event = ConvertEvent(event,EventType::Analog);
+			}
+			else if constexpr(std::is_same<T,opendnp3::FrozenCounter>())
+			{
+				if(pConf->pPointConf->FrozenCounterEventType(pair.index) == EventType::Analog)
+					final_event = ConvertEvent(event,EventType::Analog);
+			}
+
+			bool unknown_point = !pDB->Set(final_event);
 			bool publish = true;
 			if(unknown_point)
 			{
@@ -578,20 +657,20 @@ inline void DNP3MasterPort::LoadT(const opendnp3::ICollection<opendnp3::Indexed<
 
 				if(auto log = Log.GetLog())
 					log->log(log_level, "{}: Received {} from stack for unconfigured index ({})",
-						Name, ToString(event->GetEventType()), event->GetIndex());
+						Name, ToString(final_event->GetEventType()), final_event->GetIndex());
 			}
 
 			//log an error if we get a binary that clashes with the index of our comms point
 			if(pConf->pPointConf->mCommsPoint.first.flags.IsSet(opendnp3::BinaryQuality::ONLINE)
-			   && event->GetEventType() == EventType::Binary
-			   && event->GetIndex() == pConf->pPointConf->mCommsPoint.second)
+			   && final_event->GetEventType() == EventType::Binary
+			   && final_event->GetIndex() == pConf->pPointConf->mCommsPoint.second)
 			{
 				publish = false;
-				Log.Error("{}: Received Binary that clashes with comms point index ({})", Name, event->GetIndex());
+				Log.Error("{}: Received Binary that clashes with comms point index ({})", Name, final_event->GetIndex());
 			}
 
 			if(publish)
-				PublishEvent(event);
+				PublishEvent(final_event);
 		});
 }
 
@@ -638,7 +717,7 @@ void DNP3MasterPort::Event(std::shared_ptr<const EventInfo> event, const std::st
 			// the offset (payload.second) is what needs adding to a system clock time point to be in sync
 			auto offset = event->GetPayload<EventType::TimeSync>().second;
 			auto abs_time = event->GetPayload<EventType::TimeSync>().first;
-			Log.Debug("{}: TimeSync event from upstream sync @ {}. System clock offset {} ms.", Name, since_epoch_to_datetime(abs_time), sys_time_offset);
+			Log.Debug("{}: TimeSync event from upstream sync @ {}. System clock offset {} ms.", Name, since_epoch_to_datetime(abs_time, m_localDateTimeOptions), sys_time_offset);
 			auto pConf = static_cast<DNP3PortConf*>(this->pConf.get());
 			if(pConf->pPointConf->PassThroughTimeSync)
 				sys_time_offset = offset;

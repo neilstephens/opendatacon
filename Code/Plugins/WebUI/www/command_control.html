@@ -7,14 +7,10 @@
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>Opendatacon</title>
 
-      <link rel="stylesheet" href="/node_modules/bootstrap/dist/css/bootstrap.min.css">
-      <link rel="stylesheet" href="/node_modules/bootstrap_select/dist/css/bootstrap-select.css">
+      <link rel="stylesheet" href="/vendor/bootstrap/bootstrap.min.css">
 
-      <script src="/node_modules/jquery/dist/jquery.min.js"></script>
-      <script src="/node_modules/popper/dist/umd/popper.min.js"></script>
-      <script src="/node_modules/bootstrap/dist/js/bootstrap.min.js"></script>
-      <script src="/node_modules/bootstrap/dist/js/bootstrap.bundle.min.js"></script>
-      <script src="/node_modules/bootstrap_select/dist/js/bootstrap-select.min.js"></script>
+      <script src="/vendor/jquery/jquery.min.js"></script>
+      <script src="/vendor/bootstrap/bootstrap.bundle.min.js"></script>
 
       <style>
         .modal.simcontrol .modal-dialog {
@@ -30,7 +26,6 @@
       <script>
         $(function() {
             $("#common_content").load("common.html");
-            $('select').selectpicker();
         });
       </script>
     </head>
@@ -47,13 +42,15 @@
       <div class="row">
 
         <div class="col-sm-3">
-          <select class="selectpicker" multiple data-live-search="true" id="ports_select" title="Ports">
+          <label class="form-label" for="ports_search">Ports</label>
+          <input type="search" class="form-control mb-2" id="ports_search" placeholder="Filter ports">
+          <select class="form-select" multiple id="ports_select" aria-label="Ports">
           </select>
         </div>
 
         <div class="col-sm-2">
           <div class="dropdown" id="point_type_dropdown">
-            <button type="button" class="btn btn-primary dropdown-toggle" data-toggle="dropdown">
+            <button type="button" class="btn btn-primary dropdown-toggle" data-bs-toggle="dropdown">
               Point Type
             </button>
 
@@ -65,7 +62,9 @@
         </div>
 
         <div class="col-sm-4">
-          <select class="selectpicker" multiple data-live-search="true" id="name_select" title="Point Names">
+          <label class="form-label" for="name_search">Point Names</label>
+          <input type="search" class="form-control mb-2" id="name_search" placeholder="Filter point names">
+          <select class="form-select" multiple id="name_select" aria-label="Point Names">
           </select>
         </div>
 
@@ -76,7 +75,7 @@
       <input type="text" class="form-control " id="value_text_box" onchange="set_value(value)">
       <br>
       <div class="alert alert-info clearfix">
-        <button type="button" class="btn btn-primary btn-block" onclick="execute_command()">Execute</button>
+        <button type="button" class="btn btn-primary w-100" onclick="execute_command()">Execute</button>
       </div>
 
       <div class="input-group mb-3">
@@ -88,19 +87,15 @@
           <input type="radio" class="form-check-input" name="log_filter_type" value="reg_ex">RegEx
         </div>
         &nbsp;&nbsp;
-        <div class="input-group-append">
-          <input type="text" class="form-control" id="log_filter_box">
-        </div>
+        <input type="text" class="form-control" id="log_filter_box" aria-label="Log filter">
         <button class="btn btn-primary" type="button" onclick="apply_log_filter()">Apply Filter</button>
         &nbsp;
-        <div class="input-group-append">
-          <input type="text" class="form-control" id="refresh_rate_box">
-        </div>
+        <input type="text" class="form-control" id="refresh_rate_box" aria-label="Refresh rate in milliseconds">
         <button class="btn btn-primary" type="button" onclick="set_refresh_rate()">Refresh Rate(milliseconds)</button>
       </div>
 
       <div class="alert alert-info clearfix">
-        <button type="button" class="btn btn-secondary btn-block" onclick="clear_logs()">Clear</button>
+        <button type="button" class="btn btn-secondary w-100" onclick="clear_logs()">Clear</button>
       </div>
 
       <div class="alert alert-success" id="alert_command">
@@ -160,16 +155,24 @@
               });
       }
 
-      function set_ports(ports) {
-          var options = [];
-          options.push("<option>All</option>");
-          ports.forEach(function (item) {
-              var option = "<option>" + item + "</option>"
-              options.push(option);
+      function filter_options(select_id, search_id) {
+          const query = document.getElementById(search_id).value.trim().toLocaleLowerCase();
+          document.getElementById(select_id).querySelectorAll('option').forEach(function(option) {
+              option.hidden = query.length > 0 && !option.text.toLocaleLowerCase().includes(query);
           });
+      }
 
-          $('#ports_select').html(options);
-          $('#ports_select').selectpicker('refresh');
+      document.getElementById('ports_search').addEventListener('input', function() {
+          filter_options('ports_select', 'ports_search');
+      });
+      document.getElementById('name_search').addEventListener('input', function() {
+          filter_options('name_select', 'name_search');
+      });
+
+      function set_ports(ports) {
+          const select = document.getElementById('ports_select');
+          select.replaceChildren(new Option('All', 'All'), ...ports.map(item => new Option(item, item)));
+          filter_options('ports_select', 'ports_search');
       }
 
       function set_commands(commands) {
@@ -201,16 +204,9 @@
 
       function set_names(point_type) {
           const names = gnames[point_type];
-          var options = [];
-          options.push("<option>All</option>");
-          for (const [key, value] of Object.entries(names)) {
-              const option = "<option>" + key + "</option>";
-              options.push(option);
-          }
-
-          $('#name_select').html(options);
-          $('#name_select').selectpicker('refresh');
-
+          const select = document.getElementById('name_select');
+          select.replaceChildren(new Option('All', 'All'), ...Object.keys(names).map(name => new Option(name, name)));
+          filter_options('name_select', 'name_search');
           build_command();
       }
 
@@ -295,7 +291,7 @@
           document.getElementById("command_text_box").value = gcommand_text;
       }
 
-      $('#ports_select').on('changed.bs.select', function (e, index, new_value, old_value) {
+      $('#ports_select').on('change', function (e) {
           var selected = $(e.currentTarget).val();
           gports = selected.join(",");
           if (selected.includes("All"))
@@ -330,7 +326,7 @@
           build_command();
       });
 
-      $('#name_select').on('changed.bs.select', function (e, index, new_value, old_value) {
+      $('#name_select').on('change', function (e) {
           var selected = $(e.currentTarget).val();
           selected = selected.join(",");
           if (selected.includes("All")) {

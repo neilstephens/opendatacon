@@ -31,6 +31,7 @@
 #include "ChannelHandler.h"
 #include <unordered_map>
 #include <opendatacon/DataPort.h>
+#include <opendatacon/util.h>
 #include <opendnp3/DNP3Manager.h>
 
 using namespace odc;
@@ -57,9 +58,21 @@ public:
 
 protected:
 	void InitEventDB();
+	std::optional<DateTimeOptions> m_localDateTimeOptions;
 	void NotifyOfConnection();
 	void NotifyOfDisconnection();
 	void CheckStackState();
+	//Post to the channel strand; the handler is skipped if the port has gone by the time it runs
+	template<typename F>
+	inline void PostToChannel(F f)
+	{
+		pChanH->Post([weak{weak_from_this()},f{std::move(f)}]()
+			{
+				if(auto self = weak.lock())
+					f();
+			});
+	}
+
 	inline std::weak_ptr<DataPort> ptr()
 	{
 		return weak_from_this();

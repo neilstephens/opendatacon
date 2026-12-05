@@ -46,7 +46,7 @@ public:
 
 	void Disable() override
 	{
-		pLuaSyncStrand->post([this,h{handler_tracker}](){Disable_();});
+		pLuaSyncStrand->post([this,h{handler_tracker}](){Disable_(h);});
 	}
 
 	void Build() override;
@@ -62,12 +62,15 @@ private:
 	Lua::DynamicSymbols lua_syms; //in case lua modules need to resolve symbols
 
 	//copy this to posted handlers so we can manage lifetime
-	std::shared_ptr<void> handler_tracker = std::make_shared<char>();
-	std::shared_ptr<odc::strand_t> pLuaSyncStrand = pIOS->make_strand();
+	std::shared_ptr<void> handler_tracker = odc::make_shared(char {});
+	//for getting a tracker, even if handler_tracker is reset already
+	std::weak_ptr<void> tracker_weak = handler_tracker;
+
+	std::shared_ptr<odc::strand_t> pLuaSyncStrand = odc::make_shared(pIOS->make_strand());
 
 	//synchronised versions of pubil counterparts above
 	void Enable_();
-	void Disable_();
+	void Disable_(const std::shared_ptr<void>& tracker);
 	void Event_(std::shared_ptr<const EventInfo> event, const std::string& SenderName, SharedStatusCallback_t pStatusCallback);
 
 	void ExportLuaPublishEvent();

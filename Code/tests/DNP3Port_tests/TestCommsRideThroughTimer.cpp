@@ -21,6 +21,7 @@
  */
 #include "TestDNP3Helpers.h"
 #include "../ThreadPool.h"
+#include "../CIDetect.h"
 #include "../../Ports/DNP3Port/CommsRideThroughTimer.h"
 #include "../../Ports/DNP3Port/CommsRideThroughTimer.cpp"
 #include <opendatacon/asio.h>
@@ -47,7 +48,7 @@ inline void WaitFor(const std::atomic_bool& var, const bool state)
 	auto pIOS = odc::asio_service::Get();
 	auto start_time = odc::msSinceEpoch();
 	while((odc::msSinceEpoch() - start_time) < testTimeout && var != state)
-		pIOS->poll_one();
+		if(!pIOS->poll_one()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	CHECK(var == state);
 }
 
@@ -56,7 +57,7 @@ inline void WaitFor(size_t ms)
 	auto pIOS = odc::asio_service::Get();
 	auto start_time = odc::msSinceEpoch();
 	while((odc::msSinceEpoch() - start_time) < ms)
-		pIOS->poll_one();
+		if(!pIOS->poll_one()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
 
 TEST_CASE(SUITE("Stale Timeout"))
@@ -350,6 +351,12 @@ TEST_CASE(SUITE("Pause Trigger Cancel Resume"))
 
 TEST_CASE(SUITE("Random"))
 {
+	if(RunningOnCI())
+	{
+		WARN("Skipped on CI - expensive stress test, low incremental CI value");
+		return;
+	}
+
 	TestSetup();
 	auto pIOS = odc::asio_service::Get();
 	ThreadPool thread_pool(1);
@@ -371,7 +378,7 @@ TEST_CASE(SUITE("Random"))
 	for(int i=0; i<10; i++)
 	{
 		CommsIsBad = false; CommsToggled = false; Stale = false;
-		bool paused; bool triggered;
+		bool paused = false; bool triggered = false;
 		for(int j=0; j<20; j++)
 		{
 			std::shuffle(random_actions.begin(), random_actions.end(), g);

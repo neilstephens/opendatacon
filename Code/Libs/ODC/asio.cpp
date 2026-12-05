@@ -33,10 +33,28 @@
 #include <asio/ssl/impl/src.hpp>
 #endif
 
+#include <thread>
+
 namespace odc
 {
 
+template<typename T>
+std::shared_ptr<T> make_shared(std::unique_ptr<T,deleter>&& p)
+{
+	return std::shared_ptr<T>(p.release(),deleter());
+}
+#define MAKE_SHARED_FROM_FACTORY(T) template std::shared_ptr<T> make_shared(std::unique_ptr<T,deleter>&&)
+MAKE_SHARED_FROM_FACTORY(strand_t);
+MAKE_SHARED_FROM_FACTORY(work_guard);
+MAKE_SHARED_FROM_FACTORY(steady_timer);
+MAKE_SHARED_FROM_FACTORY(tcp::resolver);
+MAKE_SHARED_FROM_FACTORY(tcp::socket);
+MAKE_SHARED_FROM_FACTORY(tcp::acceptor);
+MAKE_SHARED_FROM_FACTORY(udp::resolver);
+MAKE_SHARED_FROM_FACTORY(udp::socket);
+
 strand_t::~strand_t() = default;
+strand_t::strand_t(std::shared_ptr<asio_service> svc, asio::io_context& io): svc_(std::move(svc)), strand_(io.get_executor()) {}
 work_guard::~work_guard() = default;
 
 /*
@@ -80,7 +98,7 @@ std::unique_ptr<work_guard, deleter> asio_service::make_work()
 }
 std::unique_ptr<strand_t, deleter> asio_service::make_strand()
 {
-	return std::unique_ptr<strand_t, deleter>(new strand_t(io));
+	return std::unique_ptr<strand_t, deleter>(new strand_t(Get(),io));
 }
 std::unique_ptr<steady_timer, deleter> asio_service::make_steady_timer()
 {

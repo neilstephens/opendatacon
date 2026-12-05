@@ -10,6 +10,10 @@ RUN update-alternatives --set cc /usr/bin/clang
 
 RUN git clone --recurse-submodules https://github.com/neilstephens/opendatacon.git
 ARG BUILD_COMMIT=develop
+
+# fetch PR refs
+RUN git -C opendatacon fetch origin "+refs/pull/*:refs/pull/*"
+
 RUN git -C opendatacon checkout $BUILD_COMMIT
 RUN git -C opendatacon submodule update --recursive
 
@@ -18,7 +22,7 @@ ARG CMAKE_OPTIONS=
 ARG GOPROXY=https://proxy.golang.org|https://goproxy.io|https://goproxy.cn|direct
 RUN mkdir opendatacon-build
 RUN cmake -DFULL=ON -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DCMAKE_SYSTEM_VERSION=Debian13 $CMAKE_OPTIONS -S opendatacon -B opendatacon-build
-RUN cmake --build opendatacon-build --parallel 8
+RUN cmake --build opendatacon-build --parallel $(($(nproc) + 2))
 RUN cmake --build opendatacon-build --target install
 RUN cmake --build opendatacon-build --target package
 

@@ -26,6 +26,10 @@ RUN rpm -i libcxx-static-17.0.6-1.el9.x86_64.rpm
 
 RUN git clone --recurse-submodules https://github.com/neilstephens/opendatacon.git
 ARG BUILD_COMMIT=develop
+
+# fetch PR refs
+RUN git -C opendatacon fetch origin "+refs/pull/*:refs/pull/*"
+
 RUN git -C opendatacon checkout $BUILD_COMMIT
 RUN git -C opendatacon submodule update --recursive
 
@@ -36,7 +40,7 @@ RUN mkdir opendatacon-build
 RUN cmake -DFULL=ON -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DCMAKE_SYSTEM_VERSION=rhel9 \
 -DOPENSSL_ROOT_DIR=/usr/ -S opendatacon -B opendatacon-build
 
-RUN cmake --build opendatacon-build --parallel 8
+RUN cmake --build opendatacon-build --parallel $(($(nproc) + 2))
 RUN cmake --build opendatacon-build --target install
 RUN cmake --build opendatacon-build --target package
 

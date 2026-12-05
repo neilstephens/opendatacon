@@ -27,8 +27,30 @@
 #include <catch.hpp>
 #include <opendatacon/asio.h>
 #include <thread>
-
 #define SUITE(name) "FileTransferPortBasicsTestSuite - " name
+
+TEST_CASE(SUITE("Port datetime options parsing"))
+{
+	TestSetup();
+	auto portlib = LoadModule(GetLibFileName("FileTransferPort"));
+	REQUIRE(portlib);
+
+	{
+		newptr newPort = GetPortCreator(portlib, "FileTransfer");
+		delptr deletePort = GetPortDestroyer(portlib, "FileTransfer");
+		auto conf = GetConfigJSON(false);
+		conf["DateTimeOptions"]["Zone"] = "Australia/Sydney";
+		conf["DateTimeOptions"]["Format"] = "%FT%T%Ez";
+		conf["DateTimeOptions"]["Style"] = "chrono";
+		conf["DateTimeOptions"]["Ambiguous"] = "reject";
+
+		std::shared_ptr<DataPort> PUT(newPort("PortUnderTest", "", conf), deletePort);
+		PUT->Build();
+	}
+
+	UnLoadModule(portlib);
+	TestTearDown();
+}
 
 TEST_CASE(SUITE("ConstructBuildEnableDisableDestroy"))
 {
@@ -43,8 +65,8 @@ TEST_CASE(SUITE("ConstructBuildEnableDisableDestroy"))
 		delptr deletePort = GetPortDestroyer(portlib, "FileTransfer");
 		REQUIRE(deletePort);
 
-		//TODO: put something in the config
-		std::shared_ptr<DataPort> PUT(newPort("PortUnderTest", "", ""), deletePort);
+		auto conf = GetConfigJSON(false);
+		std::shared_ptr<DataPort> PUT(newPort("PortUnderTest", "", conf), deletePort);
 
 		PUT->Build();
 
@@ -71,8 +93,8 @@ TEST_CASE(SUITE("ConstructBuildEnableDestroy"))
 		delptr deletePort = GetPortDestroyer(portlib, "FileTransfer");
 		REQUIRE(deletePort);
 
-		//TODO: put something in the config
-		std::shared_ptr<DataPort> PUT(newPort("PortUnderTest", "", ""), deletePort);
+		auto conf = GetConfigJSON(false);
+		std::shared_ptr<DataPort> PUT(newPort("PortUnderTest", "", conf), deletePort);
 
 		PUT->Build();
 

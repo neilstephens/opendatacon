@@ -25,8 +25,6 @@
  */
 
 #include "IntegrationTests.h"
-#include "../Code/Plugins/ConsoleUI/ConsoleUI.h"
-#include "../../../opendatacon/DataConcentrator.h"
 #include <catch.hpp>
 
 #define SUITE(name) "IntegrationTestSuite - " name
@@ -54,8 +52,6 @@ public:
 		return &DC->LogSinks;
 	}
 };
-
-using DataconHandles = std::tuple<std::shared_ptr<DataConcentrator>,std::shared_ptr<std::thread>,std::shared_ptr<spdlog::logger>,ConsoleUI*>;
 
 DataconHandles StartupDatacon(std::string config_filename)
 {

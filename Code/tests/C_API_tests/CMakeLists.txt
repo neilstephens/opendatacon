@@ -22,12 +22,22 @@ project(C_API_tests)
 
 file(GLOB ${PROJECT_NAME}_SRC *.cpp *.c *.h)
 
+add_library(legacy_c_api_test SHARED fixtures/legacy_c_api.c)
 add_executable(${PROJECT_NAME} ${${PROJECT_NAME}_SRC})
+add_dependencies(${PROJECT_NAME} legacy_c_api_test)
+target_compile_definitions(${PROJECT_NAME} PRIVATE LEGACY_C_API_LIBRARY="$<TARGET_FILE:legacy_c_api_test>")
 target_link_libraries(${PROJECT_NAME} ODC CAPI ${DL})
+odc_apply_common_pch(${PROJECT_NAME})
+
+# PCH is C++-only
+set_source_files_properties(mock_c_port.c mock_c_transform.c mock_c_ui.c PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
 # Export symbols so GetCurrentModule() + LoadSymbol can find mock C API functions
 set_property(TARGET ${PROJECT_NAME} PROPERTY ENABLE_EXPORTS ON)
 
 install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION ${INSTALLDIR_BINS})
 set_target_properties(${PROJECT_NAME} PROPERTIES FOLDER tests)
-add_test(NAME CTEST_${PROJECT_NAME} COMMAND ${PROJECT_NAME})
+_odc_test_log_level_args(_odc_test_args)
+_odc_test_command(${PROJECT_NAME} _odc_test_cmd)
+add_test(NAME CTEST_${PROJECT_NAME} COMMAND "${_odc_test_cmd}" ${_odc_test_args})
+set_tests_properties(CTEST_${PROJECT_NAME} PROPERTIES TIMEOUT 1200)

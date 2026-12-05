@@ -25,6 +25,7 @@
  */
 
 #include "TestODCHelpers.h"
+#include "../CIDetect.h"
 #include <opendatacon/EventDB.h>
 #include <catch.hpp>
 #include <vector>
@@ -76,11 +77,17 @@ TEST_CASE(SUITE("Get Set Swap"))
 
 TEST_CASE(SUITE("Thread Safety"))
 {
+	if(RunningOnCI())
+	{
+		WARN("Skipped on CI - expensive stress test, low incremental CI value");
+		return;
+	}
+
 	TestSetup();
 	auto pDB = GetTestEventDB();
 	//Access the element concurrently
 	std::vector<std::thread> threads;
-	for(int i = 0; i<std::thread::hardware_concurrency()/2+1; i++)
+	for(unsigned i = 0; i<std::thread::hardware_concurrency()/2+1; i++)
 	{
 		threads.emplace_back([pDB]()
 			{

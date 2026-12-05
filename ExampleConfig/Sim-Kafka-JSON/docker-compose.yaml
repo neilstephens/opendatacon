@@ -1,4 +1,5 @@
 ---
+# Local testing only: plaintext, unauthenticated broker (old images)
 version: '3'
 services:
   zookeeper:

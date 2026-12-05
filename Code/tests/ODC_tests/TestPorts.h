@@ -28,6 +28,8 @@
 #define TESTPORTS_H_
 
 #include "../../../opendatacon/NullPort.h"
+#include <mutex>
+#include <vector>
 
 namespace odc
 {
@@ -85,6 +87,68 @@ public:
 	}
 private:
 	const double check;
+};
+
+class RecordingPort: public NullPort
+{
+public:
+	struct Record
+	{
+		EventType type;
+		size_t index;
+		std::string source;
+		std::string sender;
+		bool operator==(const Record& rhs) const
+		{
+			return type == rhs.type && index == rhs.index && source == rhs.source && sender == rhs.sender;
+		}
+	};
+
+	RecordingPort(const std::string& aName, CommandStatus reply = CommandStatus::SUCCESS):
+		NullPort(aName, "", Json::Value::nullSingleton()),
+		reply(reply)
+	{}
+	using DataPort::Event;
+	void Enable() override { enabled = true; }
+	void Disable() override { enabled = false; }
+	void Event(std::shared_ptr<const EventInfo> event, const std::string& SenderName, SharedStatusCallback_t pStatusCallback) override
+	{
+		{
+			std::lock_guard<std::mutex> lck(mtx);
+			records.push_back({event->GetEventType(), event->GetIndex(), event->GetSourcePort(), SenderName});
+			if(event->GetEventType() == EventType::ConnectState)
+				state_demands.push_back(InDemand());
+		}
+		(*pStatusCallback)(reply);
+	}
+	std::vector<Record> Records() const
+	{
+		std::lock_guard<std::mutex> lck(mtx);
+		return records;
+	}
+	size_t Count() const { return Records().size(); }
+	//InDemand() as each ConnectState event arrived
+	std::vector<bool> StateDemands() const
+	{
+		std::lock_guard<std::mutex> lck(mtx);
+		return state_demands;
+	}
+	void Publish(std::shared_ptr<EventInfo> event, SharedStatusCallback_t pStatusCallback = nullptr)
+	{
+		PublishEvent(event,pStatusCallback);
+	}
+	void Clear()
+	{
+		std::lock_guard<std::mutex> lck(mtx);
+		records.clear();
+		state_demands.clear();
+	}
+
+	CommandStatus reply;
+private:
+	mutable std::mutex mtx;
+	std::vector<Record> records;
+	std::vector<bool> state_demands;
 };
 
 class CustomEventHandlerPort: public NullPort

@@ -7,14 +7,10 @@
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <title>Opendatacon</title>
 
-      <link rel="stylesheet" href="/node_modules/bootstrap/dist/css/bootstrap.min.css">
-      <link rel="stylesheet" href="/node_modules/bootstrap_select/dist/css/bootstrap-select.css">
+      <link rel="stylesheet" href="/vendor/bootstrap/bootstrap.min.css">
 
-      <script src="/node_modules/jquery/dist/jquery.min.js"></script>
-      <script src="/node_modules/popper/dist/umd/popper.min.js"></script>
-      <script src="/node_modules/bootstrap/dist/js/bootstrap.min.js"></script>
-      <script src="/node_modules/bootstrap/dist/js/bootstrap.bundle.min.js"></script>
-      <script src="/node_modules/bootstrap_select/dist/js/bootstrap-select.min.js"></script>
+      <script src="/vendor/jquery/jquery.min.js"></script>
+      <script src="/vendor/bootstrap/bootstrap.bundle.min.js"></script>
 
       <style>
         .modal.simcontrol .modal-dialog {
@@ -47,7 +43,7 @@
           <button type="button" onclick="set_q_size()">Apply</button>
         </div>
       </div>
-      <button type="button" class="btn btn-primary btn-block" onclick="cancel_clear()">Cancel and clear all scripts</button>
+      <button type="button" class="btn btn-primary w-100" onclick="cancel_clear()">Cancel and clear all scripts</button>
       <br>
 
       <!-- Lua file selector, and Arguments inputs -->
@@ -70,7 +66,7 @@
       <label for="script_text_box">Edit</label>
       <div id="editor" style="height: 500px; width: 950px">src</div>
           
-      <script src="node_modules/ace/src-min-noconflict-luaonly/ace.js" type="text/javascript" charset="utf-8"></script>
+      <script src="/vendor/ace/ace.js" type="text/javascript" charset="utf-8"></script>
       <script>
         var editor = ace.edit("editor");
         editor.setTheme("ace/theme/cloud9_night");
@@ -87,15 +83,15 @@
           </div>
           <div class="col-sm-3">
             <br>
-            <button type="button" class="btn btn-primary btn-block" onclick="editor_execute()">Execute</button>
+            <button type="button" class="btn btn-primary w-100" onclick="editor_execute()">Execute</button>
           </div>
           <div class="col-sm-3">
             <br>
-            <button type="button" class="btn btn-primary btn-block" onclick="stat_execution()">Status</button>
+            <button type="button" class="btn btn-primary w-100" onclick="stat_execution()">Status</button>
           </div>
           <div class="col-sm-3">
             <br>
-            <button type="button" class="btn btn-primary btn-block" onclick="cancel_execution()">Cancel</button>
+            <button type="button" class="btn btn-primary w-100" onclick="cancel_execution()">Cancel</button>
           </div>
       </div>
 

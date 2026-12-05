@@ -12,3 +12,8 @@ body{
     background: #00FFFF;
     color: #0000CD;
 }
+
+/* bootstrap-treeview defaults to Bootstrap 3 Glyphicons, absent in Bootstrap 4. */
+.treeview .tree-expand::before { content: "\25B6"; }
+.treeview .tree-collapse::before { content: "\25BC"; }
+.treeview .tree-empty::before { content: "\00a0"; }

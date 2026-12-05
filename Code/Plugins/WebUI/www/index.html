@@ -5,13 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Opendatacon</title>
 
-    <link rel="stylesheet" href="/node_modules/bootstrap/dist/css/bootstrap.min.css">
-    <link rel="stylesheet" href="/common_modules/css/datatables.min.css">
+    <link rel="stylesheet" href="/vendor/bootstrap/bootstrap.min.css">
+    <link rel="stylesheet" href="/vendor/datatables/css/dataTables.dataTables.min.css">
 
-    <script src= "/node_modules/jquery/dist/jquery.min.js"> </script>
-    <script src= "/node_modules/bootstrap/dist/js/bootstrap.min.js"> </script>
-    <script src="/common_modules/js/datatables.min.js"></script>
-    <script src="/common_modules/js/bootstrap-treeview.min.js"></script>
+    <script src="/vendor/jquery/jquery.min.js"></script>
+    <script src="/vendor/bootstrap/bootstrap.bundle.min.js"></script>
+    <script src="/vendor/datatables/js/dataTables.min.js"></script>
 
     <script>
       $(function() {
@@ -36,7 +35,7 @@
     <!-- toggle between tabular and control panel mode -->
     <div class="alert alert-info clearfix">
       <a href="#" class="alert-link"></a>
-      <button type="button" class="btn btn-primary float-right" onclick="go_to_control_panel()">Control Panel</button>
+      <button type="button" class="btn btn-primary float-end" onclick="go_to_control_panel()">Control Panel</button>
     </div>
 
     <!-- Data ports table -->
@@ -73,26 +72,26 @@
           if (command == "Configuration") {
               document.getElementById("frame_src").src = "configuration.html?type=DataPorts&target=" + target;
               document.getElementById("frame_modal_title").innerHTML="Configuration[" + target +"]";
-              $('#frame_modal').modal('show');
+              bootstrap.Modal.getOrCreateInstance(document.getElementById('frame_modal')).show();
           } else if (command == "Statistics") {
               document.getElementById("frame_src").src = "statistics.html?type=DataPorts&target=" + target;
               document.getElementById("frame_modal_title").innerHTML="Statistics[" + target +"]";
-              $('#frame_modal').modal('show');
+              bootstrap.Modal.getOrCreateInstance(document.getElementById('frame_modal')).show();
           } else if (command == "CurrentState") {
               $.post("/DataPorts CurrentState", { Target : target })
                   .done(function(data) {
                       if (data) {
                           document.getElementById("current_state_src").src = "current_state.html?type=DataPorts&target=" + target;
                           document.getElementById("current_state_modal_title").innerHTML="Current State[" + target + "]";
-                          $('#current_state_modal').modal('show');
+                          bootstrap.Modal.getOrCreateInstance(document.getElementById('current_state_modal')).show();
 
-                          $("#current_state_modal").on("hidden.bs.modal", function () {
+                          document.getElementById('current_state_modal').addEventListener('hidden.bs.modal', function () {
                               location.reload();
-                          });
+                          }, { once: true });
                       } else {
                           document.getElementById("short_text_modal_title").innerHTML="Data Ports[" + target + ", " + command +"]";
                           document.getElementById("short_text_modal_data").innerHTML="NULL";
-                          $('#short_text_modal').modal('show');
+                          bootstrap.Modal.getOrCreateInstance(document.getElementById('short_text_modal')).show();
                       }
                   });
           } else {
@@ -107,11 +106,11 @@
 
                           document.getElementById("short_text_modal_title").innerHTML="Data Ports[" + target + ", " + command +"]";
                           document.getElementById("short_text_modal_data").innerHTML=result;
-                          $('#short_text_modal').modal('show');
+                          bootstrap.Modal.getOrCreateInstance(document.getElementById('short_text_modal')).show();
                       } else {
                           document.getElementById("short_text_modal_title").innerHTML="Data Ports[" + target + ", " + command +"]";
                           document.getElementById("short_text_modal_data").innerHTML="NULL";
-                          $('#short_text_modal').modal('show');
+                          bootstrap.Modal.getOrCreateInstance(document.getElementById('short_text_modal')).show();
                       }
                   });
           }
@@ -122,7 +121,7 @@
           if (command == "Configuration") {
               document.getElementById("frame_src").src = "configuration.html?type=DataConnectors&target=" + target;
               document.getElementById("frame_modal_title").innerHTML="Configuration[" + target +"]";
-              $('#frame_modal').modal('show');
+              bootstrap.Modal.getOrCreateInstance(document.getElementById('frame_modal')).show();
           } else {
               const url = "/DataConnectors " + command;
               $.post( url, { Target : target } )
@@ -135,11 +134,11 @@
 
                           document.getElementById("short_text_modal_title").innerHTML="Data Connectors[" + target + ", " + command +"]";
                           document.getElementById("short_text_modal_data").innerHTML=result;
-                          $('#short_text_modal').modal('show');
+                          bootstrap.Modal.getOrCreateInstance(document.getElementById('short_text_modal')).show();
                       } else {
                           document.getElementById("short_text_modal_title").innerHTML="Data Connectors[" + target + ", " + command +"]";
                           document.getElementById("short_text_modal_data").innerHTML="NULL";
-                          $('#short_text_modal').modal('show');
+                          bootstrap.Modal.getOrCreateInstance(document.getElementById('short_text_modal')).show();
                       }
                   });
           }
@@ -160,7 +159,7 @@
               }
               TableData.push(TableRow);
           }
-          $('#DataPortsTable').dataTable({ "data": TableData });
+          new DataTable('#DataPortsTable', { data: TableData });
       });
 
       /* post a query to the server with Data connectors list */
@@ -178,7 +177,7 @@
               }
               TableData.push(TableRow);
           }
-          $('#DataConnectorsTable').dataTable({"data": TableData });
+          new DataTable('#DataConnectorsTable', { data: TableData });
       });
 
       </script>

@@ -45,6 +45,31 @@ set(CMAKE_CXX_EXTENSIONS OFF) #Eg. -std=c++20 instead of -std=gnu++20
 # to keep the bundled fmt working until spdlog is upgraded to use fmt 11+.
 add_compile_definitions(FMT_CONSTEVAL=)
 
+# Honour CMAKE_BUILD_PARALLEL_LEVEL from the environment, else use logical cores + 2.
+if(DEFINED ENV{CMAKE_BUILD_PARALLEL_LEVEL} AND NOT "$ENV{CMAKE_BUILD_PARALLEL_LEVEL}" STREQUAL "")
+	set(ODC_BUILD_PARALLEL_LEVEL "$ENV{CMAKE_BUILD_PARALLEL_LEVEL}")
+else()
+	cmake_host_system_information(RESULT _odc_cores QUERY NUMBER_OF_LOGICAL_CORES)
+	math(EXPR ODC_BUILD_PARALLEL_LEVEL "${_odc_cores} + 2")
+endif()
+message(STATUS "Nested dependency builds will use --parallel ${ODC_BUILD_PARALLEL_LEVEL}")
+
+# Optional compiler launcher (ccache/sccache). No-op when not installed.
+option(USE_COMPILER_LAUNCHER "Use ccache/sccache as compiler launcher if found" OFF)
+if(USE_COMPILER_LAUNCHER)
+	find_program(_odc_compiler_launcher NAMES ccache sccache)
+	if(_odc_compiler_launcher)
+		set(CMAKE_CXX_COMPILER_LAUNCHER "${_odc_compiler_launcher}")
+		set(CMAKE_C_COMPILER_LAUNCHER "${_odc_compiler_launcher}")
+		message(STATUS "Using compiler launcher: ${_odc_compiler_launcher}")
+	else()
+		message(STATUS "No ccache/sccache found - building without compiler launcher")
+	endif()
+endif()
+
+# Precompiled header helpers
+include(Code/cmake/pch.cmake)
+
 #macro for resolving chain of symlinks into a list
 include(Code/cmake/file_w_symlinks.cmake)
 
@@ -84,6 +109,7 @@ set(MODBUSPORT OFF CACHE BOOL "Build Modbus Port")
 set(SIMPORT OFF CACHE BOOL "Build Simulation Port")
 set(MD3PORT OFF CACHE BOOL "Build MD3 Port")
 set(CBPORT OFF CACHE BOOL "Build Conitel-Baker Port")
+set(ICCPPORT OFF CACHE BOOL "Build ICCP (TASE.2) Port")
 set(FILETRANSFERPORT OFF CACHE BOOL "Build File Transfer Port")
 set(LUAPORT OFF CACHE BOOL "Build Lua Port")
 set(KAFKAPORT OFF CACHE BOOL "Build Kafka Port")
@@ -107,6 +133,7 @@ if(FULL)
 	set(SIMPORT ON CACHE BOOL "Build Simulation Port" FORCE)
 	set(MD3PORT ON CACHE BOOL "Build MD3 Port" FORCE)
 	set(CBPORT ON CACHE BOOL "Build Conitel-Baker Port" FORCE)
+	set(ICCPPORT ON CACHE BOOL "Build ICCP (TASE.2) Port" FORCE)
 	set(FILETRANSFERPORT ON CACHE BOOL "Build File Transfer Port" FORCE)
 	set(LUAPORT ON CACHE BOOL "Build Lua Port" FORCE)
 	set(KAFKAPORT ON CACHE BOOL "Build Kafka Port" FORCE)
@@ -129,7 +156,8 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON) #allows the creation of solution fo
 # Platform configuration
 if(WIN32)
 	# for ASIO
-	add_definitions(-D_WIN32_WINNT=0x0502)	
+	# Windows 10 minimum: SQLite (Vista+) needs more than XP's API level, and Python 3.13, Go 1.21 and the current MSVC runtime need Windows 10
+	add_definitions(-D_WIN32_WINNT=0x0A00)
 	add_definitions(-DASIO_HAS_STD_SYSTEM_ERROR)
 	add_definitions(-DVC_EXTRALEAN)
 	add_definitions(-DWIN32_LEAN_AND_MEAN)
@@ -198,7 +226,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "MSVC")
 		# If you dont want the ZERO_CHECK project in VS have the following line enabled.
 		set(CMAKE_SUPPRESS_REGENERATION true)
 	endif()
-	set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /W3 /MP /Zc:rvalueCast")
+	set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /W3 /Zc:rvalueCast")
+	if(CMAKE_GENERATOR MATCHES "Visual Studio")
+		set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /MP")
+	endif()
 	# tell asio to only compile once (where <asio/impl/src.hpp> is included)
 	# use CXX_FLAGS (instead of add_definitions) so we can use it for external libraries too
 	set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /DASIO_SEPARATE_COMPILATION")
@@ -218,27 +249,6 @@ else()
 		#--no-gnu-unique is required for true dynamic loading and unloading of shared libs
 		set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} --no-gnu-unique")
 		set(FS "stdc++fs")
-		#now some trickery to see which glibc
-		execute_process(
-			COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=libc.so.6
-			OUTPUT_VARIABLE libc_file
-			OUTPUT_STRIP_TRAILING_WHITESPACE
-		)
-		execute_process(
-			COMMAND ${libc_file} --version
-			OUTPUT_VARIABLE glibc_version_str
-			OUTPUT_STRIP_TRAILING_WHITESPACE
-		)
-		if(glibc_version_str)
-			message("libc.so.6 --version :")
-			message("${glibc_version_str}")
-			string(REGEX MATCH "2\\.[0-9][0-9]" glibc_version ${glibc_version_str})
-			message("Matched version: ${glibc_version}")
-			if(glibc_version LESS 2.17)
-				message("linking realtime lib for old libc")
-				set(RT "rt")
-			endif()
-		endif()
 	endif()
 	set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -pedantic")
 	if(NOT APPLE)
@@ -361,6 +371,30 @@ function(_apply_guard target)
     $<$<CXX_COMPILER_ID:MSVC>:/FI${CMAKE_SOURCE_DIR}/include/opendatacon/asio_direct_include_guard.h>
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-include ${CMAKE_SOURCE_DIR}/include/opendatacon/asio_direct_include_guard.h>
   )
+  # Optional NO_PCH second argument
+  if(NOT ARGV1 STREQUAL "NO_PCH")
+    odc_apply_common_pch(${target})
+  endif()
+endfunction()
+
+function(_odc_test_log_level_args outvar)
+  set(_args "")
+  if(NOT "$ENV{LOG_LVL}" STREQUAL "")
+    list(APPEND _args "$ENV{LOG_LVL}")
+  endif()
+  #-w NoTests: a filter that matches nothing is a failure, not a pass
+  list(APPEND _args -d yes -w NoTests)
+  set(${outvar} ${_args} PARENT_SCOPE)
+endfunction()
+
+option(ODC_TEST_FROM_INSTALL_TREE "Run ctest against the installed binaries instead of the build tree (requires cmake --install to have run first)" OFF)
+
+function(_odc_test_command name outvar)
+  if(ODC_TEST_FROM_INSTALL_TREE)
+    set(${outvar} "${CMAKE_INSTALL_PREFIX}/${INSTALLDIR_BINS}/$<TARGET_FILE_NAME:${name}>" PARENT_SCOPE)
+  else()
+    set(${outvar} "${name}" PARENT_SCOPE)
+  endif()
 endfunction()
 
 function(add_port_library name)
@@ -391,7 +425,10 @@ function(add_test_executable name)
   _apply_guard(${name})
   install(TARGETS ${name} RUNTIME DESTINATION ${INSTALLDIR_BINS})
   set_target_properties(${name} PROPERTIES FOLDER tests)
-  add_test(NAME CTEST_${name} COMMAND ${name})
+  _odc_test_log_level_args(_odc_test_args)
+  _odc_test_command(${name} _odc_test_cmd)
+  add_test(NAME CTEST_${name} COMMAND "${_odc_test_cmd}" ${_odc_test_args})
+  set_tests_properties(CTEST_${name} PROPERTIES TIMEOUT 1200)
 endfunction()
 
 message("add subdir JSON")
@@ -402,15 +439,16 @@ message("add subdir CAPI")
 add_subdirectory(Code/Libs/CAPI)
 message("add subdir Spawn")
 add_subdirectory(Code/opendatacon/Spawn)
+#Simple-Web-Server: the web UI, the Python and sim ports, and the Lua wrappers (odc.HTTPServer; LuaWrappers is shared by every Lua option)
+if(WEBUI OR PYPORT OR SIMPORT OR LUAPORT OR LUATRANSFORM OR LUALOGSINK OR LUAUICOMMANDER)
+	message("add subdir SimpleWebServer")
+	add_subdirectory(Code/Libs/SimpleWebServer)
+endif()
 if(LUAPORT OR LUATRANSFORM OR LUALOGSINK OR LUAUICOMMANDER)
 	message("add subdir Lua")
 	add_subdirectory(Code/Libs/Lua)
 	message("add subdir LuaWrappers")
 	add_subdirectory(Code/Libs/LuaWrappers)
-endif()
-if(WEBUI OR PYPORT OR SIMPORT)
-	message("add subdir SimpleWebServer")
-	add_subdirectory(Code/Libs/SimpleWebServer)
 endif()
 if(PYPORT OR SIMPORT)
 	message("add subdir HTTP")
@@ -462,6 +500,10 @@ if(CBPORT)
 	message("add subdir CBPort")
 	add_subdirectory(Code/Ports/CBPort)
 endif()
+if(ICCPPORT)
+	message("add subdir ICCPPort")
+	add_subdirectory(Code/Ports/ICCPPort)
+endif()
 if(FILETRANSFERPORT)
 	message("add subdir FileTransferPort")
 	add_subdirectory(Code/Ports/FileTransferPort)
@@ -471,6 +513,9 @@ if(LUAPORT)
 	add_subdirectory(Code/Ports/LuaPort)
 endif()
 if(KAFKAPORT)
+	if(NOT TARGET LuaWrappers)
+		message(STATUS "KafkaPort: Lua translation won't be available, because LuaWrappers isn't being built. Enable a Lua option (eg. LUAPORT) to get it.")
+	endif()
 	message("add subdir KafkaPort")
 	add_subdirectory(Code/Ports/KafkaPort)
 endif()

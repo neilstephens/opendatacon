@@ -26,6 +26,7 @@
 
 #include "CAPI/C_UI.h"
 #include "C_Internal.h"
+#include "CAPI/C_Version.h"
 
 namespace odc
 {
@@ -34,8 +35,11 @@ std::unordered_map<void*, C_UI*> C_UI_instances;
 
 C_UI::C_UI(const std::string& aType, const std::string& aName,
 	const std::string& aConfFilename,
-	const Json::Value& aConfOverrides, module_ptr lib_handle):
+	const Json::Value& aConfOverrides, module_ptr lib_handle,
+	const std::string& aLoggerName):
 	Type(aType),
+	ModuleLog(aLoggerName.empty() ? aType : aLoggerName),
+	ModuleVersion(aLoggerName.empty() ? aType : aLoggerName),
 	c_inst(nullptr),
 	p_create(nullptr), p_destroy(nullptr),
 	p_build(nullptr), p_enable(nullptr), p_disable(nullptr)
@@ -48,10 +52,10 @@ C_UI::C_UI(const std::string& aType, const std::string& aName,
 			log->error("C_UI '{}': missing C API version symbol", aName);
 		throw std::runtime_error("C_UI missing C API version symbol");
 	}
-	if(std::string(c_api_version()) != ODC_C_API_VERSION)
+	if(!odc::CAPIVersionCompatible(c_api_version()))
 	{
 		if(auto log = odc::spdlog_get("opendatacon"))
-			log->error("C_UI '{}': C API version mismatch (expected {}, got {})", aName, ODC_C_API_VERSION, c_api_version());
+			log->error("C_UI '{}': C API version mismatch (host is {}, library is {})", aName, ODC_C_API_VERSION, c_api_version());
 		throw std::runtime_error("C_UI C API version mismatch");
 	}
 
@@ -87,6 +91,7 @@ C_UI::C_UI(const std::string& aType, const std::string& aName,
 
 	c_inst = p_create(aName.c_str(), aConfFilename.c_str(), overrides_str.c_str());
 	C_UI_instances[c_inst] = this;
+	ModuleVersion.Read(lib_handle);
 }
 
 C_UI::~C_UI()
@@ -124,15 +129,13 @@ void C_UI::Disable_()
 
 void C_UI::Log(uint8_t level, const std::string& msg)
 {
-	if(auto log = odc::spdlog_get(Type))
+	if(auto log = ModuleLog.GetLog())
 		log->log(static_cast<spdlog::level::level_enum>(level), "{}", msg);
 }
 
 bool C_UI::ShouldLog(uint8_t level) const
 {
-	if(auto log = odc::spdlog_get(Type))
-		return log->should_log(static_cast<spdlog::level::level_enum>(level));
-	return false;
+	return ModuleLog.ShouldLog(static_cast<spdlog::level::level_enum>(level));
 }
 
 } // namespace odc

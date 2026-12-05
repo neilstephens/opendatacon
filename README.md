@@ -74,7 +74,7 @@
         * OS: Operating System - either Linux, Darwin (for OSX), or Windows
         * Arch: Architecture - processor family, bits and/or extensions - x86/i386, x64/x86_64/AMD64, arm(hf|el) etc.
         * OS_ver: target platform details - this doesn't have to match your system exactly because most dependencies are bundled.
-            * el7: for Linux systems with older system libraries (glibc), like RHEL/CentOS/OEL 7
+            * el9: RHEL 9 and compatible (the oldest supported Linux)
             * rpi: Raspbian linux
             * version numbers for OSX and Windows system/SDK.
 
@@ -107,7 +107,10 @@ opendatacon uses the CMake build system.
 
 ### Build system requirements
 
-*   Modern C++17 compiler (currently developed under msvc, g++ and clang)
+*   CMake 3.21+
+*   Modern C++20 compiler (currently developed under msvc, g++ and clang)
+*   OpenSSL 3.0+ development files (needed for TLS, Kafka; `FULL=ON`)
+*   Go 1.21+ (GoModbusPort), Python 3 development files (PyPort, deprecated), libmodbus (ModbusPort)
 
 ### Dependencies
 
@@ -123,6 +126,8 @@ Plugin specific dependencies:
     * default cmake config will auto download and build
 * WebUI: https://gitlab.com/eidheim/Simple-Web-Server.git
     * default cmake config will auto download and build
+    * When `WEBUI` is enabled, CMake downloads pinned, SHA256-verified browser assets from the npm registry (no npm installation is required). The assets are served locally, not from a CDN. Dependency pins and hashes are maintained in `Code/Plugins/WebUI/web-assets.cmake`, and licenses are installed under `www/vendor/licenses`. The UI uses native searchable multi-select controls rather than a separate select plugin.
+    * To build offline, pre-populate CMake's FetchContent cache or supply extracted packages using `FETCHCONTENT_SOURCE_DIR_ODC_WEBUI_<NAME>`, with names `JQUERY`, `BOOTSTRAP`, `POPPER`, `DATATABLES`, `DATATABLES_STYLE`, `TREEVIEW`, and `ACE`. Source overrides are trusted local inputs and are not hash-verified by CMake. Update versions and archive hashes together, then test all WebUI pages and dynamically loaded editor assets.
 * ModbusPort: libmodbus http://libmodbus.org/
     * available in most linux repos (try install libmodbus-dev or libmodbus-devel)
     * download and build yourself for windows - or search the net for binaries
@@ -137,13 +142,16 @@ Plugin specific dependencies:
 * WEBUI - Build the http(s) web user interface
 * DNP3PORT - Build DNP3 Port
 * JSONPORT - Build JSON Port
-* PYPORT - Build Python Port
+* PYPORT - Build Python Port (deprecated: use the Lua port)
 * MODBUSPORT - Build Modbus Port
 * SIMPORT - Build Simulation Port
 * MD3PORT - Build MD3 Port
 * CBPORT - Build Conitel-Baker Port
+* ICCPPORT - Build ICCP (TASE.2) Port
 * FILETRANSFERPORT - Build File Transfer Port
 * LUAPORT - Build Lua Port
+* KAFKAPORT - Build Kafka Port
+* GOMODBUSPORT - Build Go Modbus Port
 * LUATRANSFORM - Build Lua Transform
 * LUALOGSINK - Build Lua log sink plugin
 * LUAUICOMMANDER - Build Lua UI command script plugin
@@ -180,7 +188,7 @@ cmake . "-Bbuild-xcode" -G "Xcode" "-DFULL=ON"
 #### Visual Studio build and install
 The following demonstrates some custom dependency paths
 ```
-cmake -B D:\odc\build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=D:\odc/build/install -G"Visual Studio 17 2022" -Ax64 -DCMAKE_CONFIGURATION_TYPES=Release -DMODBUS_HOME=c:\libmodbus\windows64 -DPYTHON_HOME=C:\Python\3.7.9\x64  -DFULL=ON
+cmake -B D:\odc\build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=D:\odc/build/install -G"Visual Studio 17 2022" -Ax64 -DCMAKE_CONFIGURATION_TYPES=Release -DMODBUS_HOME=c:\libmodbus\windows64 -DPYTHON_HOME=C:\Python\3.x\x64  -DFULL=ON
 ```
 
 #### Ubuntu build and install using Makefiles
@@ -234,12 +242,14 @@ Ports are the interface between opendatacon and the outside world. A Port transl
 *   Conitel Master and Outstation ports
 *   MD3 Master and Outstation ports
 *   File transfer port
-*   Python port (deprecated in favour of Lua port below)
+*   Python port - **DEPRECATED**. Still supported for legacy applications, but receives only critical fixes and may be removed in a future release. Use the Lua port (below) for new work
 *   Kafka producer and consumer ports
 *   GoModbus client and server ports (via C API)
+*   ICCP client and server ports (IEC 60870-6 TASE.2); see [ICCPPort documentation](Code/Ports/ICCPPort/README.md)
 *   Lua port
     * Lua port allows custom run-time port implementations
     * See the ExampleConfig directory to see how you can write your own port in Lua
+    * Lua scripts (ports, transforms, log sinks and UI command scripts) can talk to the network: TCP and TLS sockets, an HTTP(S) server and client. See [Network objects for Lua scripts](Code/Libs/LuaWrappers/README.md), and its `NetEnabled` setting for which scripts get them
 
 Apart from custom run-time implementations in Lua, native ports can be implemented via the C API if compiling separately (and dropped into the plugin dir), or developed in-tree in C++ (compiled with opendatacon for C++ ABI compatibility). 
 
@@ -249,13 +259,13 @@ Connectors are simply a 'container' structure for logically delineating grouping
 
 #### Connections
 
-Connections simply open a bi-directional data path between two ports, by subscribing to two ports and routing data between them.
+Connections simply open a bi-directional data path between two ports (or two connectors, or a port and a connector), by subscribing to both and routing data between them. A connection can also be restricted to events from particular sources.
 
 #### Transforms
 
 Transforms filter and transform data on entry to a Connector (ie. they're uni-directional), for a single source of data (sending port). They can be thought of as a subscription filter. For example, a transform could be implemented to add timestamps to untimestamped data, or deadband or throttle a data stream.
 
-Custom Transforms can be implemented in Lua (see example configs in the repo)
+Custom Transforms can be implemented in Lua (see example configs in the repo). A Lua transform can use the network objects too: see [Network objects for Lua scripts](Code/Libs/LuaWrappers/README.md).
 
 ### Plugins
 
@@ -416,7 +426,52 @@ Here are the available keys for configuration of a connection in opendatacon. An
 | Key | Value Type | Description | Mandatory | Default Value |
 |-----|------------|-------------|-----------|---------------|
 | "Name" | string | <span>The name of the connection. This needs to be a unique identifier.</span> | Yes | N/A |
-| "Port1" and <span>"Port2"</span> | string | The names of the ports that the connection routes between. Notice that there isn't a 'from' or 'to' port, because a connection is bidirectional. | Yes | N/A |
+| "Port1" and <span>"Port2"</span> | string | The names of the ports (or connectors - see below) that the connection routes between. Notice that there isn't a 'from' or 'to' port, because a connection is bidirectional. | Yes | N/A |
+| "EventSourceRestriction" | string or array of strings | Restricts the events routed over this connection to those whose `SourcePort` (evaluated after any transforms) matches one of the given values. Events originating from Port1 or Port2 themselves always pass, including connection state events. If omitted, all events are routed. See below. | No | Not restricted |
+
+#### Routing one port's events to many ports by source
+
+A single port that produces events for many devices (for example a Kafka consumer) can be connected to a separate port per device, within one connector. Each connection uses "EventSourceRestriction" to select the events for its device by `SourcePort`, which the producing port must set per device.
+
+```json
+{
+	"Connections" :
+	[
+		{ "Name" : "devA", "Port1" : "Kafka", "Port2" : "DNP3_A", "EventSourceRestriction" : ["deviceA"] },
+		{ "Name" : "devB", "Port1" : "Kafka", "Port2" : "DNP3_B", "EventSourceRestriction" : "deviceB" }
+	]
+}
+```
+
+Notes:
+* The restriction applies in both directions, with one list. For events sent by a port, a `SourcePort` equal to that port's own name always matches. So in the example, events from `DNP3_A` with `SourcePort` of `DNP3_A` or `deviceA` reach `Kafka`, but events with any other `SourcePort` do not.
+* Because events from a port with its own name as `SourcePort` reach every restricted connection of that port, a producer that leaves `SourcePort` unassigned will send those events to all of them. The Kafka consumer port sets an empty `SourcePort` to its own name.
+* The restriction is evaluated after the sender's transforms, so a transform that changes `SourcePort` changes the routing. Transforms are per sender, not per connection.
+* An event that matches no connection is dropped and the status callback is called with `UNDEFINED`.
+* If the same two ports also have an unrestricted connection, the unrestricted connection takes precedence: events are delivered once.
+
+#### Connecting connectors to each other
+
+"Port1" and "Port2" can also name another connector, so connectors can be composed. For example, a fan-out connector can route by `SourcePort` to a connector per device, and each device connector can have its own transforms:
+
+```
+Kafka <-> Fanout <-> DevA [IndexOffset] <-> DNP3_A
+                 <-> DevB [IndexOffset] <-> DNP3_B
+```
+
+```json
+{ "Name" : "Fanout", "Connections" : [
+	{ "Name" : "toA", "Port1" : "Kafka", "Port2" : "DevA", "EventSourceRestriction" : ["deviceA", "DNP3_A"] },
+	{ "Name" : "toB", "Port1" : "Kafka", "Port2" : "DevB", "EventSourceRestriction" : ["deviceB", "DNP3_B"] } ] }
+{ "Name" : "DevA", "Connections" : [ { "Name" : "A", "Port1" : "Fanout", "Port2" : "DNP3_A" } ],
+	"Transforms" : [ { "Type" : "IndexOffset", "Sender" : "Fanout", "Parameters" : { "Offset" : 100 } } ] }
+```
+
+Notes:
+* A connector sees the connector that sent an event as the event's sender, so its connections and transforms refer to that connector by name (`"Sender" : "Fanout"` above).
+* The implied `EventSourceRestriction` rule applies at each connector. Events coming back from `DNP3_A` reach `Fanout` from sender `DevA`, but keep their `SourcePort` of `DNP3_A`. So `DNP3_A` has to be listed in the restriction on the `Fanout` connection, as in the example.
+* Connection state is aggregated across connectors: a port is only told that it is no longer in demand when nothing upstream, through any connector, is still connected.
+* Connectors are connected after all of them have been created, so they can refer to each other in any order. Loops of connectors aren't detected: if a loop is intended, the transforms in it have to make sure events eventually stop.
 
 ### Transform configuration
 
@@ -427,7 +482,7 @@ Here are the available keys for configuration of a transform in opendatacon. An 
 | Key | Value Type | Description | Mandatory | Default Value |
 |-----|------------|-------------|-----------|---------------|
 | "Type" | string | This defines the specific transform implementation to use. Built-in transform types are "IndexOffset", "IndexMap", "Threshold", "Rand", "RateLimit", "LogicInv", "BlackHole", and "AnalogScaling". Additional transform types can be loaded from shared libraries. | Yes | N/A |
-| "Sender" | string | This should be set to the name of the port that the transform applies to. Any connections in the same connector as the transform, will route data from the specified sender to the transform before routing to the opposite port. | Yes | N/A |
+| "Sender" | string or array of strings | This should be set to the name of the port (or connector) that the transform applies to, or a list of them. Any connections in the same connector as the transform, will route data from the specified sender to the transform before routing to the opposite port. Anything other than strings is an error, and the transform is skipped. | Yes | N/A |
 | "Parameters" | value | JSON value to pass to the transform for implementation specific configuration. |
 | "Library" | string | The base name of the library containing the <span>transform</span> implementation. This is required if the library contains multiple <span>transform</span> implementations, and hence can't be derived from the <span>transform</span> type. Eg. By default the library base name is assumed to be "Type"Transform. | No | Derived from "Type" |
 
@@ -494,6 +549,46 @@ ExampleConfig/SelfDocumentingLuaPort/
 ```
 ExampleConfig/LuaTransform_n_CommandScript/
 ```
+Each kind of Lua script can also talk to the network (TCP, TLS, HTTP and HTTPS), as its `NetEnabled` setting allows: see [Network objects for Lua scripts](Code/Libs/LuaWrappers/README.md).
+
+### Transform UI queries
+
+The `DataConnectors` responder offers `TransformList`, `TransformConfiguration`, `TransformCurrentState`, `TransformStatistics`, and `TransformStatus`. Select the connector as the usual target, then supply the transform name as the next positional argument. For example:
+
+```
+DataConnectors TransformList MyConnector
+DataConnectors TransformCurrentState MyConnector MyTransform
+DataConnectors TransformStatus MyConnector MyTransform
+DataConnectors TransformConfiguration MyConnector #0
+```
+
+The list is in configuration order and includes each instantiated transform's name, type, sender(s), and zero-based index in the connector's `Transforms` array. A transform shared by multiple senders appears once. If names repeat within a connector, use `#<index>`; names need not be unique across connectors. Encode `#` as `%23` in a URL. Named API parameters can instead use `Target` and `Transform`, or `Target` and `TransformIndex` (a decimal index without `#`). `TransformConfiguration` includes the configured entry and the transform's parameters. State, statistics, and status are JSON null when not provided by a transform. C++ transform authors can override the corresponding getters; they must make their results safe to read concurrently with event processing.
+
+A LuaTransform can provide current state for these queries by defining `GetCurrentState()`:
+
+```lua
+local count = 0
+function Event(event, allow)
+    count = count + 1
+    allow(event)
+end
+function GetCurrentState()
+    return { events = count, status = "running" }
+end
+function GetStatistics()
+    return { events = count }
+end
+function GetStatus()
+    return { status = "running" }
+end
+```
+
+The host calls `GetCurrentState()`, `GetStatistics()`, and `GetStatus()` on the transform's Lua strand. Each function is optional; if it is missing or errors, its query returns JSON null. A queued call that doesn't finish within 100 ms also returns null, although a call dispatched inline can take longer. Return values use the same Lua-to-JSON conversions as `odc.EncodeJSON`: for example, `"Json::nullValue"` represents JSON null, `nil` becomes the string `"LUA_TNIL"`, and unsupported Lua values are represented by descriptive strings. Mixed or sparse tables become objects; empty tables are objects. Table nesting is limited to 128 levels by default; deeper tables, including cycles, are replaced with the string `"ERROR_MAX_DEPTH"`.
+
+`odc.EncodeJSON(value, maxDepth)` also accepts an optional non-negative integer depth limit. The root table counts as level 1; with a limit of 0, even the root table is pruned. Invalid limits use the default of 128. Publish only information intended for UI consumers; configuration and state may be visible through enabled UIs.
+
+Changing the C++ `Transform` base class changes its ABI: rebuild externally compiled C++ transform libraries against the updated headers. C API transforms do not need a new C API to use the default queries.
+
 ### DNP3 Port Library
 
 #### Features
@@ -823,6 +918,48 @@ The null port is simply created as follows:
 }
 ```
 
+## Datetime helpers
+
+Timestamps are unsigned Unix epoch milliseconds. Existing C++ calls and Lua calls without an options table use local time and the format `%Y-%m-%d %H:%M:%S.%e`, where `%e` means milliseconds.
+
+Lua accepts an optional third boolean: `true` selects UTC; omitted or `false` selects local time.
+
+New C++ `DateTimeOptions`, Lua options tables and C API 1.2 `C_DateTimeOptions` default to UTC and RFC 3339, for example `2026-07-15T12:34:56.123+00:00`. The default parser also accepts `Z`.
+
+Custom chrono patterns include `%F` (date), `%T` (time), `%z`/`%Ez` (offset) and `%Z` (abbreviation); in chrono patterns `%e` is the day of the month. See the [chrono format reference](https://en.cppreference.com/w/cpp/chrono/parse) for additional directives.
+
+Options specify `zone` (`UTC`, `local`, an IANA name or a fixed offset such as `+05:45`), `format`, `style` (`chrono` or `legacy`) and `ambiguous` (`reject`, `earliest` or `latest`).
+
+`DateTimeOptions` is configured per port. To share the same settings across ports, put them in a common file and reference it through each port config's existing `Inherits` list:
+
+`shared-datetime.json`:
+
+```json
+{ "DateTimeOptions": { "Zone": "Australia/Sydney" } }
+```
+
+A port config that reuses it:
+
+```json
+{ "Inherits": ["shared-datetime.json"] }
+```
+
+Per-port options are used for `GetCurrentState()` timestamps in DNP3, JSON, ICCP and SimPort, and GoModbusServer state snapshots; FileTransfer filename and persisted file-modification timestamps; and Kafka translation timestamps. If a port config also defines `DateTimeOptions`, that port's object takes precedence over the inherited object. Existing translation `DateTimeFormat`/`DateTimeIsUTC` and FileTransfer `Filename.Date.Format` behavior remains available when no applicable `DateTimeOptions` is configured. If no options are configured, legacy behavior is unchanged. There is no dataconcentrator-wide datetime default.
+
+Log timestamps are configured separately with each sink's `UTC`/`LOCAL` selector (`LogUTC` and `ConsoleUTC` for the built-in file and console sinks); defaults remain host-local time. Log `Format` remains a spdlog pattern, not a `DateTimeOptions.Format` pattern.
+
+Numeric offsets in input determine the instant; an explicitly selected zone must agree. Nonexistent local times, unresolved ambiguous times, invalid dates and negative epoch results are rejected.
+
+Local time resolution and named zones depend on the host's timezone data. The local zone is the system zone; process-level `TZ` overrides are not guaranteed to be honored. Parsing and formatting use `date.h`; Unix uses system zoneinfo and Windows uses native timezone rules.
+
+```lua
+local text = odc.msSinceEpochToDateTime(ms, {zone = "Australia/Sydney"})
+local ms = odc.msSinceEpoch(text, {zone = "Australia/Sydney"})
+local utc = odc.msSinceEpochToDateTime(ms, nil, true)
+```
+
+Lua returns `nil` on errors. The C API `ms_since_epoch_to_datetime_ex` and `datetime_to_ms_since_epoch_ex` return 0 on success and -1 on failure. Initialize options with `C_DATETIME_OPTIONS_INIT`; NULL options select the defaults.
+
 ## C++ API
 
 ### Port
@@ -878,15 +1015,24 @@ opendatacon detects a library as using the C API if it exports an appropiate ver
 // Function to querie the C API version targeted by the library.
 const char* odc_c_api_version(void);
 ```
-It should simply return the version defined in the API header (ODC_C_API_VERSION) :
+It should simply return the version defined in the API header (ODC_C_API_VERSION):
 ```c
 // All modules targeting the opendatacon C API should implement this:
 const char* odc_c_api_version(void)
 {
-    static const char * ver = ODC_C_API_VERSION;
-    return ver;
+    return ODC_C_API_VERSION;
 }
 ```
+
+This is the **C API ABI version**, not the module's release version. A module may optionally export `odc_module_version()` to have its release version included in the `version` UI command:
+```c
+// Optional; omit this symbol to report the module release version as "unknown".
+const char* odc_module_version(void)
+{
+    return "2.4.1";
+}
+```
+The returned release-version string must remain valid while the library is loaded. The `version` command returns `CAPIModules` as an object mapping each configured library name to its release version. Multiple instances using the same library name appear once. Libraries without the optional symbol remain supported and report `"unknown"`.
 
 ### Port module — required symbols
 
@@ -951,7 +1097,7 @@ void odc_PublishConnectState(void* inst, int state);
 // Valid from odc_port_build() onwards, owned by the framework.
 const char* odc_GetConfigJSON(void* inst);
 
-// Log a message via the module's per-type logger (works for ports,
+// Log a message via the module's per-library logger (works for ports,
 // transforms, and UIs). level: C_LOG_LEVEL_TRACE (0) through C_LOG_LEVEL_OFF (6).
 void odc_Log(void* inst, uint8_t level, const char* message);
 
@@ -990,7 +1136,7 @@ void odc_cancelTimer(void* timer_handle);
 
 By default, the framework derives the library filename from the port type: `"Type" + "Port"`. For a port with `"Type": "MyCustom"`, it loads `libMyCustomPort.so` (or `.dylib`/`.dll`). This can be overridden with the `"Library"` config key, in which case the library may implement multiple types.
 
-A logger is created per type using the same name (`"MyCustomPort"`). Use `odc_Log()` (or the `odc_LogTrace`/`Debug`/`Info`/`Warn`/`Error`/`Critical` convenience macros) from your C code to write to it. Check `odc_ShouldLog()` to avoid expensive string formatting when logging is disabled. The same `odc_Log()` and `odc_ShouldLog()` functions work for all three module types (ports, transforms, UIs). For ports the logger name is `Type + "Port"`; for transforms and UIs it is just `Type` (no suffix).
+A logger is created per library, named after the library (the same convention as the native C++ ports, eg. `DNP3Port`). So the port above logs to `"MyCustomPort"`, and a library loaded with `"Library": "GoModbusPort"` logs to `"GoModbusPort"` for all of its types. For transforms the default library name is `Type + "Transform"`, and for UI plugins it's `Type`. Messages are prefixed with the port or transform instance name. Use `odc_Log()` (or the `odc_LogTrace`/`Debug`/`Info`/`Warn`/`Error`/`Critical` convenience macros) from your C code to write to it. Check `odc_ShouldLog()` to avoid expensive string formatting when logging is disabled. The same `odc_Log()` and `odc_ShouldLog()` functions work for all three module types (ports, transforms, UIs).
 
 ### Template / quick-start
 

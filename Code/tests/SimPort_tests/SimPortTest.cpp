@@ -28,6 +28,7 @@
 #include "../ThreadPool.h"
 #include <catch.hpp>
 #include <opendatacon/spdlog.h>
+#include <opendatacon/util.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <array>
 #include <random>
@@ -50,7 +51,6 @@ const std::vector<std::vector<ControlCode>> CODES = {
 };
 const std::vector<std::size_t> ANALOG_INDEXES = {0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 110, 120, 1110, 1293, 119201, 118281, 1782718, 19281919};
 const std::vector<std::size_t> BINARY_INDEXES = {0, 1, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15};
-
 
 /*
   function     : GetTestConfigJSON
@@ -275,6 +275,17 @@ inline ParamCollection BuildParams(const std::string& a,
 	return params;
 }
 
+inline bool WaitForEnabled(const std::shared_ptr<DataPort>& sim_port, const size_t timeout_ms = 20000)
+{
+	unsigned int count = 0;
+	while(!sim_port->Enabled() && count < timeout_ms)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		count++;
+	}
+	return sim_port->Enabled();
+}
+
 /*
   function     : SendEvent
   description  : this function will send the event to simulator
@@ -447,6 +458,55 @@ inline std::set<double> PollPointValues(const std::shared_ptr<DataPort>& sim_por
 }
 
 /*
+  function     : WaitForValue
+  description  : this function waits for a point's current value to become 'expected'
+  param        : sim_port, the port to sample
+  param        : payload_key, "AnalogPayload" or "BinaryPayload"
+  param        : index, point index
+  param        : expected, the value to wait for
+  param        : timeout, how long to wait
+  return       : bool, whether the value was seen
+*/
+inline bool WaitForValue(const std::shared_ptr<DataPort>& sim_port, const std::string& payload_key,
+	std::size_t index, double expected, std::chrono::milliseconds timeout = std::chrono::milliseconds(20000))
+{
+	auto end = std::chrono::steady_clock::now() + timeout;
+	do
+	{
+		if(std::stod(sim_port->GetCurrentState()[payload_key][std::to_string(index)].asString()) == expected)
+			return true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	while(std::chrono::steady_clock::now() < end);
+	return false;
+}
+
+/*
+  function     : PollPointValuesUntil
+  description  : this function samples a point's current value at regular intervals until it
+                 reaches 'final_value' (or the timeout), and returns the set of distinct values observed
+  param        : sim_port, the port to sample
+  param        : payload_key, "AnalogPayload" or "BinaryPayload"
+  param        : index, point index
+  param        : final_value, the value to stop at
+  param        : timeout, the longest to sample for
+  return       : std::set<double>, the distinct values observed
+*/
+inline std::set<double> PollPointValuesUntil(const std::shared_ptr<DataPort>& sim_port, const std::string& payload_key,
+	std::size_t index, double final_value, std::chrono::milliseconds timeout = std::chrono::milliseconds(10000))
+{
+	std::set<double> seen;
+	auto end = std::chrono::steady_clock::now() + timeout;
+	do
+	{
+		seen.insert(std::stod(sim_port->GetCurrentState()[payload_key][std::to_string(index)].asString()));
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	while(seen.find(final_value) == seen.end() && std::chrono::steady_clock::now() < end);
+	return seen;
+}
+
+/*
   function     : ContainsAll
   description  : this function checks every value in 'expected' was observed in 'seen' -
                  used instead of exact equality since polling can also catch transient
@@ -551,10 +611,7 @@ TEST_CASE("TestForcedPoint")
 		ThreadPool thread_pool(1);
 
 		sim_port->Enable();
-		while(!sim_port->Enabled())
-			;
-		//give some time for PortUp() to finish
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		REQUIRE(WaitForEnabled(sim_port));
 
 		const IUIResponder* resp = std::get<1>(sim_port->GetUIResponder());
 		const ParamCollection params = BuildParams("Analog", "0", "12345.6789");
@@ -595,8 +652,7 @@ TEST_CASE("TestReleasePoint")
 		ThreadPool thread_pool(1);
 
 		sim_port->Enable();
-		while(!sim_port->Enabled())
-			;
+		REQUIRE(WaitForEnabled(sim_port));
 
 		const IUIResponder* resp = std::get<1>(sim_port->GetUIResponder());
 		const ParamCollection params = BuildParams("Analog", "0", "");
@@ -636,10 +692,7 @@ TEST_CASE("TestAnalogEventToAll")
 		ThreadPool thread_pool(1);
 
 		sim_port->Enable();
-		while(!sim_port->Enabled())
-			;
-		//give some time for PortUp() to finish
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		REQUIRE(WaitForEnabled(sim_port));
 
 		const IUIResponder* resp = std::get<1>(sim_port->GetUIResponder());
 		const ParamCollection params = BuildParams("Analog", ".*", "12345.6789");
@@ -681,10 +734,7 @@ TEST_CASE("TestBinaryEventToAll")
 		ThreadPool thread_pool(1);
 
 		sim_port->Enable();
-		while(!sim_port->Enabled())
-			;
-		//give some time for PortUp() to finish
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		REQUIRE(WaitForEnabled(sim_port));
 
 		const IUIResponder* resp = std::get<1>(sim_port->GetUIResponder());
 		const ParamCollection params = BuildParams("Binary", ".*", "1");
@@ -726,10 +776,7 @@ TEST_CASE("TestBinaryEventQuality")
 		ThreadPool thread_pool(1);
 
 		sim_port->Enable();
-		while(!sim_port->Enabled())
-			;
-		//give some time for PortUp() to finish
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		REQUIRE(WaitForEnabled(sim_port));
 
 		const IUIResponder* resp = std::get<1>(sim_port->GetUIResponder());
 		const ParamCollection params = BuildParams("Binary", ".*", "1");
@@ -771,10 +818,7 @@ TEST_CASE("TestAnalogEventQuality")
 		ThreadPool thread_pool(1);
 
 		sim_port->Enable();
-		while(!sim_port->Enabled())
-			;
-		//give some time for PortUp() to finish
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		REQUIRE(WaitForEnabled(sim_port));
 
 		const IUIResponder* resp = std::get<1>(sim_port->GetUIResponder());
 		const ParamCollection params = BuildParams("Binary", ".*", "1");
@@ -816,10 +860,7 @@ TEST_CASE("TestBinaryEventTimestamp")
 		ThreadPool thread_pool(1);
 
 		sim_port->Enable();
-		while(!sim_port->Enabled())
-			;
-		//give some time for PortUp() to finish
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		REQUIRE(WaitForEnabled(sim_port));
 
 		const IUIResponder* resp = std::get<1>(sim_port->GetUIResponder());
 
@@ -877,10 +918,7 @@ TEST_CASE("TestAnalogEventTimestamp")
 		ThreadPool thread_pool(1);
 
 		sim_port->Enable();
-		while(!sim_port->Enabled())
-			;
-		//give some time for PortUp() to finish
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		REQUIRE(WaitForEnabled(sim_port));
 
 		const IUIResponder* resp = std::get<1>(sim_port->GetUIResponder());
 
@@ -904,6 +942,48 @@ TEST_CASE("TestAnalogEventTimestamp")
 			CAPTURE(before_time,evt_time,after_time);
 			CHECK((evt_time == before_time || evt_time == after_time));
 		}
+		sim_port->Disable();
+	}
+
+	UnLoadModule(port_lib);
+	TestTearDown();
+}
+
+TEST_CASE("TestSimPortDateTimeOptions")
+{
+	TestSetup();
+	const auto port_lib = LoadModule(GetLibFileName("SimPort"));
+	REQUIRE(port_lib);
+
+	{
+		newptr new_sim = GetPortCreator(port_lib, "Sim");
+		REQUIRE(new_sim);
+		delptr delete_sim = GetPortDestroyer(port_lib, "Sim");
+		REQUIRE(delete_sim);
+
+		auto config = GetTestConfigJSON();
+		config["DateTimeOptions"]["Zone"] = "Australia/Sydney";
+		auto sim_port = std::shared_ptr<DataPort>(new_sim("OutstationUnderTest", "", config), delete_sim);
+		sim_port->Build();
+
+		ThreadPool thread_pool(1);
+		sim_port->Enable();
+		REQUIRE(WaitForEnabled(sim_port));
+
+		const IUIResponder* resp = std::get<1>(sim_port->GetUIResponder());
+		auto params = BuildParams("Binary", "0", "1");
+		params["4"] = "1712417400000";
+		Json::Value result = resp->ExecuteCommand("SendEvent", params);
+		CHECK(result["RESULT"].asString() == "Success");
+		CHECK(sim_port->GetCurrentState()["BinaryTimestamp"]["0"].asString() ==
+			"2024-04-07T02:30:00.000+11:00");
+
+		params["4"] = "2024-04-07T02:30:00.000+10:00";
+		result = resp->ExecuteCommand("SendEvent", params);
+		CHECK(result["RESULT"].asString() == "Success");
+		CHECK(sim_port->GetCurrentState()["BinaryTimestamp"]["0"].asString() ==
+			"2024-04-07T02:30:00.000+10:00");
+
 		sim_port->Disable();
 	}
 
@@ -2317,12 +2397,11 @@ TEST_CASE("SQLiteDB_EmptyTable")
 		ThreadPool thread_pool(1);
 
 		sim_port->Enable();
-		while(!sim_port->Enabled())
-			;
-		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		REQUIRE(WaitForEnabled(sim_port));
 
 		CHECK(sim_port->Enabled());
-		CHECK(std::stod(sim_port->GetCurrentState()["AnalogPayload"]["500001"].asString()) == 77.0);
+		auto seen = PollPointValues(sim_port, "AnalogPayload", 500001, std::chrono::milliseconds(200));
+		CHECK(seen == std::set<double>{77.0});
 
 		sim_port->Disable();
 	}
@@ -2364,8 +2443,7 @@ TEST_CASE("SQLiteDB_RelativeFirstWraparound")
 		ThreadPool thread_pool(1);
 
 		sim_port->Enable();
-		while(!sim_port->Enabled())
-			;
+		REQUIRE(WaitForEnabled(sim_port));
 
 		//row1 re-appearing after later rows proves at least one wraparound cycle completed.
 		//(the last row before a wrap is re-anchored to "now" with ~zero dwell time, so it's
@@ -2419,14 +2497,102 @@ TEST_CASE("SQLiteDB_RelativeTOD")
 		ThreadPool thread_pool(1);
 
 		sim_port->Enable();
-		while(!sim_port->Enabled())
-			;
+		REQUIRE(WaitForEnabled(sim_port));
 
 		//without FASTFORWARD, all 3 (already past for today) rows fire back-to-back
-		//essentially instantly, then wrap and repeat - poll densely to catch all 3
-		auto seen = PollPointValues(sim_port, "AnalogPayload", 500003, std::chrono::milliseconds(300), std::chrono::milliseconds(1));
+		//essentially instantly (too fast to sample the first two), leaving the last value
+		REQUIRE(WaitForValue(sim_port, "AnalogPayload", 500003, 3.0));
+
+		//then the playback wraps to tomorrow's occurrence, rather than replaying the rows
+		//again with no delay: the value stays put
+		auto seen = PollPointValues(sim_port, "AnalogPayload", 500003, std::chrono::milliseconds(300));
 		CHECK(sim_port->Enabled());
-		CHECK(ContainsAll(seen, {1.0, 2.0, 3.0}));
+		CHECK(seen == std::set<double>{3.0});
+
+		sim_port->Disable();
+	}
+
+	UnLoadModule(port_lib);
+	TestTearDown();
+}
+
+/*
+  function     : DayStartBehind
+  description  : this function returns the "DayStart" UTC offset that makes the day start 'behind_ms'
+                 before the current time (so that the test doesn't depend on when it runs)
+  param        : behind_ms, how long ago the day started
+  return       : std::string, [+-]HH:MM:SS
+*/
+inline std::string DayStartBehind(int64_t behind_ms)
+{
+	constexpr int64_t day_ms = 24*3600*1000;
+	const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+	//the day starts at midnight in the offset, i.e. at UTC time of day == -offset
+	const int64_t start_tod_ms = ((now_ms - behind_ms) % day_ms + day_ms) % day_ms;
+	const int64_t offset_s = -(start_tod_ms/1000);
+	const int64_t abs_s = offset_s < 0 ? -offset_s : offset_s;
+	char buf[16];
+	snprintf(buf, sizeof(buf), "%c%02d:%02d:%02d", offset_s < 0 ? '-' : '+', static_cast<int>(abs_s/3600), static_cast<int>(abs_s/60%60), static_cast<int>(abs_s%60));
+	return buf;
+}
+
+/*
+  function     : TEST_CASE
+  description  : tests the DayStart option of the RELATIVE_TOD modes: the day starts at midnight in the
+                 UTC offset, which decides whether a row is in the past or the future for today
+  param        : SQLiteDB_RelativeTODDayStart, name of the test case
+  return       : NA
+*/
+TEST_CASE("SQLiteDB_RelativeTODDayStart")
+{
+	TestSetup();
+
+	auto port_lib = LoadModule(GetLibFileName("SimPort"));
+	REQUIRE(port_lib);
+
+	{
+		newptr new_sim = GetPortCreator(port_lib, "Sim");
+		REQUIRE(new_sim);
+		delptr delete_sim = GetPortDestroyer(port_lib, "Sim");
+		REQUIRE(delete_sim);
+
+		//one row, whose time of day was 2 hours ago (on an arbitrary earlier date)
+		const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+		const int64_t row_ts = now_ms - 3*24*3600*1000LL - 2*3600*1000LL;
+		auto db_path = SQLiteTestDBPath("relative_tod_day_start");
+		CreateSQLitePlaybackDB(db_path, {
+			{row_ts,5.0,0}
+		});
+
+		Json::Value conf = GetTestConfigJSON();
+		auto point = MakeSQLitePoint(500005, db_path, "select timestamp,value from events order by timestamp asc", "RELATIVE_TOD", 77.0);
+
+		bool expect_played = false;
+		SECTION("the day started after the row's time of day: the row is for the next day, so it hasn't played")
+		{
+			point["SQLite3"]["DayStart"] = DayStartBehind(1*3600*1000);
+		}
+		SECTION("the day started before the row's time of day: the row is today and in the past, so it plays at once, and not again")
+		{
+			point["SQLite3"]["DayStart"] = DayStartBehind(3*3600*1000);
+			expect_played = true;
+		}
+		conf["Analogs"].append(point);
+
+		auto sim_port = std::shared_ptr<DataPort>(new_sim("OutstationUnderTest", "", conf), delete_sim);
+		sim_port->Build();
+
+		ThreadPool thread_pool(1);
+
+		sim_port->Enable();
+		REQUIRE(WaitForEnabled(sim_port));
+
+		if(expect_played)
+			REQUIRE(WaitForValue(sim_port, "AnalogPayload", 500005, 5.0));
+
+		//(and after playing, the playback waits for tomorrow rather than repeating)
+		auto seen = PollPointValues(sim_port, "AnalogPayload", 500005, std::chrono::milliseconds(300));
+		CHECK(seen == std::set<double>{expect_played ? 5.0 : 77.0});
 
 		sim_port->Disable();
 	}
@@ -2472,8 +2638,7 @@ TEST_CASE("SQLiteDB_RelativeTODFastForwardAllPast")
 		ThreadPool thread_pool(1);
 
 		sim_port->Enable();
-		while(!sim_port->Enabled())
-			;
+		REQUIRE(WaitForEnabled(sim_port));
 
 		//the found event is ~24h in the future, so no crash/hang is the main thing being
 		//verified here - the value should stay at its StartVal for the life of this test
@@ -2525,8 +2690,7 @@ TEST_CASE("SQLiteDB_Absolute")
 		ThreadPool thread_pool(1);
 
 		sim_port->Enable();
-		while(!sim_port->Enabled())
-			;
+		REQUIRE(WaitForEnabled(sim_port));
 
 		//wait for all 3 rows to fire, then confirm it settles on the last one and stays there
 		std::this_thread::sleep_for(std::chrono::milliseconds(400));
@@ -2567,7 +2731,7 @@ TEST_CASE("SQLiteDB_AbsoluteFastForward")
 		CreateSQLitePlaybackDB(db_path, {
 			{static_cast<int64_t>(now)-2000, 1.0, 0},
 			{static_cast<int64_t>(now)-1000, 2.0, 0},
-			{static_cast<int64_t>(now)+150, 3.0, 0}
+			{static_cast<int64_t>(now)+500, 3.0, 0} //(far enough ahead that a slow start can't make it past)
 		});
 
 		Json::Value conf = GetTestConfigJSON();
@@ -2579,12 +2743,11 @@ TEST_CASE("SQLiteDB_AbsoluteFastForward")
 		ThreadPool thread_pool(1);
 
 		sim_port->Enable();
-		while(!sim_port->Enabled())
-			;
+		REQUIRE(WaitForEnabled(sim_port));
 
 		//the two past rows (1.0, 2.0) must never be observed - only the StartVal (0.0)
 		//until the future row (3.0) fires
-		auto seen = PollPointValues(sim_port, "AnalogPayload", 500006, std::chrono::milliseconds(400));
+		auto seen = PollPointValuesUntil(sim_port, "AnalogPayload", 500006, 3.0);
 		CHECK(sim_port->Enabled());
 		CHECK(ContainsAll(seen, {3.0}));
 		CHECK_FALSE(ContainsAll(seen, {1.0}));
@@ -2630,8 +2793,7 @@ TEST_CASE("SQLiteDB_BinaryType")
 		ThreadPool thread_pool(1);
 
 		sim_port->Enable();
-		while(!sim_port->Enabled())
-			;
+		REQUIRE(WaitForEnabled(sim_port));
 
 		auto seen = PollPointValues(sim_port, "BinaryPayload", 500007, std::chrono::milliseconds(900));
 		CHECK(sim_port->Enabled());
@@ -2680,8 +2842,7 @@ TEST_CASE("SQLiteDB_IndexBinding")
 		ThreadPool thread_pool(1);
 
 		sim_port->Enable();
-		while(!sim_port->Enabled())
-			;
+		REQUIRE(WaitForEnabled(sim_port));
 
 		//row1 of each point (10.0/100.0) re-appearing more than once proves each point wraps
 		//independently, without cross-contaminating the other point's bound query results

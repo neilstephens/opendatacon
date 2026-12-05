@@ -202,6 +202,7 @@ TEST_CASE(SUITE("DataConnector n Transform - Good Behaviour"))
 	Conn1Conf["Connections"][1]["Port1"] = "subscriber2";
 	Conn1Conf["Connections"][1]["Port2"] = "publisher";
 	DataConnector Conn1("Conn1","",Conn1Conf);
+	Conn1.Build();
 
 	const bool bad_tx = false;
 	DataConcentrator(Conn1, bad_tx);
@@ -247,6 +248,7 @@ TEST_CASE(SUITE("DataConnector n Transform - Bad Subscribers"))
 	Conn1Conf["Connections"][1]["Port1"] = "subscriber2";
 	Conn1Conf["Connections"][1]["Port2"] = "publisher";
 	DataConnector Conn1("Conn1","",Conn1Conf);
+	Conn1.Build();
 
 	const bool bad_tx = false;
 	DataConcentrator(Conn1, bad_tx);
@@ -290,6 +292,7 @@ TEST_CASE(SUITE("DataConnector n Transform - Bad Transform"))
 	Conn1Conf["Connections"][1]["Port1"] = "subscriber2";
 	Conn1Conf["Connections"][1]["Port2"] = "publisher";
 	DataConnector Conn1("Conn1","",Conn1Conf);
+	Conn1.Build();
 
 	const bool bad_tx = true;
 	DataConcentrator(Conn1, bad_tx);

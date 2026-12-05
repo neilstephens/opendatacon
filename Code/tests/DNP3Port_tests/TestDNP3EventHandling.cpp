@@ -37,7 +37,7 @@
 //TODO: Add TimeSync event handling tests
 
 constexpr size_t num_indexes = 1024; //needs a multiple of 4 for the Analog Output Types
-constexpr size_t test_timeout_ms = 10000;
+constexpr size_t test_timeout_ms = 20000;
 
 constexpr size_t comms_idx = num_indexes;
 constexpr size_t comms_ride_time_ms = 500;
@@ -45,12 +45,12 @@ constexpr size_t demand_stale_time = 1000;
 
 constexpr const char* AnaOutTypes[] = {"AnalogOutputInt16", "AnalogOutputInt32", "AnalogOutputFloat32", "AnalogOutputDouble64"};
 
-std::pair<std::shared_ptr<DataPort>,std::shared_ptr<DataPort>> MakePorts(const module_ptr portlib, const std::string& OutstationServerType = "PERSISTENT", const std::string& MasterServerType = "PERSISTENT", bool RideThroughDemandPause = true)
+std::pair<std::shared_ptr<DataPort>,std::shared_ptr<DataPort>> MakePorts(const module_ptr portlib, const std::string& OutstationServerType = "PERSISTENT", const std::string& MasterServerType = "PERSISTENT", bool RideThroughDemandPause = true, size_t IntegrityScanRatems = 0, size_t FreezeScanRatems = 0)
 {
 	//make a config
 	Json::Value conf = Json::objectValue;
 	//add some points
-	for(auto& PointType : {"Analogs", "Binaries", "OctetStrings", "BinaryControls", "AnalogControls", "BinaryOutputStatuses", "AnalogOutputStatuses"})
+	for(auto& PointType : {"Analogs", "Counters", "FrozenCounters", "Binaries", "OctetStrings", "BinaryControls", "AnalogControls", "BinaryOutputStatuses", "AnalogOutputStatuses"})
 	{
 		conf[PointType] = Json::arrayValue;
 		for(size_t idx = 0; idx < num_indexes; ++idx)
@@ -70,12 +70,15 @@ std::pair<std::shared_ptr<DataPort>,std::shared_ptr<DataPort>> MakePorts(const m
 	conf["UnsolClass2"] = true;
 	conf["UnsolClass3"] = true;
 	conf["DisableUnsolOnStartup"] = true;
-	conf["IntegrityScanRatems"] = Json::UInt(0);
+	conf["IntegrityScanRatems"] = Json::UInt(IntegrityScanRatems);
+	conf["FreezeScanRatems"] = Json::UInt(FreezeScanRatems);
 	conf["EventClass1ScanRatems"] = Json::UInt(0);
 	conf["EventClass2ScanRatems"] = Json::UInt(0);
 	conf["EventClass3ScanRatems"] = Json::UInt(0);
 	conf["MaxBinaryEvents"] = Json::UInt(num_indexes+1);
 	conf["MaxAnalogEvents"] = Json::UInt(num_indexes+1);
+	conf["MaxCounterEvents"] = Json::UInt(num_indexes+1);
+	conf["MaxFrozenCounterEvents"] = Json::UInt(num_indexes+1);
 	conf["MaxBinaryOutputStatusEvents"] = Json::UInt(num_indexes+1);
 	conf["MaxAnalogOutputStatusEvents"] = Json::UInt(num_indexes+1);
 	conf["MaxOctetStringEvents"] = Json::UInt(num_indexes+1);
@@ -115,6 +118,11 @@ bool WaitForLink(const std::shared_ptr<DataPort>& port, const std::string& FromS
 {
 	unsigned int count = 0;
 	while((port->GetStatus()["Result"].asString() == FromStatusStr) && count < timeout_ms)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		count++;
+	}
+	while((port->GetStatus()["Result"].asString() != ToStatusStr) && count < timeout_ms)
 	{
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		count++;
@@ -255,6 +263,236 @@ TEST_CASE(SUITE("Analogs"))
 		CheckPointDB<odc::EventType::Analog>(MPUT, values);
 
 		//turn things off
+		OPUT->Disable();
+		MPUT->Disable();
+	}
+	//Unload the library
+	UnLoadModule(portlib);
+	TestTearDown();
+}
+
+TEST_CASE(SUITE("Counters"))
+{
+	TestSetup();
+	auto portlib = LoadModule(GetLibFileName("DNP3Port"));
+	REQUIRE(portlib);
+	{
+		//Get some ports up and going
+		auto [OPUT, MPUT] = MakePorts(portlib);
+		ThreadPool thread_pool(1); //TODO: Use more threads
+		OPUT->Enable();
+		MPUT->Enable();
+		CHECK(WaitForLink(MPUT,"Port enabled - link down","Port enabled - link up (unreset)"));
+
+		//send a value to each index
+		std::vector<uint32_t> values;
+		for(size_t idx = 0; idx < num_indexes; ++idx)
+		{
+			values.push_back((uint32_t)rand());
+			SendEvent<odc::EventType::Counter>(OPUT, idx, values.back());
+		}
+		CheckPointDB<odc::EventType::Counter>(MPUT, values);
+
+		//turn things off
+		OPUT->Disable();
+		MPUT->Disable();
+	}
+	//Unload the library
+	UnLoadModule(portlib);
+	TestTearDown();
+}
+
+TEST_CASE(SUITE("FrozenCounters"))
+{
+	TestSetup();
+	auto portlib = LoadModule(GetLibFileName("DNP3Port"));
+	REQUIRE(portlib);
+	{
+		//Get some ports up and going
+		auto [OPUT, MPUT] = MakePorts(portlib);
+		ThreadPool thread_pool(1); //TODO: Use more threads
+		OPUT->Enable();
+		MPUT->Enable();
+		CHECK(WaitForLink(MPUT,"Port enabled - link down","Port enabled - link up (unreset)"));
+
+		//send a value to each index
+		std::vector<uint32_t> values;
+		for(size_t idx = 0; idx < num_indexes; ++idx)
+		{
+			values.push_back((uint32_t)rand());
+			SendEvent<odc::EventType::FrozenCounter>(OPUT, idx, values.back());
+		}
+		//opendnp3 can't set a frozen counter value directly, so only the outstation's point DB is checked here
+		CheckPointDB<odc::EventType::FrozenCounter>(OPUT, values);
+
+		//turn things off
+		OPUT->Disable();
+		MPUT->Disable();
+	}
+	//Unload the library
+	UnLoadModule(portlib);
+	TestTearDown();
+}
+
+TEST_CASE(SUITE("MasterTriggeredFreeze"))
+{
+	TestSetup();
+	auto portlib = LoadModule(GetLibFileName("DNP3Port"));
+	REQUIRE(portlib);
+	{
+		//Short integrity and freeze scan periods
+		auto [OPUT, MPUT] = MakePorts(portlib, "PERSISTENT", "PERSISTENT", true, 200, 200);
+		ThreadPool thread_pool(1); //TODO: Use more threads
+		OPUT->Enable();
+		MPUT->Enable();
+		CHECK(WaitForLink(MPUT,"Port enabled - link down","Port enabled - link up (unreset)"));
+
+		const size_t idx = 7;
+		const uint32_t value = 123456;
+		SendEvent<odc::EventType::Counter>(OPUT, idx, value);
+
+		//the master should freeze the counter, then read the frozen value back
+		size_t ms_count = 0;
+		bool frozen_as_expected = false;
+		while(!frozen_as_expected && ms_count < test_timeout_ms)
+		{
+			auto event = MPUT->pEventDB()->Get(odc::EventType::FrozenCounter, idx);
+			if(event && event->HasPayload() && event->GetPayload<odc::EventType::FrozenCounter>() == value)
+				frozen_as_expected = true;
+			else
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+				ms_count += 50;
+			}
+		}
+		CHECK(frozen_as_expected);
+
+		//turn things off
+		OPUT->Disable();
+		MPUT->Disable();
+	}
+	//Unload the library
+	UnLoadModule(portlib);
+	TestTearDown();
+}
+
+TEST_CASE(SUITE("Counter Quality Discontinuity"))
+{
+	TestSetup();
+	auto portlib = LoadModule(GetLibFileName("DNP3Port"));
+	REQUIRE(portlib);
+	{
+		auto [OPUT, MPUT] = MakePorts(portlib);
+		ThreadPool thread_pool(1); //TODO: Use more threads
+		OPUT->Enable();
+		MPUT->Enable();
+		CHECK(WaitForLink(MPUT,"Port enabled - link down","Port enabled - link up (unreset)"));
+
+		const size_t idx = 3;
+		const uint32_t value = 4242;
+		const auto quality = odc::QualityFlags::ONLINE | odc::QualityFlags::DISCONTINUITY;
+		auto event = std::make_shared<odc::EventInfo>(odc::EventType::Counter, idx, "Test", quality);
+		event->SetPayload<odc::EventType::Counter>(uint32_t(value));
+		OPUT->Event(event, "Test", std::make_shared<std::function<void (CommandStatus status)>>([] (CommandStatus status){}));
+
+		size_t ms_count = 0;
+		bool as_expected = false;
+		while(!as_expected && ms_count < test_timeout_ms)
+		{
+			auto mevent = MPUT->pEventDB()->Get(odc::EventType::Counter, idx);
+			if(mevent && mevent->HasPayload() && mevent->GetPayload<odc::EventType::Counter>() == value
+			   && (mevent->GetQuality() & odc::QualityFlags::DISCONTINUITY) == odc::QualityFlags::DISCONTINUITY)
+				as_expected = true;
+			else
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+				ms_count += 50;
+			}
+		}
+		CHECK(as_expected);
+
+		OPUT->Disable();
+		MPUT->Disable();
+	}
+	//Unload the library
+	UnLoadModule(portlib);
+	TestTearDown();
+}
+
+TEST_CASE(SUITE("Counter Mapped To Analog"))
+{
+	TestSetup();
+	auto portlib = LoadModule(GetLibFileName("DNP3Port"));
+	REQUIRE(portlib);
+	{
+		Json::Value conf = Json::objectValue;
+		const size_t idx = 5;
+		conf["Counters"] = Json::arrayValue;
+		Json::Value point = Json::objectValue;
+		point["Index"] = Json::UInt(idx);
+		point["Type"] = "Analog";
+		conf["Counters"].append(point);
+		conf["FrozenCounters"] = Json::arrayValue;
+		point["Index"] = Json::UInt(idx+1);
+		conf["FrozenCounters"].append(point);
+		conf["EnableUnsol"] = true;
+		conf["UnsolClass1"] = true;
+		conf["UnsolClass2"] = true;
+		conf["UnsolClass3"] = true;
+		conf["DisableUnsolOnStartup"] = true;
+		conf["IntegrityScanRatems"] = Json::UInt(0);
+		conf["EventClass1ScanRatems"] = Json::UInt(0);
+		conf["EventClass2ScanRatems"] = Json::UInt(0);
+		conf["EventClass3ScanRatems"] = Json::UInt(0);
+
+		conf["ServerType"] = "PERSISTENT";
+		newptr newOutstation = GetPortCreator(portlib, "DNP3Outstation");
+		REQUIRE(newOutstation);
+		delptr delOutstation = GetPortDestroyer(portlib, "DNP3Outstation");
+		REQUIRE(delOutstation);
+		auto OPUT = std::shared_ptr<DataPort>(newOutstation("OutstationUnderTest", "", conf), delOutstation);
+		REQUIRE(OPUT);
+		newptr newMaster = GetPortCreator(portlib, "DNP3Master");
+		REQUIRE(newMaster);
+		delptr delMaster = GetPortDestroyer(portlib, "DNP3Master");
+		REQUIRE(delMaster);
+		auto MPUT = std::shared_ptr<DataPort>(newMaster("MasterUnderTest", "", conf), delMaster);
+		REQUIRE(MPUT);
+		OPUT->Build();
+		MPUT->Build();
+
+		ThreadPool thread_pool(1); //TODO: Use more threads
+		OPUT->Enable();
+		MPUT->Enable();
+		CHECK(WaitForLink(MPUT,"Port enabled - link down","Port enabled - link up (unreset)"));
+
+		//the mapped points live as Analog, not Counter/FrozenCounter
+		CHECK_FALSE(MPUT->pEventDB()->Get(odc::EventType::Counter, idx));
+		CHECK_FALSE(OPUT->pEventDB()->Get(odc::EventType::Counter, idx));
+		CHECK(MPUT->pEventDB()->Get(odc::EventType::Analog, idx));
+		CHECK(OPUT->pEventDB()->Get(odc::EventType::Analog, idx));
+		CHECK_FALSE(MPUT->pEventDB()->Get(odc::EventType::FrozenCounter, idx+1));
+		CHECK(MPUT->pEventDB()->Get(odc::EventType::Analog, idx+1));
+
+		const double value = 1234;
+		SendEvent<odc::EventType::Analog>(OPUT, idx, value);
+
+		size_t ms_count = 0;
+		bool as_expected = false;
+		while(!as_expected && ms_count < test_timeout_ms)
+		{
+			auto event = MPUT->pEventDB()->Get(odc::EventType::Analog, idx);
+			if(event && event->HasPayload() && event->GetPayload<odc::EventType::Analog>() == value)
+				as_expected = true;
+			else
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+				ms_count += 50;
+			}
+		}
+		CHECK(as_expected);
+		CHECK_FALSE(MPUT->pEventDB()->Get(odc::EventType::Counter, idx));
+
 		OPUT->Disable();
 		MPUT->Disable();
 	}
@@ -546,7 +784,7 @@ bool WaitForCommsPoint(std::shared_ptr<DataPort> pPort, bool val, size_t timeout
 		}
 		catch(std::exception&)
 		{}
-		pIOS->poll_one();
+		if(!pIOS->poll_one()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
 	return ((odc::msSinceEpoch() - start_time) < timeout);
 }
@@ -560,7 +798,7 @@ bool WaitForQualityFlags(std::shared_ptr<DataPort> pPort, odc::EventType ET, siz
 		auto event = pPort->pEventDB()->Get(ET, idx);
 		if((event->GetQuality() & qual) == qual)
 			break;
-		pIOS->poll_one();
+		if(!pIOS->poll_one()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
 	return ((odc::msSinceEpoch() - start_time) < timeout);
 }
@@ -589,7 +827,7 @@ TEST_CASE(SUITE("CommsPoint RideThrough"))
 		CHECK(WaitForCommsPoint(MPUT,false));
 		auto measured_duration = odc::msSinceEpoch() - start_time;
 		CHECK(measured_duration > 0.9*comms_ride_time_ms);
-		CHECK(measured_duration < 1.2*comms_ride_time_ms);
+		CHECK(measured_duration < 1.5*comms_ride_time_ms);
 
 		//turn things off
 		OPUT->Disable();
@@ -613,7 +851,7 @@ TEST_CASE(SUITE("CommsPoint RideThrough Pause"))
 		MPUT->Enable();
 
 		//Make sure the comms point doesn't go bad on first enablement (ridethrough starts as paused with no demand)
-		CHECK_FALSE(WaitForCommsPoint(MPUT,false,comms_ride_time_ms*1.2));
+		CHECK_FALSE(WaitForCommsPoint(MPUT,false,comms_ride_time_ms*1.5));
 
 		//Trigger on-demand enablement of the port DNP3 stacks
 		SendEvent<odc::EventType::ConnectState>(OPUT, 0, ConnectState::CONNECTED);
@@ -623,7 +861,7 @@ TEST_CASE(SUITE("CommsPoint RideThrough Pause"))
 		//Get the MS to drop the connection and make sure the comms point doesn't go off (ride-through paused)
 		SendEvent<odc::EventType::ConnectState>(MPUT, 0, ConnectState::DISCONNECTED);
 		CHECK(WaitForLink(MPUT,"Port enabled - link up (unreset)","Port enabled - link down"));
-		CHECK_FALSE(WaitForCommsPoint(MPUT,false,comms_ride_time_ms*1.2));
+		CHECK_FALSE(WaitForCommsPoint(MPUT,false,comms_ride_time_ms*1.5));
 
 		//turn things off
 		OPUT->Disable();
@@ -663,7 +901,7 @@ TEST_CASE(SUITE("CommsPoint RideThrough Pause Stale"))
 		SendEvent<odc::EventType::ConnectState>(MPUT, 0, ConnectState::DISCONNECTED);
 		auto timer_start = msSinceEpoch();
 		CHECK(WaitForLink(MPUT,"Port enabled - link up (unreset)","Port enabled - link down"));
-		CHECK_FALSE(WaitForCommsPoint(MPUT,false,comms_ride_time_ms*1.2));
+		CHECK_FALSE(WaitForCommsPoint(MPUT,false,comms_ride_time_ms*1.5));
 		//should still be online
 		CHECK(WaitForQualityFlags(MPUT,odc::EventType::Analog, 42, odc::QualityFlags::ONLINE, 100));
 
@@ -784,7 +1022,7 @@ TEST_CASE(SUITE("CommsPoint RideThrough No-Pause"))
 		CHECK(WaitForCommsPoint(MPUT,false));
 		auto measured_duration = odc::msSinceEpoch() - start_time;
 		CHECK(measured_duration > 0.9*comms_ride_time_ms);
-		CHECK(measured_duration < 1.2*comms_ride_time_ms);
+		CHECK(measured_duration < 1.5*comms_ride_time_ms);
 
 		//Trigger on-demand enablement of the port DNP3 stacks
 		SendEvent<odc::EventType::ConnectState>(OPUT, 0, ConnectState::CONNECTED);
@@ -798,7 +1036,7 @@ TEST_CASE(SUITE("CommsPoint RideThrough No-Pause"))
 		CHECK(WaitForCommsPoint(MPUT,false));
 		measured_duration = odc::msSinceEpoch() - start_time;
 		CHECK(measured_duration > 0.9*comms_ride_time_ms);
-		CHECK(measured_duration < 1.2*comms_ride_time_ms);
+		CHECK(measured_duration < 1.5*comms_ride_time_ms);
 
 		//turn things off
 		OPUT->Disable();

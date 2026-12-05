@@ -94,6 +94,12 @@ void JSONPort::SocketStateHandler(bool state)
 
 void JSONPort::ProcessElements(const Json::Value& JSONRoot)
 {
+	if(JSONRoot.isMember("DateTimeOptions"))
+	{
+		auto options = datetime_options_from_json(JSONRoot["DateTimeOptions"]);
+		since_epoch_to_datetime(msSinceEpoch(), options);
+		m_localDateTimeOptions = options;
+	}
 	if(JSONRoot.isMember("IP"))
 		static_cast<JSONPortConf*>(pConf.get())->mAddrConf.IP = JSONRoot["IP"].asString();
 
@@ -128,6 +134,8 @@ void JSONPort::Build()
 
 	std::vector<std::shared_ptr<const EventInfo>> init_events;
 	init_events.reserve(pConf->pPointConf->Analogs.size()+
+		pConf->pPointConf->Counters.size()+
+		pConf->pPointConf->FrozenCounters.size()+
 		pConf->pPointConf->Binaries.size()+
 		pConf->pPointConf->OctetStrings.size()+
 		pConf->pPointConf->Controls.size()+
@@ -135,6 +143,10 @@ void JSONPort::Build()
 
 	for(const auto& point : pConf->pPointConf->Analogs)
 		init_events.emplace_back(std::make_shared<const EventInfo>(EventType::Analog,point.first,"",QualityFlags::RESTART));
+	for(const auto& point : pConf->pPointConf->Counters)
+		init_events.emplace_back(std::make_shared<const EventInfo>(EventType::Counter,point.first,"",QualityFlags::RESTART));
+	for(const auto& point : pConf->pPointConf->FrozenCounters)
+		init_events.emplace_back(std::make_shared<const EventInfo>(EventType::FrozenCounter,point.first,"",QualityFlags::RESTART));
 	for(const auto& point : pConf->pPointConf->Binaries)
 		init_events.emplace_back(std::make_shared<const EventInfo>(EventType::Binary,point.first,"",QualityFlags::RESTART));
 	for(const auto& point : pConf->pPointConf->OctetStrings)
@@ -150,6 +162,7 @@ void JSONPort::Build()
 void JSONPort::ReadCompletionHandler(buf_t& readbuf)
 {
 	//transfer content between matched braces to get processed as json
+	constexpr size_t MaxBracedBytes = 10*1024*1024; //bound memory if a peer never closes its braces
 	char ch;
 	std::string braced;
 	size_t count_open_braces = 0, count_close_braces = 0;
@@ -174,6 +187,13 @@ void JSONPort::ReadCompletionHandler(buf_t& readbuf)
 			}
 		}
 		braced.push_back(ch);
+		if(braced.size() > MaxBracedBytes)
+		{
+			Log.Error("{}: Discarding JSON message with more than {} bytes and no closing brace.", Name, MaxBracedBytes);
+			braced.clear();
+			count_close_braces = count_open_braces = 0;
+			continue;
+		}
 		//check if we've found a match to the first brace
 		if(count_open_braces > 0 && count_close_braces == count_open_braces)
 		{
@@ -218,7 +238,15 @@ void JSONPort::ProcessBraced(const std::string& braced)
 	Json::Value JSONRoot; // will contain the root value after parsing.
 	std::string err_str;
 
-	bool parsing_success = JSONReader->parse(start,stop,&JSONRoot,&err_str);
+	bool parsing_success = false;
+	try
+	{
+		parsing_success = JSONReader->parse(start,stop,&JSONRoot,&err_str);
+	}
+	catch(const std::exception& e) //eg. nesting exceeds stackLimit - mustn't escape into asio
+	{
+		err_str = e.what();
+	}
 	if (parsing_success)
 	{
 		auto pConf = static_cast<JSONPortConf*>(this->pConf.get());
@@ -284,6 +312,74 @@ void JSONPort::ProcessBraced(const std::string& braced)
 				{
 					Log.Error("Error decoding Analog for index {}",point_pair.first);
 					event->SetPayload<EventType::Analog>(0);
+					event->SetQuality(QualityFlags::OVERRANGE);
+				}
+				events.push_back(event);
+			}
+		}
+
+		for(auto& point_pair : pConf->pPointConf->Counters)
+		{
+			if(!point_pair.second.isMember("JSONPath"))
+				continue;
+			Json::Value val = TraversePath(point_pair.second["JSONPath"]);
+			//if the path existed, load up the point
+			if(!val.isNull())
+			{
+				auto event = std::make_shared<EventInfo>(EventType::Counter,point_pair.first,Name,QualityFlags::ONLINE,timestamp);
+				if(val.isNumeric())
+					event->SetPayload<EventType::Counter>(val.asUInt());
+				else if(val.isString())
+				{
+					try
+					{
+						event->SetPayload<EventType::Counter>(static_cast<uint32_t>(std::stoul(val.asString())));
+					}
+					catch(std::exception&)
+					{
+						Log.Error("Error decoding Counter from string '{}', for index {}",val.asString(),point_pair.first);
+						event->SetPayload<EventType::Counter>(0);
+						event->SetQuality(QualityFlags::OVERRANGE);
+					}
+				}
+				else
+				{
+					Log.Error("Error decoding Counter for index {}",point_pair.first);
+					event->SetPayload<EventType::Counter>(0);
+					event->SetQuality(QualityFlags::OVERRANGE);
+				}
+				events.push_back(event);
+			}
+		}
+
+		for(auto& point_pair : pConf->pPointConf->FrozenCounters)
+		{
+			if(!point_pair.second.isMember("JSONPath"))
+				continue;
+			Json::Value val = TraversePath(point_pair.second["JSONPath"]);
+			//if the path existed, load up the point
+			if(!val.isNull())
+			{
+				auto event = std::make_shared<EventInfo>(EventType::FrozenCounter,point_pair.first,Name,QualityFlags::ONLINE,timestamp);
+				if(val.isNumeric())
+					event->SetPayload<EventType::FrozenCounter>(val.asUInt());
+				else if(val.isString())
+				{
+					try
+					{
+						event->SetPayload<EventType::FrozenCounter>(static_cast<uint32_t>(std::stoul(val.asString())));
+					}
+					catch(std::exception&)
+					{
+						Log.Error("Error decoding FrozenCounter from string '{}', for index {}",val.asString(),point_pair.first);
+						event->SetPayload<EventType::FrozenCounter>(0);
+						event->SetQuality(QualityFlags::OVERRANGE);
+					}
+				}
+				else
+				{
+					Log.Error("Error decoding FrozenCounter for index {}",point_pair.first);
+					event->SetPayload<EventType::FrozenCounter>(0);
 					event->SetQuality(QualityFlags::OVERRANGE);
 				}
 				events.push_back(event);
@@ -616,8 +712,38 @@ inline Json::Value JSONPort::ToJSON(std::shared_ptr<const EventInfo> event, cons
 			catch(std::runtime_error&)
 			{}
 			auto& m = pConf->pPointConf->Analogs;
-			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s)
-			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s)
+			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s,m_localDateTimeOptions)
+			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s,m_localDateTimeOptions)
+			          : Json::Value::nullSingleton());
+			break;
+		}
+		case EventType::Counter:
+		{
+			typename EventTypePayload<EventType::Counter>::type v;
+			try
+			{
+				v = event->GetPayload<EventType::Counter>();
+			}
+			catch(std::runtime_error&)
+			{}
+			auto& m = pConf->pPointConf->Counters;
+			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s,m_localDateTimeOptions)
+			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s,m_localDateTimeOptions)
+			          : Json::Value::nullSingleton());
+			break;
+		}
+		case EventType::FrozenCounter:
+		{
+			typename EventTypePayload<EventType::FrozenCounter>::type v;
+			try
+			{
+				v = event->GetPayload<EventType::FrozenCounter>();
+			}
+			catch(std::runtime_error&)
+			{}
+			auto& m = pConf->pPointConf->FrozenCounters;
+			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s,m_localDateTimeOptions)
+			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s,m_localDateTimeOptions)
 			          : Json::Value::nullSingleton());
 			break;
 		}
@@ -631,8 +757,8 @@ inline Json::Value JSONPort::ToJSON(std::shared_ptr<const EventInfo> event, cons
 			catch(std::runtime_error&)
 			{}
 			auto& m = pConf->pPointConf->Binaries;
-			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s)
-			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s)
+			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s,m_localDateTimeOptions)
+			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s,m_localDateTimeOptions)
 			          : Json::Value::nullSingleton());
 			break;
 		}
@@ -647,8 +773,8 @@ inline Json::Value JSONPort::ToJSON(std::shared_ptr<const EventInfo> event, cons
 			}
 			catch(std::runtime_error&)
 			{}
-			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s)
-			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s)
+			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s,m_localDateTimeOptions)
+			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s,m_localDateTimeOptions)
 			          : Json::Value::nullSingleton());
 			break;
 		}
@@ -662,8 +788,8 @@ inline Json::Value JSONPort::ToJSON(std::shared_ptr<const EventInfo> event, cons
 			catch(std::runtime_error&)
 			{}
 			auto& m = pConf->pPointConf->Controls;
-			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s)
-			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s)
+			output = (m.count(i) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,m[i]["Name"].asString(),sp,s,m_localDateTimeOptions)
+			          : (pConf->print_all) ? pConf->pPointConf->pJOT->Instantiate(i,v,q,t,"UNKNOWN",sp,s,m_localDateTimeOptions)
 			          : Json::Value::nullSingleton());
 			break;
 		}
@@ -727,15 +853,21 @@ const Json::Value JSONPort::GetCurrentState() const
 
 	auto pConf = static_cast<JSONPortConf*>(this->pConf.get());
 
-	auto time_str = since_epoch_to_datetime(msSinceEpoch());
+	auto time_str = since_epoch_to_datetime(msSinceEpoch(), m_localDateTimeOptions);
 	Json::Value ret;
 	ret[time_str]["Analogs"] = Json::arrayValue;
+	ret[time_str]["Counters"] = Json::arrayValue;
+	ret[time_str]["FrozenCounters"] = Json::arrayValue;
 	ret[time_str]["Binaries"] = Json::arrayValue;
 	ret[time_str]["Controls"] = Json::arrayValue;
 	ret[time_str]["AnalogControls"] = Json::arrayValue;
 
 	for(const auto& point : pConf->pPointConf->Analogs)
 		ret[time_str]["Analogs"].append(ToJSON(pDB->Get(EventType::Analog,point.first)));
+	for(const auto& point : pConf->pPointConf->Counters)
+		ret[time_str]["Counters"].append(ToJSON(pDB->Get(EventType::Counter,point.first)));
+	for(const auto& point : pConf->pPointConf->FrozenCounters)
+		ret[time_str]["FrozenCounters"].append(ToJSON(pDB->Get(EventType::FrozenCounter,point.first)));
 	for(const auto& point : pConf->pPointConf->Binaries)
 		ret[time_str]["Binaries"].append(ToJSON(pDB->Get(EventType::Binary,point.first)));
 	for(const auto& point : pConf->pPointConf->Controls)

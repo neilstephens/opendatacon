@@ -41,3 +41,13 @@ file(GLOB ${PROJECT_NAME}_SRC *.cpp *.h ../../opendatacon/DataConcentrator.cpp .
 add_test_executable(${PROJECT_NAME} ${${PROJECT_NAME}_SRC} $<TARGET_OBJECTS:VersionStrings>)
 target_compile_definitions(${PROJECT_NAME} PRIVATE MAIN_EXE)
 target_link_libraries(${PROJECT_NAME} CAPI)
+
+# test port loaded by the wiring tests as Type "Recording"
+file(GLOB RecordingPort_SRC RecordingPort/*.cpp RecordingPort/*.h RecordingPort/*.def)
+add_library(RecordingPort MODULE ${RecordingPort_SRC})
+target_link_libraries(RecordingPort ODC)
+_apply_guard(RecordingPort)
+set_target_properties(RecordingPort PROPERTIES FOLDER tests)
+add_dependencies(${PROJECT_NAME} RecordingPort)
+# installed with the other modules, so the tests can find it when run from the install tree
+install(TARGETS RecordingPort LIBRARY DESTINATION ${INSTALLDIR_MODULES})

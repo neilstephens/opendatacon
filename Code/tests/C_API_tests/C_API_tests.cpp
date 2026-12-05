@@ -26,10 +26,14 @@
 #include <opendatacon/LogHelpers.h>
 #include <opendatacon/util.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
+#include <spdlog/sinks/ostream_sink.h>
+#include <sstream>
 
 #include "CAPI/C_Port.h"
 #include "CAPI/C_Transform.h"
 #include "CAPI/C_UI.h"
+#include "CAPI/C_Version.h"
+#include <opendatacon/Translation.h>
 
 #include "../ThreadPool.h"
 
@@ -167,15 +171,15 @@ static void TestSetup()
 	auto pLibLogger = std::make_shared<spdlog::logger>("opendatacon", console_sink);
 	pLibLogger->set_level(log_level);
 	odc::spdlog_register_logger(pLibLogger);
-	// Per-type logger for mock C ports (matches Type+"Port")
+	// Logger for mock C ports constructed without a logger name (defaults to Type+"Port")
 	auto pMockLogger = std::make_shared<spdlog::logger>("MockCPort", console_sink);
 	pMockLogger->set_level(log_level);
 	odc::spdlog_register_logger(pMockLogger);
-	// Per-type loggers for mock C transforms (Type, no suffix)
+	// Logger for mock C transforms constructed without a logger name (defaults to Type)
 	auto pTxLogger = std::make_shared<spdlog::logger>("TestTxType", console_sink);
 	pTxLogger->set_level(log_level);
 	odc::spdlog_register_logger(pTxLogger);
-	// Per-type logger for mock C UI plugins (Type, no suffix)
+	// Logger for mock C UI plugins constructed without a logger name (defaults to Type)
 	auto pUILogger = std::make_shared<spdlog::logger>("TestUIType", console_sink);
 	pUILogger->set_level(log_level);
 	odc::spdlog_register_logger(pUILogger);
@@ -184,6 +188,58 @@ static void TestSetup()
 static void TestTearDown()
 {
 	odc::spdlog_flush_all();
+}
+
+TEST_CASE("C API datetime options")
+{
+	TestSetup();
+	//the host API vtable is handed to the library on its init, which happens when a port of it is created
+	auto port = std::make_shared<odc::C_Port>("MockC", "DateTimeHostPort", "conf.json", Json::Value(Json::objectValue), GetCurrentModule());
+	REQUIRE(c_odc != nullptr);
+	const auto& host = *c_odc;
+
+	char buf[64]{};
+	uint64_t ms = 99;
+	C_DateTimeOptions options = C_DATETIME_OPTIONS_INIT;
+
+	REQUIRE(host.ms_since_epoch_to_datetime_ex(1784118896123,&options,buf,sizeof(buf)) == 0);
+	CHECK(std::string(buf) == "2026-07-15T12:34:56.123+00:00");
+	REQUIRE(host.datetime_to_ms_since_epoch_ex("2026-07-15T12:34:56.123Z",&options,&ms) == 0);
+	CHECK(ms == 1784118896123);
+
+	options.zone = "+05:45";
+	REQUIRE(host.ms_since_epoch_to_datetime_ex(ms,&options,buf,sizeof(buf)) == 0);
+	CHECK(std::string(buf) == "2026-07-15T18:19:56.123+05:45");
+	CHECK(host.datetime_to_ms_since_epoch_ex("2026-07-15T18:19:56.123+05:30",&options,&ms) != 0);
+	CHECK(ms == 1784118896123);
+
+	CHECK(host.ms_since_epoch_to_datetime_ex(ms,&options,buf,2) != 0);
+	CHECK(host.ms_since_epoch_to_datetime_ex(ms,&options,nullptr,64) != 0);
+	CHECK(host.datetime_to_ms_since_epoch_ex(nullptr,&options,&ms) != 0);
+
+	options.zone = "America/New_York";
+	options.format = "%F %T";
+	CHECK(host.datetime_to_ms_since_epoch_ex("2024-11-03 01:30:00.000",&options,&ms) != 0);
+	options.ambiguous = C_DATETIME_LATEST;
+	REQUIRE(host.datetime_to_ms_since_epoch_ex("2024-11-03 01:30:00.000",&options,&ms) == 0);
+	CHECK(ms == 1730615400000);
+
+	options.ambiguous = 99;
+	CHECK(host.datetime_to_ms_since_epoch_ex("2024-11-03 01:30:00.000",&options,&ms) != 0);
+	options.struct_size = 1;
+	CHECK(host.datetime_to_ms_since_epoch_ex("2026-07-15T12:34:56.123Z",&options,&ms) != 0);
+
+	CHECK(odc_msSinceEpochToDateTimeEx(0,nullptr,buf,sizeof(buf)) == 0);
+	CHECK(std::string(buf) == "1970-01-01T00:00:00.000+00:00");
+	CHECK(odc_DateTimeToMsSinceEpochEx("1970-01-01T00:00:00.000Z",nullptr,&ms) == 0);
+	CHECK(ms == 0);
+
+	CHECK(odc::CAPIVersionCompatible("1.0"));
+	CHECK(odc::CAPIVersionCompatible("1.1"));
+	CHECK(odc::CAPIVersionCompatible("1.2"));
+	CHECK_FALSE(odc::CAPIVersionCompatible("1.3"));
+
+	TestTearDown();
 }
 
 // A minimal DataPort subclass for subscribing to events
@@ -212,6 +268,7 @@ TEST_CASE("C_API - mock_c_port direct calls")
 	auto ver = odc_c_api_version();
 	REQUIRE(ver != nullptr);
 	REQUIRE(std::string(ver) == "1.0");
+	REQUIRE(std::string(odc_module_version()) == "0.3.2");
 
 	// Create port
 	void* inst = odc_port_create("TestType", "TestPort");
@@ -283,6 +340,46 @@ TEST_CASE("C_API - C_Port wrapper lifecycle")
 	REQUIRE(port->GetType() == "MockC");
 
 	TestTearDown();
+}
+
+// ---------------------------------------------------------------------------
+//  C API module version reporting
+// ---------------------------------------------------------------------------
+
+TEST_CASE("C_API - module release versions are keyed by library")
+{
+	TestSetup();
+	{
+		auto self = GetCurrentModule();
+		REQUIRE(self != nullptr);
+		auto overrides = Json::Value(Json::objectValue);
+
+		auto port1 = std::make_shared<odc::C_Port>("MockC", "VersionPort1", "conf.json", overrides, self, "MockLib");
+		auto port2 = std::make_shared<odc::C_Port>("MockC", "VersionPort2", "conf.json", overrides, self, "MockLib");
+		auto transform = std::make_shared<odc::C_Transform>("MockTx", "VersionTransform", Json::objectValue, self, "MockLib");
+		auto ui = std::make_shared<odc::C_UI>("MockUI", "VersionUI", "conf.json", overrides, self, "MockLib");
+
+		Json::Value modules(Json::objectValue);
+		port1->AddModuleVersion(modules);
+		port2->AddModuleVersion(modules);
+		transform->AddModuleVersion(modules);
+		ui->AddModuleVersion(modules);
+		CHECK(modules.size() == 1);
+		CHECK(modules["MockLib"] == "0.3.2");
+	}
+	TestTearDown();
+}
+
+TEST_CASE("C_API - module without release version reports unknown")
+{
+	auto legacyLibrary = LoadModule(LEGACY_C_API_LIBRARY);
+	REQUIRE(legacyLibrary != nullptr);
+	odc::CAPIModuleVersion legacy("LegacyLib");
+	legacy.Read(legacyLibrary);
+	UnLoadModule(legacyLibrary);
+	Json::Value modules(Json::objectValue);
+	legacy.AddTo(modules);
+	CHECK(modules["LegacyLib"] == "unknown");
 }
 
 // ---------------------------------------------------------------------------
@@ -534,6 +631,54 @@ TEST_CASE("C_API - c_odc log and should_log")
 	TestTearDown();
 }
 
+// The loader names the logger after the library, which can differ from the type
+// (eg. Library "GoModbusPort" implements Types "GoModbusClient" and "GoModbusServer").
+// Messages from the C library must go to that logger.
+TEST_CASE("C_API - log goes to the library logger when it differs from the type")
+{
+	TestSetup();
+	ThreadPool pool;
+
+	auto self = GetCurrentModule();
+	REQUIRE(self != nullptr);
+
+	auto captured = std::make_shared<std::ostringstream>();
+	auto capture_sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(*captured);
+	capture_sink->set_pattern("%n|%v");
+	for(const auto& name : {"MockLib", "TxLib", "UILib"})
+	{
+		auto logger = std::make_shared<spdlog::logger>(name, capture_sink);
+		logger->set_level(spdlog::level::trace);
+		odc::spdlog_register_logger(logger);
+	}
+
+	auto overrides = Json::Value(Json::objectValue);
+	auto port = std::make_shared<odc::C_Port>("MockC", "LibLogPort", "conf.json", overrides, self, "MockLib");
+	auto tx = std::make_shared<odc::C_Transform>("TestTxType", "LibLogTx", Json::objectValue, self, "TxLib");
+	auto ux = std::make_shared<odc::C_UI>("TestUIType", "LibLogUI", "conf.json", overrides, self, "UILib");
+
+	REQUIRE(c_odc->should_log(port->GetCInst(), C_LOG_LEVEL_TRACE));
+	REQUIRE(c_odc->should_log(tx->GetCInst(), C_LOG_LEVEL_TRACE));
+	REQUIRE(c_odc->should_log(ux->GetCInst(), C_LOG_LEVEL_TRACE));
+
+	c_odc->log(port->GetCInst(), C_LOG_LEVEL_INFO, "port message");
+	c_odc->log(tx->GetCInst(), C_LOG_LEVEL_INFO, "tx message");
+	c_odc->log(ux->GetCInst(), C_LOG_LEVEL_INFO, "ui message");
+
+	const auto out = captured->str();
+	CHECK(out.find("MockLib|LibLogPort: port message") != std::string::npos);
+	CHECK(out.find("TxLib|LibLogTx: tx message") != std::string::npos);
+	CHECK(out.find("UILib|ui message") != std::string::npos);
+
+	// The level of the library logger is respected
+	odc::spdlog_get("MockLib")->set_level(spdlog::level::off);
+	odc::BumpLogRefreshSequenceNum(); //what the datacon does when log levels change
+	CHECK(!c_odc->should_log(port->GetCInst(), C_LOG_LEVEL_TRACE));
+	CHECK(!c_odc->should_log(port->GetCInst(), C_LOG_LEVEL_CRITICAL));
+
+	TestTearDown();
+}
+
 // ---------------------------------------------------------------------------
 //  odc_msTimerCallback + odc_cancelTimer
 // ---------------------------------------------------------------------------
@@ -659,6 +804,140 @@ TEST_CASE("C_API - C_UI wrapper")
 	std::this_thread::sleep_for(std::chrono::milliseconds(10));
 	ui->Disable();
 	std::this_thread::sleep_for(std::chrono::milliseconds(10));
+
+	TestTearDown();
+}
+
+// ---------------------------------------------------------------------------
+//  API version compatibility
+// ---------------------------------------------------------------------------
+
+TEST_CASE("C_API - version compatibility")
+{
+	int host_major = 0, host_minor = 0;
+	REQUIRE(sscanf(ODC_C_API_VERSION, "%d.%d", &host_major, &host_minor) == 2);
+
+	// the same version
+	CHECK(odc::CAPIVersionCompatible(ODC_C_API_VERSION));
+	// libraries built against older minor versions still load
+	CHECK(odc::CAPIVersionCompatible("1.0"));
+	CHECK(odc::CAPIVersionCompatible(std::to_string(host_major)+"."+std::to_string(host_minor-1)));
+	// but not a newer minor (the host's vtable would be too short for it)
+	CHECK_FALSE(odc::CAPIVersionCompatible(std::to_string(host_major)+"."+std::to_string(host_minor+1)));
+	CHECK_FALSE(odc::CAPIVersionCompatible("1.99"));
+	// or a different major
+	CHECK_FALSE(odc::CAPIVersionCompatible(std::to_string(host_major+1)+".0"));
+	CHECK_FALSE(odc::CAPIVersionCompatible("0.0"));
+	// or rubbish
+	CHECK_FALSE(odc::CAPIVersionCompatible(""));
+	CHECK_FALSE(odc::CAPIVersionCompatible("1"));
+	CHECK_FALSE(odc::CAPIVersionCompatible("1."));
+	CHECK_FALSE(odc::CAPIVersionCompatible("1.x"));
+	CHECK_FALSE(odc::CAPIVersionCompatible("1.0.0"));
+	CHECK_FALSE(odc::CAPIVersionCompatible("v1.0"));
+}
+
+// ---------------------------------------------------------------------------
+//  Translation through the host API vtable
+// ---------------------------------------------------------------------------
+
+TEST_CASE("C_API - translation")
+{
+	TestSetup();
+
+	auto self = GetCurrentModule();
+	REQUIRE(self != nullptr);
+	auto overrides = Json::Value(Json::objectValue);
+	auto port = std::make_shared<odc::C_Port>("MockC", "TranslationPort", "conf.json", overrides, self);
+	REQUIRE(c_odc != nullptr);
+	REQUIRE(c_odc->translation_create != nullptr);
+
+	const char* conf = R"({
+		"DefaultChannel": "chan",
+		"DefaultTemplate": "<PAYLOAD>",
+		"KeyTranslationMethod": "Template",
+		"DefaultKeyTemplate": "pt/<EVENTTYPE>/<INDEX>",
+		"PointTranslationMap": {
+			"Analog": [ {"Range": {"Start": 1, "Stop": 3}}, {"Index": 9, "Channel": "other"} ]
+		}
+	})";
+	auto engine = c_odc->translation_create(conf, C_TRANSLATION_BOTH);
+	INFO(c_odc->translation_last_error());
+	REQUIRE(engine != nullptr);
+
+	CHECK(c_odc->translation_channel_count(engine) == 2);
+	CHECK(std::string(c_odc->translation_channel(engine, 0)) == "chan");
+	CHECK(std::string(c_odc->translation_channel(engine, 1)) == "other");
+	CHECK(c_odc->translation_channel(engine, 2) == nullptr);
+
+	C_EventInfo evt;
+	memset(&evt, 0, sizeof(evt));
+	evt.event_type = C_EventType_Analog;
+	evt.index = 2;
+	evt.timestamp = 1000;
+	evt.quality = C_QualityFlags_ONLINE;
+	evt.source_port = "src";
+	evt.payload.analog_val = 12.5;
+
+	CHECK(c_odc->translation_is_mapped(engine, &evt, "") != 0);
+	evt.index = 5;
+	CHECK(c_odc->translation_is_mapped(engine, &evt, "") == 0);
+	evt.index = 2;
+
+	C_TranslationMessage msg;
+	REQUIRE(c_odc->translation_serialise(engine, &evt, "sender", &msg) == 0);
+	CHECK(std::string(msg.channel) == "chan");
+	CHECK(std::string(reinterpret_cast<char*>(msg.key), msg.key_size) == "pt/Analog/2");
+	CHECK(std::string(reinterpret_cast<char*>(msg.value), msg.value_size) == "12.500000");
+
+	// and back again
+	C_EventInfo out;
+	void* owner = nullptr;
+	REQUIRE(c_odc->translation_deserialise(engine, msg.channel, msg.key, msg.key_size, msg.value, msg.value_size, &out, &owner) == C_TRANSLATION_OK);
+	CHECK(out.event_type == C_EventType_Analog);
+	CHECK(out.index == 2);
+	CHECK(out.payload.analog_val == 12.5);
+	c_odc->translation_release_event(owner);
+
+	// a key that isn't known
+	std::string unknown = "pt/Analog/77";
+	CHECK(c_odc->translation_deserialise(engine, "chan", reinterpret_cast<const uint8_t*>(unknown.data()), unknown.size(), msg.value, msg.value_size, &out, &owner) == C_TRANSLATION_NO_MATCH);
+	// a known key, but a payload that can't be parsed
+	std::string garbage = "not a number";
+	CHECK(c_odc->translation_deserialise(engine, msg.channel, msg.key, msg.key_size, reinterpret_cast<const uint8_t*>(garbage.data()), garbage.size(), &out, &owner) == C_TRANSLATION_FAILED);
+
+	c_odc->translation_free_message(&msg);
+	CHECK(msg.channel == nullptr);
+	c_odc->translation_destroy(engine);
+
+	// config errors
+	CHECK(c_odc->translation_create("not json", C_TRANSLATION_BOTH) == nullptr);
+	CHECK(std::string(c_odc->translation_last_error()).size() > 0);
+	CHECK(c_odc->translation_create(nullptr, C_TRANSLATION_BOTH) == nullptr);
+	CHECK(c_odc->translation_create("{}", 0) == nullptr);
+	// non-static key
+	CHECK(c_odc->translation_create(R"({"KeyTranslationMethod": "Template", "DefaultKeyTemplate": "<TIMESTAMP>"})", C_TRANSLATION_FORWARD) == nullptr);
+
+	// Lua is available if the LuaWrappers library can be loaded
+	auto lua_engine = c_odc->translation_create(R"({"TranslationMethod": "Lua", "DefaultLua": "function serialise(event) return 'lua' end"})", C_TRANSLATION_FORWARD);
+	if(odc::TranslationFactory::IsAvailable(odc::EventTranslationMethod::Lua))
+	{
+		INFO(c_odc->translation_last_error());
+		REQUIRE(lua_engine != nullptr);
+		C_EventInfo lua_evt;
+		memset(&lua_evt, 0, sizeof(lua_evt));
+		lua_evt.event_type = C_EventType_Analog;
+		C_TranslationMessage lua_msg;
+		REQUIRE(c_odc->translation_serialise(lua_engine, &lua_evt, "", &lua_msg) == 0);
+		CHECK(std::string(reinterpret_cast<char*>(lua_msg.value), lua_msg.value_size) == "lua");
+		c_odc->translation_free_message(&lua_msg);
+	}
+	else
+	{
+		CHECK(lua_engine == nullptr);
+		CHECK(std::string(c_odc->translation_last_error()).find("LuaWrappers") != std::string::npos);
+	}
+	c_odc->translation_destroy(lua_engine);
 
 	TestTearDown();
 }

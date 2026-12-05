@@ -56,7 +56,8 @@ public:
 	template<typename T>
 	Json::Value Instantiate(uint16_t index, const T& value, const std::string& qual,
 		odc::msSinceEpoch_t time, const std::string& PointName = "",
-		const std::string& SourcePort = "", const std::string& Sender = "")
+		const std::string& SourcePort = "", const std::string& Sender = "",
+		const std::optional<odc::DateTimeOptions>& date_time_options = std::nullopt)
 	{
 		Json::Value instance = JV;
 		if(!ind_ref.isNull())
@@ -66,7 +67,7 @@ public:
 		if(!qual_ref.isNull())
 			find_marker(qual_ref.asString(), instance) = qual;
 		if(!time_ref.isNull())
-			find_marker(time_ref.asString(), instance) = odc::since_epoch_to_datetime(time);
+			find_marker(time_ref.asString(), instance) = odc::since_epoch_to_datetime(time, date_time_options);
 		if(!name_ref.isNull())
 			find_marker(name_ref.asString(), instance) = PointName;
 		if(!source_ref.isNull())

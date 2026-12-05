@@ -11,7 +11,9 @@ RUN apt-get install -y clang libc++-dev libc++abi-dev make cmake git libmodbus-d
 # Raspbian Bookworm ships golang-go 1.19 which is older than go.mod's
 # minimum of 1.21.  Download the official ARMv6 binary directly.
 ARG GO_VERSION=1.22.5
+ARG GO_SHA256=8c4587cf3e63c9aefbcafa92818c4d9d51683af93ea687bf6c7508d6fa36f85e
 RUN wget -q https://go.dev/dl/go${GO_VERSION}.linux-armv6l.tar.gz && \
+    echo "${GO_SHA256}  go${GO_VERSION}.linux-armv6l.tar.gz" | sha256sum -c - && \
     tar -C /usr/local -xzf go${GO_VERSION}.linux-armv6l.tar.gz && \
     rm go${GO_VERSION}.linux-armv6l.tar.gz
 ENV PATH="${PATH}:/usr/local/go/bin"
@@ -21,6 +23,10 @@ RUN update-alternatives --set cc /usr/bin/clang
 
 RUN git clone --recurse-submodules https://github.com/neilstephens/opendatacon.git
 ARG BUILD_COMMIT=develop
+
+# fetch PR refs
+RUN git -C opendatacon fetch origin "+refs/pull/*:refs/pull/*"
+
 RUN git -C opendatacon checkout $BUILD_COMMIT
 RUN git -C opendatacon submodule update --recursive
 
@@ -35,7 +41,7 @@ RUN cmake -DFULL=ON -DCMAKE_BUILD_TYPE=$BUILD_TYPE $CMAKE_OPTIONS \
           -DCMAKE_C_FLAGS="-target arm-linux-gnueabihf -march=armv6 -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard" \
           -DCMAKE_CXX_FLAGS="-target arm-linux-gnueabihf -march=armv6 -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard" \
           -S opendatacon -B opendatacon-build
-RUN cmake --build opendatacon-build --parallel 8
+RUN cmake --build opendatacon-build --parallel $(($(nproc) + 2))
 RUN cmake --build opendatacon-build --target install
 RUN cmake --build opendatacon-build --target package
 

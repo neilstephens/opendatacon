@@ -35,7 +35,13 @@ WebUI::WebUI(uint16_t pPort, const std::string& web_root, const std::string& web
 	port(pPort),
 	web_root(web_root),
 	tcp_port(tcp_port),
-	pSockMan(nullptr),
+	pSockMan(std::make_unique<odc::TCPSocketManager>
+		/* Client connection to localhost on the port we set up for log sinking */
+			(pIOS, false, "localhost", tcp_port,
+			[this](odc::buf_t& readbuf){ReadCompletionHandler(readbuf);},
+			[this](bool state){ConnectionEvent(state);},
+			1000,
+			true)),
 	filter_is_regex(false),
 	pLogRegex(nullptr),
 	log_q_size(log_q_size)
@@ -46,7 +52,7 @@ void WebUI::AddCommand(const std::string& name, CmdFunc_t callback, const std::s
 	RootCommands[name] = callback;
 }
 
-void WebUI::LoadRequestParams(std::shared_ptr<WebServer::Request> request)
+void WebUI::LoadRequestParams(std::shared_ptr<WebServer::Request> request, ParamCollection& params)
 {
 	params.clear();
 	if(request->method == "POST" && request->content.size() > 0)
@@ -94,12 +100,13 @@ void WebUI::LoadRequestParams(std::shared_ptr<WebServer::Request> request)
 void WebUI::DefaultRequestHandler(std::shared_ptr<WebServer::Response> response,
 	std::shared_ptr<WebServer::Request> request)
 {
-	LoadRequestParams(request);
-
 	auto raw_path = SimpleWeb::Percent::decode(request->path);
 	if (IsCommand(raw_path))
 	{
-		HandleCommand(raw_path,[response](const Json::Value&& json_resp)
+		ParamCollection params;
+		LoadRequestParams(request, params);
+
+		HandleCommand(raw_path, params, [response](const Json::Value&& json_resp)
 			{
 				SimpleWeb::CaseInsensitiveMultimap header;
 				header.emplace("Content-Type", "application/json");
@@ -170,37 +177,43 @@ void WebUI::Build()
 	WebSrv.default_resource["POST"] = request_handler;
 
 	const std::string url = "/RootCommand add_logsink tcp_web_ui info TCP localhost " + tcp_port + " SERVER";
-	HandleCommand(url,[](const Json::Value&&){});
+	ParamCollection unused_params;
+	HandleCommand(url,unused_params,[](const Json::Value&&){});
 }
 
 void WebUI::Enable()
 {
 	std::thread server_thread([this]()
 		{
-			// Start server
-			WebSrv.start([](unsigned short port)
-				{
-					Log.Info("Simple Web Server listening on port {}.",port);
-				});
+			try
+			{
+				// Start server
+				WebSrv.start([](unsigned short port)
+					{
+						Log.Info("Simple Web Server listening on port {}.",port);
+					});
+			}
+			catch(const std::exception& e)
+			{
+				Log.Error("WebUI server thread failed to start: {}",e.what());
+			}
 		});
 
 	//TODO/FIXME: make thread a member, so we can join it on disable/shutdown
 	//detaching not so bad for the moment
 	server_thread.detach();
 
-	if(pSockMan)
+	if(log_sock_requested)
 		pSockMan->Open();
 }
 
 void WebUI::Disable()
 {
-	if(pSockMan)
-		pSockMan->Close();
-
+	pSockMan->Close();
 	WebSrv.stop();
 }
 
-void WebUI::HandleCommand(const std::string& url, std::function<void (const Json::Value&&)> result_cb)
+void WebUI::HandleCommand(const std::string& url, ParamCollection& params, std::function<void (const Json::Value&&)> result_cb)
 {
 	std::stringstream iss;
 	std::string responder;
@@ -211,8 +224,8 @@ void WebUI::HandleCommand(const std::string& url, std::function<void (const Json
 	{
 		if (command == "tcp_logs_on")
 		{
-			if(!pSockMan)
-				ConnectToTCPServer();
+			log_sock_requested = true;
+			pSockMan->Open(); //nop if already open
 
 			log_q_sync->post([=, this]()
 				{
@@ -249,7 +262,7 @@ void WebUI::HandleCommand(const std::string& url, std::function<void (const Json
 	}
 	else if(Responders.find(responder) != Responders.end())
 	{
-		ExecuteCommand(Responders[responder], command, iss, result_cb);
+		ExecuteCommand(Responders[responder], command, iss, params, result_cb);
 	}
 	else
 	{
@@ -259,7 +272,7 @@ void WebUI::HandleCommand(const std::string& url, std::function<void (const Json
 	}
 }
 
-void WebUI::ExecuteCommand(const IUIResponder* pResponder, const std::string& command, std::stringstream& args, std::function<void (const Json::Value&&)> result_cb)
+void WebUI::ExecuteCommand(const IUIResponder* pResponder, const std::string& command, std::stringstream& args, ParamCollection& params, std::function<void (const Json::Value&&)> result_cb)
 {
 	auto results = IUI::ExecuteCommand(pResponder,command,args,&params);
 
@@ -274,20 +287,6 @@ void WebUI::ExecuteCommand(const IUIResponder* pResponder, const std::string& co
 			}
 	}
 	result_cb(std::move(results));
-}
-
-void WebUI::ConnectToTCPServer()
-{
-	//Use the ODC TCP manager
-	// Client connection to localhost on the port we set up for log sinking
-	// Automatically retry to connect on error
-	pSockMan = std::make_unique<odc::TCPSocketManager>
-		           (pIOS, false, "localhost", tcp_port,
-		           [this](odc::buf_t& readbuf){ReadCompletionHandler(readbuf);},
-		           [this](bool state){ConnectionEvent(state);},
-		           1000,
-		           true);
-	pSockMan->Open(); //Auto re-open is enabled, so it's set and forget
 }
 
 void WebUI::ReadCompletionHandler(odc::buf_t& readbuf)

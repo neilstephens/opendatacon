@@ -221,7 +221,18 @@ bool SimPort::UILoad(EventType type, const std::string& index, const std::string
 		if(value != "StartVal")
 			val = std::stod(value);
 		if (!timestamp.empty())
-			ts = std::stoull(timestamp);
+		{
+			if(pSimConf->GetDateTimeOptions())
+			{
+				std::size_t parsed = 0;
+				const auto numeric_timestamp = std::stoull(timestamp, &parsed);
+				ts = parsed == timestamp.size()
+				  ? numeric_timestamp
+				  : odc::datetime_to_since_epoch(timestamp, *pSimConf->GetDateTimeOptions());
+			}
+			else
+				ts = std::stoull(timestamp);
+		}
 	}
 	catch(std::exception& e)
 	{
@@ -534,11 +545,13 @@ int64_t SimPort::InitDBTimestampHandling(const std::shared_ptr<EventInfo>& event
 		}
 		else if(!!(timestamp_handling & TimestampMode::TOD))
 		{
-			auto epoch_ts = std::chrono::milliseconds(event->GetTimestamp());
-			auto epoch_now = std::chrono::milliseconds(now);
+			//the day starts at midnight in the "DayStart" UTC offset (UTC itself by default)
+			const auto day_start = std::chrono::milliseconds(pSimConf->DayStartOffsetMs(event->GetEventType(),event->GetIndex()));
+			auto epoch_ts = std::chrono::milliseconds(event->GetTimestamp()) + day_start;
+			auto epoch_now = std::chrono::milliseconds(now) + day_start;
 
-			auto whole_days_ts = std::chrono::duration_cast<days>(epoch_ts);
-			auto whole_days_now = std::chrono::duration_cast<days>(epoch_now);
+			auto whole_days_ts = std::chrono::floor<days>(epoch_ts);
+			auto whole_days_now = std::chrono::floor<days>(epoch_now);
 
 			time_offset = std::chrono::duration_cast<std::chrono::milliseconds>(whole_days_now - whole_days_ts).count();
 		}
@@ -592,6 +605,11 @@ bool SimPort::PopulateNextEvent(const std::shared_ptr<EventInfo>& event, int64_t
 			//re-anchor the relative offset to now
 			auto now = msSinceEpoch()+sys_time_offset;
 			time_offset = InitDBTimestampHandling(event, now);
+			//time of day playback: the data has all been played for today, so the next cycle is tomorrow's
+			//(otherwise every row is in the past and the table would be replayed with no delay, forever)
+			const auto timestamp_handling = pSimConf->TimestampHandling(event->GetEventType(),event->GetIndex());
+			if(!!(timestamp_handling & TimestampMode::TOD) && now > event->GetTimestamp()+time_offset)
+				time_offset += std::chrono::duration_cast<std::chrono::milliseconds>(days(1)).count();
 		}
 		event->SetTimestamp(event->GetTimestamp()+time_offset);
 		return true;

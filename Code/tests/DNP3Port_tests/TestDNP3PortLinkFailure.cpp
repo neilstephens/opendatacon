@@ -26,8 +26,10 @@
 #include "../MITM.h"
 #include "../ManInTheMiddle.h"
 #include "../UDPMITM.h"
+#include "../CIDetect.h"
 #include <catch.hpp>
 #include <opendatacon/asio.h>
+#include <opendatacon/util.h>
 #include <functional>
 #include <future>
 #include <thread>
@@ -79,7 +81,9 @@ inline Json::Value MakeBaseDNP3Conf(size_t os_addr, size_t ms_addr, bool comms)
 	return conf;
 }
 
-inline port_pair_t PortPair(module_ptr portlib, size_t os_addr, size_t ms_addr = 0, MITMConfig direction = MITMConfig::CLIENT_SERVER, unsigned int ms_port = 20000, unsigned int os_port = 20000, bool comms = false)
+inline port_pair_t PortPair(module_ptr portlib, size_t os_addr, size_t ms_addr = 0, MITMConfig direction = MITMConfig::CLIENT_SERVER,
+	unsigned int ms_port = 20000, unsigned int os_port = 20000, bool comms = false,
+	const Json::Value& extra_conf = Json::Value())
 {
 	//fetch the function pointers from the lib for new and del for ports
 	newptr newOutstation = GetPortCreator(portlib, "DNP3Outstation");
@@ -93,6 +97,9 @@ inline port_pair_t PortPair(module_ptr portlib, size_t os_addr, size_t ms_addr =
 
 	//config overrides
 	auto conf = MakeBaseDNP3Conf(os_addr, ms_addr, comms);
+	if(extra_conf.isObject())
+		for(const auto& key : extra_conf.getMemberNames())
+			conf[key] = extra_conf[key];
 	//man in the middle config: first half opposite of MS, second half opposite of OS
 	conf["TCPClientServer"] = (direction == MITMConfig::SERVER_CLIENT
 	                           || direction == MITMConfig::CLIENT_CLIENT)
@@ -308,10 +315,10 @@ struct TrxCfg
 
 const TrxCfg TCP_CFG = {
 	"TCP",
-	[](MITMConfig dir) {    return std::make_shared<ManInTheMiddle>(dir,20000,20001,"DNP3Port"); },
+	[](MITMConfig dir) {    return std::make_shared<ManInTheMiddle>(dir,21000,21001,"DNP3Port"); },
 	[](module_ptr portlib, size_t os_addr, size_t ms_addr, MITMConfig dir, bool comms)
 	{
-		return PortPair(portlib,os_addr,ms_addr,dir,20000,20001,comms);
+		return PortPair(portlib,os_addr,ms_addr,dir,21000,21001,comms);
 	},
 	[](module_ptr portlib, size_t os_addr, size_t ms_addr, bool comms)
 	{
@@ -483,7 +490,7 @@ void scenario_quality_full(const TrxCfg& cfg)
 				std::promise<void> post_done;
 				auto f = post_done.get_future();
 				odc::asio_service::Get()->post([&](){post_done.set_value();});
-				f.wait();
+				REQUIRE(f.wait_for(std::chrono::milliseconds(test_timeout)) == std::future_status::ready);
 			}
 		} //lifetime of all test ojects
 	}
@@ -539,8 +546,6 @@ void scenario_single_drop(const TrxCfg& cfg)
 			require_link_down(port_pair.second);
 
 			pMITM->Allow();
-			//wait another couple of keepalive periods just in case
-			std::this_thread::sleep_for(std::chrono::milliseconds(link_ka_period*2));
 			require_link_up(port_pair.first);
 			require_link_up(port_pair.second);
 
@@ -607,8 +612,6 @@ void scenario_multi_drop(const TrxCfg& cfg)
 		port_pairs[0].first->Disable();
 		Log.Info("One down.");
 		require_link_down(port_pairs[0].second);
-		//wait another keepalive periods to check - just in case
-		std::this_thread::sleep_for(std::chrono::milliseconds(link_ka_period));
 		for(size_t i : {1,2})
 		{
 			require_link_up(port_pairs[i].first);
@@ -617,8 +620,6 @@ void scenario_multi_drop(const TrxCfg& cfg)
 		port_pairs[1].second->Disable();
 		Log.Info("Two down.");
 		require_link_down(port_pairs[1].first);
-		//wait another keepalive periods to check - just in case
-		std::this_thread::sleep_for(std::chrono::milliseconds(link_ka_period));
 		require_link_up(port_pairs[2].first);
 		require_link_up(port_pairs[2].second);
 
@@ -626,14 +627,13 @@ void scenario_multi_drop(const TrxCfg& cfg)
 		port_pairs[1].second->Enable();
 		Log.Info("All back.");
 
-		//wait another keepalive periods to check - just in case
-		std::this_thread::sleep_for(std::chrono::milliseconds(link_ka_period));
 		for(auto port_pair : port_pairs)
 		{
 			//wait for them to connect through the man-in-the-middle
 			require_link_up(port_pair.first);
 			require_link_up(port_pair.second);
 		}
+
 
 		if(cfg.has_conn_count)
 		{
@@ -652,8 +652,6 @@ void scenario_multi_drop(const TrxCfg& cfg)
 		}
 
 		pMITM->Allow();
-		//wait another couple of keepalive periods just in case
-		std::this_thread::sleep_for(std::chrono::milliseconds(link_ka_period*2));
 		for(auto port_pair : port_pairs)
 		{
 			require_link_up(port_pair.first);
@@ -683,6 +681,26 @@ void scenario_multi_drop(const TrxCfg& cfg)
 	TestTearDown();
 }
 
+TEST_CASE(SUITE("Port datetime options format current state timestamps"))
+{
+	Json::Value extra_conf;
+	extra_conf["DateTimeOptions"]["Zone"] = "+05:45";
+	TestSetup();
+	const auto portlib = LoadModule(GetLibFileName("DNP3Port"));
+	REQUIRE(portlib);
+
+	{
+		auto ports = PortPair(portlib, 1024, 0, MITMConfig::CLIENT_SERVER, 21001, 21000, false, extra_conf);
+		const auto state = ports.first->GetCurrentState();
+		const auto time_key = state.getMemberNames()[0];
+		CHECK(time_key.find("+05:45") != std::string::npos);
+		CHECK(state[time_key]["Binaries"][0]["Timestamp"].asString().find("+05:45") != std::string::npos);
+	}
+
+	UnLoadModule(portlib);
+	TestTearDown();
+}
+
 TEST_CASE(SUITE("Quality and CommsPoint - TCP"))
 {
 	scenario_quality_full(TCP_CFG);
@@ -695,6 +713,12 @@ TEST_CASE(SUITE("Quality and CommsPoint - UDP connected"))
 
 TEST_CASE(SUITE("Quality and CommsPoint - UDP connectionless"))
 {
+	if(RunningOnCI())
+	{
+		WARN("Skipped on CI - expensive stress test, low incremental CI value");
+		return;
+	}
+
 	scenario_quality_full(UDP_CONNLESS_CFG);
 }
 

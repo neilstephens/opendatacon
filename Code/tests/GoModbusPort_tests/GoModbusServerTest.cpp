@@ -134,9 +134,11 @@ TEST_CASE(SUITE("InboundBinaryEvent"))
 		bin["Modbus"]["Type"]    = "Coil";
 		bin["Modbus"]["Address"] = 0;
 		pts["Binaries"].append(bin);
+		auto conf = MakeServerConfig(port, pts);
+		conf["DateTimeOptions"]["Zone"] = "+05:45";
 
 		auto srv = std::make_shared<odc::C_Port>("GoModbusServer", "SrvBinaryIn",
-			"", MakeServerConfig(port, pts), portlib);
+			"", conf, portlib);
 		REQUIRE(srv != nullptr);
 
 		srv->Build();
@@ -147,6 +149,14 @@ TEST_CASE(SUITE("InboundBinaryEvent"))
 		event->SetPayload<odc::EventType::Binary>(true);
 
 		REQUIRE(SendEvent(*srv, event) == odc::CommandStatus::SUCCESS);
+		const auto state = srv->GetCurrentState();
+		const auto state_keys = state.getMemberNames();
+		REQUIRE(state_keys.size() == 1);
+		const auto& timestamp = state_keys.front();
+		CHECK(timestamp.find('T') != std::string::npos);
+		REQUIRE(timestamp.size() >= 6);
+		CHECK(timestamp.substr(timestamp.size() - 6) == "+05:45");
+		CHECK(state[timestamp]["Binaries"][0]["Timestamp"].asString() == timestamp);
 		srv->Disable();
 	}
 
@@ -223,6 +233,43 @@ TEST_CASE(SUITE("UnmappedEventNotSupported"))
 		event->SetPayload<odc::EventType::Binary>(true);
 
 		REQUIRE(SendEvent(*srv, event) == odc::CommandStatus::NOT_SUPPORTED);
+		srv->Disable();
+	}
+
+	TestTearDown();
+}
+
+// ConnectState events from peers are notifications, not data → SUCCESS.
+TEST_CASE(SUITE("ConnectStateEventAcknowledged"))
+{
+	TestSetup();
+
+	auto portlib = LoadModule(GetLibFileName("GoModbusPort"));
+	REQUIRE(portlib != nullptr);
+
+	{
+		ThreadPool pool(1);
+		const int port = 1502;
+
+		Json::Value pts;
+		Json::Value bin;
+		bin["Index"]         = 0;
+		bin["Modbus"]["Type"]    = "Coil";
+		bin["Modbus"]["Address"] = 0;
+		pts["Binaries"].append(bin);
+
+		auto srv = std::make_shared<odc::C_Port>("GoModbusServer", "SrvConnectState",
+			"", MakeServerConfig(port, pts), portlib);
+		REQUIRE(srv != nullptr);
+
+		srv->Build();
+		srv->Enable();
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+		auto event = std::make_shared<odc::EventInfo>(odc::EventType::ConnectState, 0);
+		event->SetPayload<odc::EventType::ConnectState>(odc::ConnectState::CONNECTED);
+
+		REQUIRE(SendEvent(*srv, event) == odc::CommandStatus::SUCCESS);
 		srv->Disable();
 	}
 

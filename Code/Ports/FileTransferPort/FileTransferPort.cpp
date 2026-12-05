@@ -46,8 +46,13 @@ FileTransferPort::FileTransferPort(const std::string& aName, const std::string& 
 
 FileTransferPort::~FileTransferPort()
 {
+	enabled = false;
 	for(const auto& t : Timers)
 		t->cancel();
+	pThrottleTimer->cancel();
+	pTransferTimeoutTimer->cancel();
+	pIdleTimer->cancel();
+	pConfirmTimer->cancel();
 
 	//ConfirmHandler might be holding a copy of handler_tracker
 	ConfirmHandler = [] {};
@@ -64,7 +69,6 @@ FileTransferPort::~FileTransferPort()
 void FileTransferPort::SaveModTimes()
 {
 	auto pConf = static_cast<FileTransferPortConf*>(this->pConf.get());
-
 	std::ofstream fout(pConf->PersistenceFile);
 	if(fout.fail())
 	{
@@ -77,7 +81,7 @@ void FileTransferPort::SaveModTimes()
 	{
 		auto sys_time = fs_to_sys_time_point(time);
 		auto msec_duration = std::chrono::ceil<std::chrono::milliseconds>(sys_time.time_since_epoch());
-		JsonModTimes["FileModTimes"][path] = since_epoch_to_datetime(msec_duration.count());
+		JsonModTimes["FileModTimes"][path] = since_epoch_to_datetime(msec_duration.count(), pConf->PortDateTimeOptions);
 	}
 
 	fout<<JsonModTimes.toStyledString();
@@ -89,7 +93,6 @@ void FileTransferPort::SaveModTimes()
 void FileTransferPort::LoadModTimes()
 {
 	auto pConf = static_cast<FileTransferPortConf*>(this->pConf.get());
-
 	std::ifstream fin(pConf->PersistenceFile);
 	if(fin.fail())
 	{
@@ -120,7 +123,7 @@ void FileTransferPort::LoadModTimes()
 		msSinceEpoch_t ms_since_epoch;
 		try
 		{
-			ms_since_epoch = datetime_to_since_epoch(date_str);
+			ms_since_epoch = datetime_to_since_epoch(date_str, pConf->PortDateTimeOptions);
 		}
 		catch(const std::exception& e)
 		{
@@ -128,13 +131,17 @@ void FileTransferPort::LoadModTimes()
 			continue;
 		}
 		FileModTimes[filename] = sys_to_fs_time_point(std::chrono::system_clock::time_point(std::chrono::milliseconds(ms_since_epoch)));
-		Log.Debug("{}: Raw/Parsed mod time '{}'/'{}' for '{}'.", Name, date_str, since_epoch_to_datetime(ms_since_epoch), filename);
+		Log.Debug("{}: Raw/Parsed mod time '{}'/'{}' for '{}'.", Name, date_str, since_epoch_to_datetime(ms_since_epoch, pConf->PortDateTimeOptions), filename);
 	}
 }
 
 //posted on strand by Enable()
 void FileTransferPort::Enable_()
 {
+	//in case of exception (queued before, but running after, the dtor)
+	if(weak_from_this().expired())
+		return;
+
 	Log.Debug("{}: Enable_().", Name);
 
 	auto pConf = static_cast<FileTransferPortConf*>(this->pConf.get());
@@ -160,9 +167,9 @@ void FileTransferPort::Enable_()
 		}
 	}
 	pIdleTimer->expires_from_now(std::chrono::milliseconds(pConf->SequenceResetIdleTimems));
-	pIdleTimer->async_wait(pSyncStrand->wrap([this,h{handler_tracker}](asio::error_code err){ if(!err) ResetTransfer();}));
+	pIdleTimer->async_wait(pSyncStrand->wrap([this,h{tracker_weak.lock()}](asio::error_code err){ if(!err) ResetTransfer();}));
 	if(!tx_filename_q.empty())
-		pSyncStrand->post([this,h{handler_tracker},next{*tx_filename_q.begin()}]
+		pSyncStrand->post([this,h{tracker_weak.lock()},next{*tx_filename_q.begin()}]
 			{
 				auto& [next_path,next_tx_name] = next;
 				TrySend(next_path, next_tx_name);
@@ -209,7 +216,7 @@ void FileTransferPort::Periodic(asio::error_code err, std::shared_ptr<asio::stea
 		Tx(only_modified);
 
 	pTimer->expires_from_now(std::chrono::milliseconds(periodms));
-	pTimer->async_wait(pSyncStrand->wrap([=, this, h{handler_tracker}](asio::error_code err)
+	pTimer->async_wait(pSyncStrand->wrap([=, this, h{tracker_weak.lock()}](asio::error_code err)
 		{
 			Periodic(err,pTimer,periodms,only_modified);
 		}));
@@ -237,6 +244,15 @@ void FileTransferPort::Build()
 			{
 				Log.Error("{}: Filename date token '{}' not found in template '{}'.", Name, pConf->FilenameInfo.DateToken, pConf->FilenameInfo.Template);
 			}
+		}
+		if(!pConf->FilenameInfo.Event)
+			throw std::invalid_argument("RX port requires Filename.Event.Index to be configured");
+		auto fn_idx = pConf->FilenameInfo.Event->GetIndex();
+		if(fn_idx >= pConf->SequenceIndexStart && fn_idx <= pConf->SequenceIndexStop)
+		{
+			auto msg = "Filename.Event.Index clashes with SequenceIndexRange.";
+			Log.Error("{}: {}", Name, msg);
+			throw std::invalid_argument(msg);
 		}
 	}
 	else //TX
@@ -424,7 +440,7 @@ void FileTransferPort::ConfirmEvent(std::shared_ptr<const EventInfo> event, cons
 
 	//FIXME: do I really have to do this?
 	if(!tx_in_progress && !tx_filename_q.empty())
-		pSyncStrand->post([this,h{handler_tracker},next{*tx_filename_q.begin()}]
+		pSyncStrand->post([this,h{tracker_weak.lock()},next{*tx_filename_q.begin()}]
 			{
 				auto& [next_path,next_tx_name] = next;
 				TrySend(next_path, next_tx_name);
@@ -441,6 +457,9 @@ void FileTransferPort::RxEvent(std::shared_ptr<const EventInfo> event, const std
 
 	if(event->GetEventType() != EventType::OctetString)
 		return pIOS->post([=] { (*pStatusCallback)(CommandStatus::NOT_SUPPORTED); });
+
+	if(!event->HasPayload())
+		return pIOS->post([=] { (*pStatusCallback)(CommandStatus::SUCCESS); });
 
 	auto index = event->GetIndex();
 
@@ -469,7 +488,7 @@ void FileTransferPort::RxEvent(std::shared_ptr<const EventInfo> event, const std
 	if(index == pConf->FilenameInfo.Event->GetIndex())
 	{
 		pTransferTimeoutTimer->expires_from_now(std::chrono::milliseconds(pConf->TransferTimeoutms));
-		pTransferTimeoutTimer->async_wait(pSyncStrand->wrap([this,h{handler_tracker}](asio::error_code err){ TransferTimeoutHandler(err); }));
+		pTransferTimeoutTimer->async_wait(pSyncStrand->wrap([this,h{tracker_weak.lock()}](asio::error_code err){ TransferTimeoutHandler(err); }));
 
 		if(rx_in_progress)
 		{
@@ -479,14 +498,21 @@ void FileTransferPort::RxEvent(std::shared_ptr<const EventInfo> event, const std
 			return;
 		}
 
+		auto payload = event->GetPayload<EventType::OctetString>();
 		if(pConf->UseCRCs)
 		{
-			auto rx_crc = *(uint16_t*)event->GetPayload<EventType::OctetString>().data();
+			if(payload.size() < crc_size)
+			{
+				Log.Error("{}: Filename event payload too short for CRC.", Name);
+				pIOS->post([=] { (*pStatusCallback)(CommandStatus::NOT_SUPPORTED); });
+				return;
+			}
+			auto rx_crc = *(uint16_t*)payload.data();
 			if(!transfer_reset || pConf->UseConfirms)
 			{
 				if(rx_crc != crc)
 				{
-					Log.Error("{}: Filename CRC mismatch (0x{:04x} != 0x{:04x}). Dropping data '{}'", Name, rx_crc, crc, ToString(event->GetPayload<EventType::OctetString>(), DataToStringMethod::Raw).c_str()+crc_size);
+					Log.Error("{}: Filename CRC mismatch (0x{:04x} != 0x{:04x}). Dropping data '{}'", Name, rx_crc, crc, ToString(payload, DataToStringMethod::Raw).c_str()+crc_size);
 					pIOS->post([=] { (*pStatusCallback)(CommandStatus::UNDEFINED); });
 					ProcessQdFilenames(SenderName);
 					return;
@@ -497,7 +523,7 @@ void FileTransferPort::RxEvent(std::shared_ptr<const EventInfo> event, const std
 				Log.Debug("{}: Detected reset seq/CRC.", Name);
 				seq = pConf->SequenceIndexStart;
 			}
-			crc = crc_ccitt((uint8_t*)event->GetPayload<EventType::OctetString>().data(),event->GetPayload<EventType::OctetString>().size(),rx_crc);
+			crc = crc_ccitt((uint8_t*)payload.data(),payload.size(),rx_crc);
 		}
 
 		//We need to fill out filename template with event and optionally date
@@ -506,14 +532,16 @@ void FileTransferPort::RxEvent(std::shared_ptr<const EventInfo> event, const std
 		if(pos != templated_name.npos)
 		{
 			templated_name.erase(pos, pConf->FilenameInfo.EventToken.size());
-			templated_name.insert(pos, ToString(event->GetPayload<EventType::OctetString>(), DataToStringMethod::Raw).c_str()+crc_size);
+			templated_name.insert(pos, ToString(payload, DataToStringMethod::Raw).c_str()+crc_size);
 		}
 		if(!pConf->FilenameInfo.DateToken.empty())
 		{
 			pos = templated_name.find(pConf->FilenameInfo.DateToken);
 			if(pos != templated_name.npos)
 			{
-				auto date_str = since_epoch_to_datetime(event->GetTimestamp(),pConf->FilenameInfo.DateFormat);
+				auto date_str = pConf->PortDateTimeOptions
+				  ? since_epoch_to_datetime(event->GetTimestamp(),*pConf->PortDateTimeOptions)
+				  : since_epoch_to_datetime(event->GetTimestamp(),pConf->FilenameInfo.DateFormat);
 				templated_name.erase(pos, pConf->FilenameInfo.DateToken.size());
 				templated_name.insert(pos, date_str);
 			}
@@ -552,7 +580,7 @@ void FileTransferPort::RxEvent(std::shared_ptr<const EventInfo> event, const std
 	if(index >= pConf->SequenceIndexStart && index <= pConf->SequenceIndexStop)
 	{
 		pTransferTimeoutTimer->expires_from_now(std::chrono::milliseconds(pConf->TransferTimeoutms));
-		pTransferTimeoutTimer->async_wait(pSyncStrand->wrap([this,h{handler_tracker}](asio::error_code err){ TransferTimeoutHandler(err); }));
+		pTransferTimeoutTimer->async_wait(pSyncStrand->wrap([this,h{tracker_weak.lock()}](asio::error_code err){ TransferTimeoutHandler(err); }));
 
 		//push and pop everything through the Q for simplicity - optimise if it pops up in a profile as a hot path
 		rx_event_buffer[index].push_back(event);
@@ -630,8 +658,11 @@ void FileTransferPort::TransferTimeoutHandler(const asio::error_code err)
 inline void FileTransferPort::ResetTransfer()
 {
 	auto pConf = static_cast<FileTransferPortConf*>(this->pConf.get());
-	pIdleTimer->expires_from_now(std::chrono::milliseconds(pConf->SequenceResetIdleTimems));
-	pIdleTimer->async_wait(pSyncStrand->wrap([this,h{handler_tracker}](asio::error_code err){ if(!err) ResetTransfer();}));
+	if(enabled)
+	{
+		pIdleTimer->expires_from_now(std::chrono::milliseconds(pConf->SequenceResetIdleTimems));
+		pIdleTimer->async_wait(pSyncStrand->wrap([this,h{tracker_weak.lock()}](asio::error_code err){ if(!err) ResetTransfer();}));
+	}
 	if(transfer_reset)
 		return;
 
@@ -697,8 +728,10 @@ inline void FileTransferPort::BumpSequence()
 {
 	auto pConf = static_cast<FileTransferPortConf*>(this->pConf.get());
 	if(++seq > pConf->SequenceIndexStop) seq = pConf->SequenceIndexStart;
+	if(!enabled)
+		return;
 	pIdleTimer->expires_from_now(std::chrono::milliseconds(pConf->SequenceResetIdleTimems));
-	pIdleTimer->async_wait(pSyncStrand->wrap([this,h{handler_tracker}](asio::error_code err){ if(!err) ResetTransfer();}));
+	pIdleTimer->async_wait(pSyncStrand->wrap([this,h{tracker_weak.lock()}](asio::error_code err){ if(!err) ResetTransfer();}));
 }
 
 //called on-strand from RxEvent()
@@ -821,7 +854,7 @@ void FileTransferPort::StartConfirmTimer()
 {
 	auto pConf = static_cast<FileTransferPortConf*>(this->pConf.get());
 	pConfirmTimer->expires_from_now(std::chrono::milliseconds(pConf->TransferTimeoutms));
-	pConfirmTimer->async_wait(pSyncStrand->wrap([this,h{handler_tracker}](asio::error_code err)
+	pConfirmTimer->async_wait(pSyncStrand->wrap([this,h{tracker_weak.lock()}](asio::error_code err)
 		{
 			if(err || !enabled)
 				return;
@@ -848,7 +881,7 @@ void FileTransferPort::SendEOF(const std::string path)
 								{
 									//we could just call TrySend since we're on the strand
 									//, but that would be 'cutting in line' ahead of other posted handlers
-									pSyncStrand->post([this,h{handler_tracker},next{*tx_filename_q.begin()}]
+									pSyncStrand->post([this,h{tracker_weak.lock()},next{*tx_filename_q.begin()}]
 										{
 											auto& [next_path,next_tx_name] = next;
 											TrySend(next_path, next_tx_name);
@@ -921,14 +954,14 @@ void FileTransferPort::ScheduleNextChunk(const std::string path, const std::chro
 		auto elapsed = std::chrono::high_resolution_clock::now() - start_time;
 		auto time_to_wait = elapsed < throttled_time ? throttled_time - elapsed : std::chrono::microseconds::zero();
 		pThrottleTimer->expires_from_now(time_to_wait);
-		pThrottleTimer->async_wait(pSyncStrand->wrap([this,h{handler_tracker},p{std::move(path)},st{std::move(start_time)},bs{std::move(bytes_sent)}](asio::error_code err)
+		pThrottleTimer->async_wait(pSyncStrand->wrap([this,h{tracker_weak.lock()},p{std::move(path)},st{std::move(start_time)},bs{std::move(bytes_sent)}](asio::error_code err)
 			{
 				if(!err && enabled) SendChunk(std::move(p),std::move(st),std::move(bs));
 			}));
 	}
 	else
 	{
-		pSyncStrand->post([this,h{handler_tracker},p{std::move(path)},st{std::move(start_time)},bs{std::move(bytes_sent)}]
+		pSyncStrand->post([this,h{tracker_weak.lock()},p{std::move(path)},st{std::move(start_time)},bs{std::move(bytes_sent)}]
 			{
 				if(enabled) SendChunk(std::move(p),std::move(st),std::move(bs));
 			});
@@ -973,7 +1006,7 @@ void FileTransferPort::SendChunk(const std::string path, const std::chrono::time
 		if(fin)
 		{
 			anotherChunkAvailable = true;
-			next_action = [this,h{handler_tracker},p{std::move(path)},st{std::move(start_time)},bs{std::move(bytes_sent)}]
+			next_action = [this,h{tracker_weak.lock()},p{std::move(path)},st{std::move(start_time)},bs{std::move(bytes_sent)}]
 					  {
 						  if(enabled) ScheduleNextChunk(std::move(p),std::move(st),std::move(bs));
 					  };
@@ -989,7 +1022,7 @@ void FileTransferPort::SendChunk(const std::string path, const std::chrono::time
 	if(!anotherChunkAvailable)
 	{
 		fin.close();
-		next_action = [this,h{handler_tracker},p{std::move(path)}]
+		next_action = [this,h{tracker_weak.lock()},p{std::move(path)}]
 				  {
 					  if(enabled) SendEOF(std::move(p));
 				  };
@@ -1020,7 +1053,7 @@ void FileTransferPort::TrySend(const std::string& path, std::string tx_name)
 	tx_in_progress = true;
 	transfer_reset = false;
 
-	auto send_file = std::make_shared<std::function<void (CommandStatus)>>(pSyncStrand->wrap([this,path,h{handler_tracker}](CommandStatus)
+	auto send_file = std::make_shared<std::function<void (CommandStatus)>>(pSyncStrand->wrap([this,path,h{tracker_weak.lock()}](CommandStatus)
 		{
 			if(!enabled)
 				return;
@@ -1035,7 +1068,7 @@ void FileTransferPort::TrySend(const std::string& path, std::string tx_name)
 				tx_filename_q.erase(path);
 				if(!tx_filename_q.empty())
 				{
-					pSyncStrand->post([this,h{handler_tracker},next{*tx_filename_q.begin()}]
+					pSyncStrand->post([this,h{tracker_weak.lock()},next{*tx_filename_q.begin()}]
 						{
 							auto& [next_path,next_tx_name] = next;
 							TrySend(next_path, next_tx_name);
@@ -1085,7 +1118,14 @@ void FileTransferPort::TxPath(std::string path, const std::string& tx_name, bool
 	}
 
 	//now make sure it's a subdirectory of our configered dir
-	auto rel_path = std::filesystem::relative(std_path,base_path);
+	//(a file can vanish at any point here: the error_code versions don't throw)
+	std::error_code ec;
+	auto rel_path = std::filesystem::relative(std_path,base_path,ec);
+	if(ec)
+	{
+		Log.Warn("{}: Skipping '{}': {}", Name, std_path.string(), ec.message());
+		return;
+	}
 	if(rel_path.string() == "" || rel_path.string().substr(0,2) == "..")
 	{
 		Log.Warn("{}: Requested path not in transfer directory: '{}'", Name, std_path.string());
@@ -1094,7 +1134,7 @@ void FileTransferPort::TxPath(std::string path, const std::string& tx_name, bool
 
 	path = std_path.string();
 
-	if(!std::filesystem::exists(path))
+	if(!std::filesystem::exists(path,ec))
 	{
 		Log.Warn("{}: File not found: '{}'", Name, path);
 		FileModTimes.erase(path);
@@ -1103,7 +1143,12 @@ void FileTransferPort::TxPath(std::string path, const std::string& tx_name, bool
 
 	if(only_modified)
 	{
-		auto updated_time = std::filesystem::last_write_time(path);
+		auto updated_time = std::filesystem::last_write_time(path,ec);
+		if(ec)
+		{
+			Log.Warn("{}: Skipping '{}': {}", Name, path, ec.message());
+			return;
+		}
 
 		if((std::filesystem::file_time_type::clock::now() - updated_time) < pConf->ModifiedDwellTimems)
 			return;
@@ -1150,15 +1195,23 @@ void FileTransferPort::Tx(bool only_modified)
 						TxPath(file.path().string(), tx_name, only_modified);
 					}
 				};
-	if(pConf->Recursive)
+	try
 	{
-		for(const auto& file : std::filesystem::recursive_directory_iterator(pConf->Directory))
-			file_visit(file);
+		if(pConf->Recursive)
+		{
+			for(const auto& file : std::filesystem::recursive_directory_iterator(pConf->Directory))
+				file_visit(file);
+		}
+		else
+		{
+			for(const auto& file : std::filesystem::directory_iterator(pConf->Directory))
+				file_visit(file);
+		}
 	}
-	else
+	catch(const std::filesystem::filesystem_error& ex)
 	{
-		for(const auto& file : std::filesystem::directory_iterator(pConf->Directory))
-			file_visit(file);
+		//files and directories can be removed during the scan
+		Log.Warn("{}: Directory scan of '{}' stopped early: {}", Name, pConf->Directory, ex.what());
 	}
 
 	TxFileDirCount = dir_count;
@@ -1184,6 +1237,12 @@ std::pair<bool,std::string> FileTransferPort::FileNameTransmissionMatch(const st
 void FileTransferPort::ProcessElements(const Json::Value& JSONRoot)
 {
 	if(!JSONRoot.isObject()) return;
+	if(JSONRoot.isMember("DateTimeOptions"))
+	{
+		auto options = datetime_options_from_json(JSONRoot["DateTimeOptions"]);
+		since_epoch_to_datetime(msSinceEpoch(), options);
+		static_cast<FileTransferPortConf*>(pConf.get())->PortDateTimeOptions = options;
+	}
 
 	auto pConf = static_cast<FileTransferPortConf*>(this->pConf.get());
 
@@ -1371,7 +1430,9 @@ void FileTransferPort::ProcessElements(const Json::Value& JSONRoot)
 			{
 				pConf->FilenameInfo.DateToken = jFN["Date"]["Token"].asString();
 				if(jFN["Date"].isMember("Format"))
+				{
 					pConf->FilenameInfo.DateFormat = jFN["Date"]["Format"].asString();
+				}
 			}
 			else
 				Log.Error("{}: Filename Date option needs 'Token', got {}", Name, jFN["Date"].toStyledString());

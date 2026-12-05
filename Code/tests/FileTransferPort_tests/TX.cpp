@@ -131,8 +131,8 @@ TEST_CASE(SUITE("Triggers"))
 
 		PUT->Disable();
 		Null.Disable();
-		ClearFiles();
 	}
 	TestTearDown();
 	UnLoadModule(portlib);
+	ClearFiles(); //(once the port has gone: it can still be scanning after Disable() returns)
 }

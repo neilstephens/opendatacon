@@ -86,6 +86,12 @@ bool DemandMap::MuxConnectionEvents(ConnectState state, const std::string& Sende
 	return true;
 }
 
+void DemandMap::SetDemand(const std::string& SenderName, const std::string& ReceiverName, bool demand)
+{
+	std::lock_guard<std::mutex> lck (mtx);
+	connection_demands[ReceiverName][SenderName] = demand;
+}
+
 std::map<std::string, Demands_t> DemandMap::GetDemands()
 {
 	std::lock_guard<std::mutex> lck (mtx);
