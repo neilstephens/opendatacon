@@ -49,6 +49,7 @@
     * Lua 5.4.9, SQLite 3.54.1
     * Windows builds bundle Python 3.13 (was 3.9, now end-of-life) and OpenSSL 3.5 LTS
     * OpenSSL 3.0 is the minimum
+  * Windows 10 / Server 2016 is the minimum Windows version (Windows XP-era API level removed)
   * Dropped support for OEL7. RHEL 9 and Raspbian Bookworm are the oldest supported Linux platforms
   * Fixed FileTransferPort receive handling, error handling
   * Other misc. minor fixes

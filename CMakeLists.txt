@@ -156,7 +156,8 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON) #allows the creation of solution fo
 # Platform configuration
 if(WIN32)
 	# for ASIO
-	add_definitions(-D_WIN32_WINNT=0x0502)	
+	# Windows 10 minimum: SQLite (Vista+) needs more than XP's API level, and Python 3.13, Go 1.21 and the current MSVC runtime need Windows 10
+	add_definitions(-D_WIN32_WINNT=0x0A00)
 	add_definitions(-DASIO_HAS_STD_SYSTEM_ERROR)
 	add_definitions(-DVC_EXTRALEAN)
 	add_definitions(-DWIN32_LEAN_AND_MEAN)
