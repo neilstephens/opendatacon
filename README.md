@@ -107,7 +107,10 @@ opendatacon uses the CMake build system.
 
 ### Build system requirements
 
-*   Modern C++17 compiler (currently developed under msvc, g++ and clang)
+*   CMake 3.21+
+*   Modern C++20 compiler (currently developed under msvc, g++ and clang)
+*   OpenSSL 1.1.1+ development files (needed for TLS, Kafka; `FULL=ON`)
+*   Go 1.21+ (GoModbusPort), Python 3 development files (PyPort), libmodbus (ModbusPort)
 
 ### Dependencies
 
@@ -185,7 +188,7 @@ cmake . "-Bbuild-xcode" -G "Xcode" "-DFULL=ON"
 #### Visual Studio build and install
 The following demonstrates some custom dependency paths
 ```
-cmake -B D:\odc\build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=D:\odc/build/install -G"Visual Studio 17 2022" -Ax64 -DCMAKE_CONFIGURATION_TYPES=Release -DMODBUS_HOME=c:\libmodbus\windows64 -DPYTHON_HOME=C:\Python\3.7.9\x64  -DFULL=ON
+cmake -B D:\odc\build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=D:\odc/build/install -G"Visual Studio 17 2022" -Ax64 -DCMAKE_CONFIGURATION_TYPES=Release -DMODBUS_HOME=c:\libmodbus\windows64 -DPYTHON_HOME=C:\Python\3.x\x64  -DFULL=ON
 ```
 
 #### Ubuntu build and install using Makefiles

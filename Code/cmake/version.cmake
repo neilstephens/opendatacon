@@ -20,8 +20,8 @@
 
 message("Updating version info")
 
-set(LUA_VERSION "5.4.6")
-set(LUA_HASH "SHA256=7d5ea1b9cb6aa0b59ca3dde1c6adcb57ef83a1ba8e5432c0ecd06bf439b3ad88")
+set(LUA_VERSION "5.4.9")
+set(LUA_HASH "SHA256=2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6")
 
 find_package(Git)
 if(GIT_FOUND)
