@@ -122,6 +122,7 @@ PyPort::~PyPort()
 void PyPort::Build()
 {
 	Log.Debug("PyPort Build called for {}", Name);
+	Log.Warn("{}: PyPort is deprecated (still supported for legacy applications). Use LuaPort for new work.", Name);
 
 	// Check that the Python Module is available to load in either the current path, or the path to the executing program
 	std::string CurrentPath(GetCurrentWorkingDir());
