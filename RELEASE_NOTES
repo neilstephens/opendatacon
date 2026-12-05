@@ -1,6 +1,6 @@
-# opendatacon version 1.12.0-RC2
+# opendatacon version 1.12.0
 
-## 1.12.0-RC2
+## 1.12.0
   * New ICCPPort for IEC 60870-6 TASE.2
     * Client, server and peer roles
     * Point reads and serving, data-set reporting, and device controls
