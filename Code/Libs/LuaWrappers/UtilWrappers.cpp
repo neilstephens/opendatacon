@@ -295,7 +295,15 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 			Json::CharReaderBuilder JSONReader;
 			std::string err_str;
 			Json::Value JSON;
-			bool parse_success = Json::parseFromStream(JSONReader,json_ss, &JSON, &err_str);
+			bool parse_success = false;
+			try
+			{
+				parse_success = Json::parseFromStream(JSONReader,json_ss, &JSON, &err_str);
+			}
+			catch(const std::exception& e) //eg. nesting exceeds stackLimit
+			{
+				err_str = e.what();
+			}
 			if (!parse_success)
 			{
 				if(auto log = odc::spdlog_get(logname))

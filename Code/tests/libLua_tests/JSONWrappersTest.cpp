@@ -70,6 +70,8 @@ assert(deep == 1)
 local nearLimit = odc.DecodeJSON(string.rep('{"x":', NEAR_LIMIT_DEPTH) .. '1' .. string.rep('}', NEAR_LIMIT_DEPTH))
 for i = 1, NEAR_LIMIT_DEPTH do nearLimit = nearLimit.x end
 assert(nearLimit == 1)
+-- Nesting beyond the parser's limit is a failure (nil), not an exception.
+assert(odc.DecodeJSON(string.rep('{"x":', 5000) .. '1' .. string.rep('}', 5000)) == nil)
 -- Invalid limits fall back to the default without failing the call.
 assert(odc.EncodeJSON({ value = 42 }, -1) == '{"value":42}')
 assert(odc.EncodeJSON({ value = 42 }, 'invalid') == '{"value":42}')

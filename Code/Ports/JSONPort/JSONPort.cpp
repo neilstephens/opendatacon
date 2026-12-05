@@ -230,7 +230,15 @@ void JSONPort::ProcessBraced(const std::string& braced)
 	Json::Value JSONRoot; // will contain the root value after parsing.
 	std::string err_str;
 
-	bool parsing_success = JSONReader->parse(start,stop,&JSONRoot,&err_str);
+	bool parsing_success = false;
+	try
+	{
+		parsing_success = JSONReader->parse(start,stop,&JSONRoot,&err_str);
+	}
+	catch(const std::exception& e) //eg. nesting exceeds stackLimit - mustn't escape into asio
+	{
+		err_str = e.what();
+	}
 	if (parsing_success)
 	{
 		auto pConf = static_cast<JSONPortConf*>(this->pConf.get());
