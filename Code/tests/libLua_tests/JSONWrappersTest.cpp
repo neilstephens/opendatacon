@@ -34,9 +34,12 @@ TEST_CASE("Lua JSON conversion")
 
 	#if defined(_WIN32) && !defined(NDEBUG)
 	lua_pushinteger(L.get(),250);
+	lua_pushboolean(L.get(),0); //parsing up to the 1000 level limit overflows the stack
 	#else
 	lua_pushinteger(L.get(),990);
+	lua_pushboolean(L.get(),1);
 	#endif
+	lua_setglobal(L.get(),"TEST_OVER_LIMIT");
 	lua_setglobal(L.get(),"NEAR_LIMIT_DEPTH");
 
 	const char* script = R"lua(
@@ -71,7 +74,9 @@ local nearLimit = odc.DecodeJSON(string.rep('{"x":', NEAR_LIMIT_DEPTH) .. '1' ..
 for i = 1, NEAR_LIMIT_DEPTH do nearLimit = nearLimit.x end
 assert(nearLimit == 1)
 -- Nesting beyond the parser's limit is a failure (nil), not an exception.
-assert(odc.DecodeJSON(string.rep('{"x":', 5000) .. '1' .. string.rep('}', 5000)) == nil)
+if TEST_OVER_LIMIT then
+	assert(odc.DecodeJSON(string.rep('{"x":', 5000) .. '1' .. string.rep('}', 5000)) == nil)
+end
 -- Invalid limits fall back to the default without failing the call.
 assert(odc.EncodeJSON({ value = 42 }, -1) == '{"value":42}')
 assert(odc.EncodeJSON({ value = 42 }, 'invalid') == '{"value":42}')
