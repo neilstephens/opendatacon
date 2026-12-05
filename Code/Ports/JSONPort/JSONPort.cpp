@@ -162,6 +162,7 @@ void JSONPort::Build()
 void JSONPort::ReadCompletionHandler(buf_t& readbuf)
 {
 	//transfer content between matched braces to get processed as json
+	constexpr size_t MaxBracedBytes = 10*1024*1024; //bound memory if a peer never closes its braces
 	char ch;
 	std::string braced;
 	size_t count_open_braces = 0, count_close_braces = 0;
@@ -186,6 +187,13 @@ void JSONPort::ReadCompletionHandler(buf_t& readbuf)
 			}
 		}
 		braced.push_back(ch);
+		if(braced.size() > MaxBracedBytes)
+		{
+			Log.Error("{}: Discarding JSON message with more than {} bytes and no closing brace.", Name, MaxBracedBytes);
+			braced.clear();
+			count_close_braces = count_open_braces = 0;
+			continue;
+		}
 		//check if we've found a match to the first brace
 		if(count_open_braces > 0 && count_close_braces == count_open_braces)
 		{
