@@ -4,6 +4,25 @@
 -- A schedule has 100 steps at most, so a long DOE becomes several schedules (AO3000 index ScheduleBase, +1, ...),
 -- each one self-contained: it starts by (re)setting everything that it controls.
 
+-- JSON Kafka payload looks like:
+-- { 
+--   "messageId": "ABCD1234",  
+--   "type": "Network", 
+--   "connectionPointId": "12345678901", 
+--   "batterymRID": "12345678901aabbccddeeffgghhjjkkm", 
+--   "creationTime": "2026-11-01T00:00:00+11:00", 
+--   "publishTime": "2026-11-01T00:01:00+11:00", 
+--   "publishDate": "2026-11-01", 
+--   "intervalDuration": 300, 
+--   "intervals": [ 
+--     { "intervalId": 1, "minActivePower": 0, "maxActivePower": 5000, "targetActivePower": 2500, "minEnergy": 180000, "maxEnergy": 180000 }, 
+--     { "intervalId": 2, "minActivePower": -3000, "maxActivePower": 0, "targetActivePower": -1500, "stateOfEnergyWh": 160000 }, 
+--     { "intervalId": 3, "minActivePower": 0, "maxActivePower": 5000, "targetActivePower": 3000, "stateOfEnergyWh": 190000 }, 
+--     . . . . . . .  
+--   ] 
+-- 
+-- }
+
 local ScheduleBase = 1   -- the schedule index of the first chunk
 local Priority = 45      -- 1815.2 AO3002 (lower is higher priority)
 local MaxSteps = 100
