@@ -31,6 +31,8 @@
 #include <opendatacon/Platform.h>
 #include <unordered_map>
 #include <memory>
+#include <string>
+#include <vector>
 
 class DataConcentrator;
 class ConfigParser
@@ -49,11 +51,12 @@ protected:
 	const Json::Value ConfOverrides;
 
 private:
-	void ProcessInherits(const std::string& FileName);
+	void ProcessInherits(const std::string& FileName, std::vector<std::string>& Path);
 
 	//static members
 	static std::shared_ptr<const Json::Value> RecallOrCreate(const std::string& FileName);
-	static void AddInherits(Json::Value& JSONRoot, const Json::Value& Inherits);
+	static void AddInherits(Json::Value& JSONRoot, const Json::Value& Inherits, std::vector<std::string>& Path);
+	static void EnterInherited(const std::string& FileName, std::vector<std::string>& Path);
 	static Json::Value GetConfiguration(const std::string& aConfFilename, const Json::Value& aConfOverrides);
 
 	//On windows we still need to decorate data member exports for DLL import

@@ -511,3 +511,55 @@ TEST_CASE(SUITE("Change detection - Connectors"))
 		std::remove(filename.c_str());
 	std::remove("reload_conn_test.log");
 }
+
+//A loop of inherited files must neither hang nor crash reload, whether it was already there or the reload introduces it.
+TEST_CASE(SUITE("Inherits loops"))
+{
+	const std::vector<std::string> test_files =
+	{
+		"reload_loop.conf", "reload_loop_a.conf", "reload_loop_b.conf", "reload_loop_new.conf"
+	};
+	WriteTestFile("reload_loop.conf", R"001(
+{
+	"LogName" : "reload_loop_test.log",
+	"LogFileSizekB" : 1000,
+	"NumLogFiles" : 1,
+	"LogLevel" : "debug",
+	"ConsoleLevel" : "warning",
+	"Plugins" : [],
+	"Ports" :
+	[
+		{ "Name" : "LoopUnchanged",  "Type" : "Null", "ConfFilename" : "", "ConfOverrides" : { "Inherits" : ["reload_loop_a.conf"] } },
+		{ "Name" : "LoopIntroduced", "Type" : "Null", "ConfFilename" : "", "ConfOverrides" : { "Inherits" : ["reload_loop_new.conf"] } }
+	],
+	"Connectors" : []
+}
+)001");
+	WriteTestFile("reload_loop_a.conf", R"001({ "Inherits" : ["reload_loop_b.conf"] })001");
+	WriteTestFile("reload_loop_b.conf", R"001({ "Inherits" : ["reload_loop_a.conf"] })001");
+	WriteTestFile("reload_loop_new.conf", R"001({ "Version" : 1 })001");
+	WaitForFiles();
+
+	auto datacon = StartupDatacon("reload_loop.conf");
+	auto& TheDataConcentrator = datacon.TheDataConcentrator;
+	std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+	const auto unchanged = TestHook::GetDataconPort(TheDataConcentrator,"LoopUnchanged");
+	const auto introduced = TestHook::GetDataconPort(TheDataConcentrator,"LoopIntroduced");
+
+	WriteTestFile("reload_loop_new.conf", R"001({ "Inherits" : ["reload_loop_a.conf"] })001");
+	WaitForFiles();
+
+	INFO("ReloadConfig: introducing a loop");
+	CHECK(TheDataConcentrator->ReloadConfig("reload_loop.conf",0));
+	for(int i = 0; i < 50 && TestHook::GetDataconPort(TheDataConcentrator,"LoopIntroduced") == introduced; ++i)
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	CHECK(TestHook::GetDataconPort(TheDataConcentrator,"LoopIntroduced") != introduced);
+	CHECK(TestHook::GetDataconPort(TheDataConcentrator,"LoopUnchanged") == unchanged);
+
+	ShutdownDatacon(datacon);
+
+	for(const auto& filename : test_files)
+		std::remove(filename.c_str());
+	std::remove("reload_loop_test.log");
+}

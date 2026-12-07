@@ -306,6 +306,64 @@ TEST_CASE(SUITE("Inherits in the overrides can inherit too"))
 	TestTearDown();
 }
 
+TEST_CASE(SUITE("Inherits loops"))
+{
+	TestSetup();
+
+	const auto write = [](const std::string& name, const std::string& content)
+				 {
+					 std::ofstream f(name);
+					 REQUIRE_FALSE(f.fail());
+					 f << content;
+				 };
+	write("Loop_a.test",R"001({ "Inherits" : ["Loop_b.test"] })001");
+	write("Loop_b.test",R"001({ "Inherits" : ["Loop_c.test"] })001");
+	write("Loop_c.test",R"001({ "Inherits" : ["Loop_a.test"] })001");
+	write("Loop_self.test",R"001({ "Inherits" : ["Loop_self.test"] })001");
+
+	SECTION("indirect loop in a config file")
+	{
+		TestConfigParser test_parser("Loop_a.test");
+		CHECK_THROWS_WITH(test_parser.Go(), Catch::Matchers::Contains("Inherits loop: Loop_a.test -> Loop_b.test -> Loop_c.test -> Loop_a.test"));
+	}
+	SECTION("file inheriting itself")
+	{
+		TestConfigParser test_parser("Loop_self.test");
+		CHECK_THROWS_WITH(test_parser.Go(), Catch::Matchers::Contains("Inherits loop"));
+	}
+	SECTION("loop through the overrides")
+	{
+		Json::Value overrides;
+		std::stringstream(R"001({ "Inherits" : ["Loop_b.test"] })001") >> overrides;
+		TestConfigParser test_parser("",overrides);
+		CHECK_THROWS_WITH(test_parser.Go(), Catch::Matchers::Contains("Inherits loop"));
+	}
+	SECTION("GetConfiguration")
+	{
+		Json::Value overrides;
+		std::stringstream(R"001({ "Inherits" : ["Loop_b.test"] })001") >> overrides;
+		TestConfigParser test_parser("Loop_a.test",overrides);
+		CHECK_THROWS_WITH(test_parser.GetConfiguration(), Catch::Matchers::Contains("Inherits loop"));
+	}
+	SECTION("a file inherited twice (not a loop)")
+	{
+		write("Diamond_d.test",R"001({ "Shared" : "D" })001");
+		write("Diamond_b.test",R"001({ "Inherits" : ["Diamond_d.test"] })001");
+		write("Diamond_c.test",R"001({ "Inherits" : ["Diamond_d.test"] })001");
+		write("Diamond_a.test",R"001({ "Inherits" : ["Diamond_b.test","Diamond_c.test"] })001");
+		TestConfigParser test_parser("Diamond_a.test");
+		CHECK_NOTHROW(test_parser.Go());
+		CHECK(test_parser.FinalConfig["Shared"] == "D");
+		CHECK_NOTHROW(test_parser.GetConfiguration());
+		for(const auto& name : {"Diamond_a.test","Diamond_b.test","Diamond_c.test","Diamond_d.test"})
+			std::remove(name);
+	}
+
+	for(const auto& name : {"Loop_a.test","Loop_b.test","Loop_c.test","Loop_self.test"})
+		std::remove(name);
+	TestTearDown();
+}
+
 TEST_CASE(SUITE("Cache"))
 {
 	TestSetup();

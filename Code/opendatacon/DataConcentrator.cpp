@@ -1550,6 +1550,8 @@ Json::Value DataConcentrator::FindChangedConfs(const std::string& collection_nam
 								pOld = std::make_shared<Json::Value>();
 							auto pNew = RecallOrCreate(new_filename);
 
+							//provisionally the same, so a loop that's in both configs ends the recursion
+							file_cmp_cache[old_filename+"<=>"+new_filename] = true;
 							const auto different = withoutInherits(*pOld) != withoutInherits(*pNew) || inheritsAreDifferent(*pOld,*pNew);
 							file_cmp_cache[old_filename+"<=>"+new_filename] = !different;
 							return different;
