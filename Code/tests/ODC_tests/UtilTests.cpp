@@ -82,7 +82,9 @@ TEST_CASE(SUITE("DateTime options and offsets"))
 	CHECK(datetime_to_since_epoch("1969-12-31T19:00:00.001-05:00",options) == 1);
 
 	CHECK_THROWS(datetime_to_since_epoch("2026-02-30T00:00:00.000+00:00",DateTimeOptions{}));
-	CHECK_THROWS(datetime_to_since_epoch("2026-07-15T12:34:56.1234Z",DateTimeOptions{}));
+	//more than 3 fractional digits are accepted (and truncated to milliseconds), up to 9
+	CHECK(datetime_to_since_epoch("2026-07-15T12:34:56.1239Z",DateTimeOptions{}) == datetime_to_since_epoch("2026-07-15T12:34:56.123Z",DateTimeOptions{}));
+	CHECK_THROWS(datetime_to_since_epoch("2026-07-15T12:34:56.1234567890Z",DateTimeOptions{}));
 	CHECK_THROWS(datetime_to_since_epoch("2026-07-15T12:34:56.123+05:60",DateTimeOptions{}));
 	CHECK_THROWS(datetime_to_since_epoch("2026-07-15T12:34:56.123Zjunk",DateTimeOptions{}));
 	CHECK_THROWS(datetime_to_since_epoch("1969-12-31T23:59:59.999Z",DateTimeOptions{}));
@@ -177,6 +179,66 @@ TEST_CASE(SUITE("DateTime format directives"))
 	options.format = "%F %T %z";
 	CHECK_THROWS(since_epoch_to_datetime(31536000000,options));
 	#endif
+}
+
+TEST_CASE(SUITE("DateTime parses up to 9 fractional digits, truncated to milliseconds"))
+{
+	const auto instant = msSinceEpoch_t{1700000000123}; //2023-11-14T22:13:20.123Z
+	const auto whole = msSinceEpoch_t{1700000000000};
+
+	DateTimeOptions options;
+	options.zone = "UTC";
+	options.format = "%Y-%m-%dT%H:%M:%SZ";
+
+	//none, or any number up to 9 (so there's a literal Z after them, for a format that's written and read with the same pattern)
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20Z",options) == whole);
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.5Z",options) == whole+500);
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.12Z",options) == whole+120);
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.123Z",options) == instant);
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.1234Z",options) == instant);
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.123456Z",options) == instant);
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.123456789Z",options) == instant);
+	CHECK_THROWS(datetime_to_since_epoch("2023-11-14T22:13:20.1234567890Z",options));
+	CHECK_THROWS(datetime_to_since_epoch("2023-11-14T22:13:20.12x4Z",options));
+
+	//it truncates, it doesn't round
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.999999999Z",options) == whole+999);
+	CHECK(datetime_to_since_epoch("1970-01-01T00:00:00.000999Z",options) == 0);
+	//(and what's before the epoch still isn't allowed)
+	CHECK_THROWS(datetime_to_since_epoch("1969-12-31T23:59:59.999999Z",options));
+
+	//the same for %T, with an offset
+	options.format = "%FT%T%Ez";
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.123456+00:00",options) == instant);
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.123456789+00:00",options) == instant);
+	options.zone = "+05:45"; //(an offset in the text has to match the zone)
+	CHECK(datetime_to_since_epoch("2023-11-15T03:58:20.999999+05:45",options) == whole+999);
+	options.zone = "-05:00";
+	CHECK(datetime_to_since_epoch("2023-11-14T17:13:20.123456-05:00",options) == instant);
+
+	//and for the default options (RFC 3339 in UTC, which also accepts Z)
+	const DateTimeOptions defaults;
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.123456Z",defaults) == instant);
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.123456+00:00",defaults) == instant);
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20Z",defaults) == whole);
+
+	//with a named zone
+	options.zone = "America/New_York";
+	options.format = "%F %T";
+	CHECK(datetime_to_since_epoch("2023-11-14 17:13:20.123456",options) == instant);
+
+	//formatting is unchanged: always milliseconds
+	options.zone = "UTC";
+	options.format = "%Y-%m-%dT%H:%M:%SZ";
+	CHECK(since_epoch_to_datetime(instant,options) == "2023-11-14T22:13:20.123Z");
+	//(A %S also reads a time that has no fraction. %OS isn't tested: whether it can be read depends on the C++ standard library)
+	options.format = "%Y-%m-%dT%H:%M:%SZ";
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20Z",options) == whole);
+
+	//the legacy style (%e) is a separate path, and still wants exactly 3 digits at the end
+	const std::string legacy = "%Y-%m-%dT%H:%M:%S.%e";
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.123",legacy,true) == instant);
+	CHECK_THROWS(datetime_to_since_epoch("2023-11-14T22:13:20.123456",legacy,true));
 }
 
 TEST_CASE(SUITE("DateTime legacy formats"))

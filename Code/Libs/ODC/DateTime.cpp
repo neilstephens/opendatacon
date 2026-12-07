@@ -262,11 +262,13 @@ msSinceEpoch_t ParseDate(std::string text, const DateTimeOptions& options)
 		GetZone(text.substr(text.size()-6));
 	}
 
-	WallTime wall{};
+	//Parse with nanosecond precision, so that %S and %T accept up to 9 fractional digits (or none),
+	//	then truncate to the millisecond resolution of timestamps. (Parsing straight into milliseconds only accepts 3 digits)
+	dt::local_time<nanoseconds> parsed{};
 	minutes offset = minutes::min();
 	std::istringstream input(text);
 	input.imbue(std::locale::classic());
-	input >> dt::parse(pattern,wall,offset);
+	input >> dt::parse(pattern,parsed,offset);
 
 	if(input.fail())
 		throw std::runtime_error("Invalid datetime");
@@ -274,6 +276,7 @@ msSinceEpoch_t ParseDate(std::string text, const DateTimeOptions& options)
 	if(!input.eof())
 		throw std::runtime_error("Trailing datetime input");
 
+	WallTime wall = dt::floor<milliseconds>(parsed);
 	wall += fraction;
 	Instant instant;
 	if(offset != minutes::min())
