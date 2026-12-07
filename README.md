@@ -365,6 +365,7 @@ Here are the available keys for configuration of a port in opendatacon. An objec
 | "Name" | string | The name of the port. This needs to be a unique identifier. | Yes | N/A |
 | "Type" | string | This defines the specific implementation of a port. There is an inbuilt port implementation called "Null" (which throws away data - for testing), but otherwise, ports are implemented in libraries, and this is used to find the port construction routine in the library. See "Library" below for how the library itself is found. | Yes | N/A |
 | "ConfFilename" | string | The filepath/name to a file containing the implementation specific configuration for the port. This is discussed separately for the included port types in following sections. | Yes | N/A |
+| "ConfOverrides" | object | Implementation specific configuration, in the main configuration itself. It is applied after the "ConfFilename" file, so it adds to or overrides it. Like a config file, it can have an "Inherits" list of files, which are applied before the rest of the object (and after the "ConfFilename" file and the files that it inherits). | No | Empty |
 | "Library" | string | The base name of the library containing the port implementation. This is required if the library contains multiple port implementations, and hence can't be derived from the port type. Eg. The DNP3 port library contains the port implementations DNP3Outstation and DNP3Master, but the library base name is "DNP3Port" (which resolves to libDNP3Port.so/dylib under POSIX and DNP3Port.dll under windows). By default the library base name is assumed to be "Type"Port. | No | Derived from "Type" |
 
 ### Connector configuration
@@ -930,7 +931,7 @@ Custom chrono patterns include `%F` (date), `%T` (time), `%z`/`%Ez` (offset) and
 
 Options specify `zone` (`UTC`, `local`, an IANA name or a fixed offset such as `+05:45`), `format`, `style` (`chrono` or `legacy`) and `ambiguous` (`reject`, `earliest` or `latest`).
 
-`DateTimeOptions` is configured per port. To share the same settings across ports, put them in a common file and reference it through each port config's existing `Inherits` list:
+`DateTimeOptions` is configured per port. To share the same settings across ports, put them in a common file and reference it through each port config's existing `Inherits` list (in the port's config file, or in its "ConfOverrides"):
 
 `shared-datetime.json`:
 

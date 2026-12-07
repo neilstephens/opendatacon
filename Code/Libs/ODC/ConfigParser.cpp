@@ -70,7 +70,13 @@ void ConfigParser::ProcessFile()
 	try
 	{
 		if(!ConfOverrides.isNull())
+		{
+			//Like a config file, the overrides can inherit from other files.
+			if(ConfOverrides.isObject() && ConfOverrides.isMember("Inherits") && ConfOverrides["Inherits"].isArray())
+				for(Json::ArrayIndex n=0; n<ConfOverrides["Inherits"].size(); n++)
+					ProcessInherits(ConfOverrides["Inherits"][n].asString());
 			ProcessElements(ConfOverrides);
+		}
 	}
 	catch(const std::exception& e)
 	{
@@ -131,6 +137,10 @@ Json::Value ConfigParser::GetConfiguration(const std::string& aConfFilename, con
 	if(JSONRoot[aConfFilename].isMember("Inherits"))
 	{
 		AddInherits(JSONRoot, JSONRoot[aConfFilename]["Inherits"]);
+	}
+	if(aConfOverrides.isObject() && aConfOverrides.isMember("Inherits"))
+	{
+		AddInherits(JSONRoot, aConfOverrides["Inherits"]);
 	}
 	JSONRoot["ConfOverrides"] = aConfOverrides;
 

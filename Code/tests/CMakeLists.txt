@@ -19,6 +19,7 @@
  #
 add_subdirectory(ODC_tests)
 add_subdirectory(C_API_tests)
+add_subdirectory(Reload_tests)
 
 if(WEBUI)
 add_test(NAME CTEST_WebUI_assets
