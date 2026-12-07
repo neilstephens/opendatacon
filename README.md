@@ -243,7 +243,7 @@ Ports are the interface between opendatacon and the outside world. A Port transl
 *   MD3 Master and Outstation ports
 *   File transfer port
 *   Python port - **DEPRECATED**. Still supported for legacy applications, but receives only critical fixes and may be removed in a future release. Use the Lua port (below) for new work
-*   Kafka producer and consumer ports
+*   Kafka producer and consumer ports; see [Event translation configuration](Code/Libs/ODC/TranslationConfig.md)
 *   GoModbus client and server ports (via C API)
 *   ICCP client and server ports (IEC 60870-6 TASE.2); see [ICCPPort documentation](Code/Ports/ICCPPort/README.md)
 *   Lua port
@@ -925,7 +925,7 @@ Timestamps are unsigned Unix epoch milliseconds. Existing C++ calls and Lua call
 
 Lua accepts an optional third boolean: `true` selects UTC; omitted or `false` selects local time.
 
-New C++ `DateTimeOptions`, Lua options tables and C API 1.2 `C_DateTimeOptions` default to UTC and RFC 3339, for example `2026-07-15T12:34:56.123+00:00`. The default parser also accepts `Z`.
+New C++ `DateTimeOptions`, Lua options tables and C API 1.2 `C_DateTimeOptions` default to UTC and RFC 3339, for example `2026-07-15T12:34:56.123+00:00`. The default parser also accepts `Z`. When parsing a chrono pattern, `%S` and `%T` accept no fractional seconds or up to nine digits of them, truncated (not rounded) to milliseconds.
 
 Custom chrono patterns include `%F` (date), `%T` (time), `%z`/`%Ez` (offset) and `%Z` (abbreviation); in chrono patterns `%e` is the day of the month. See the [chrono format reference](https://en.cppreference.com/w/cpp/chrono/parse) for additional directives.
 
