@@ -24,6 +24,7 @@
  *      Author: Neil Stephens <dearknarl@gmail.com>
  */
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <opendatacon/ConfigParser.h>
@@ -40,16 +41,31 @@ ConfigParser::ConfigParser(const std::string& aConfFilename, const Json::Value& 
 	ConfOverrides(aConfOverrides)
 {}
 
-void ConfigParser::ProcessInherits(const std::string& FileName)
+//static
+void ConfigParser::EnterInherited(const std::string& FileName, std::vector<std::string>& Path)
 {
+	if(std::find(Path.begin(),Path.end(),FileName) != Path.end())
+	{
+		std::string loop;
+		for(const auto& name : Path)
+			loop += name + " -> ";
+		throw std::runtime_error("Inherits loop: " + loop + FileName);
+	}
+	Path.push_back(FileName);
+}
+
+void ConfigParser::ProcessInherits(const std::string& FileName, std::vector<std::string>& Path)
+{
+	EnterInherited(FileName,Path);
 	auto pJSONRoot = RecallOrCreate(FileName);
 	if(pJSONRoot)
 	{
 		if(pJSONRoot->isMember("Inherits") && (*pJSONRoot)["Inherits"].isArray())
 			for(Json::ArrayIndex n=0; n<(*pJSONRoot)["Inherits"].size(); n++)
-				ProcessInherits((*pJSONRoot)["Inherits"][n].asString());
+				ProcessInherits((*pJSONRoot)["Inherits"][n].asString(),Path);
 		ProcessElements(*pJSONRoot);
 	}
+	Path.pop_back();
 }
 
 void ConfigParser::ProcessFile()
@@ -57,7 +73,10 @@ void ConfigParser::ProcessFile()
 	try
 	{
 		if(!ConfFilename.empty())
-			ProcessInherits(ConfFilename);
+		{
+			std::vector<std::string> path;
+			ProcessInherits(ConfFilename,path);
+		}
 	}
 	catch(const std::exception& e)
 	{
@@ -74,7 +93,10 @@ void ConfigParser::ProcessFile()
 			//Like a config file, the overrides can inherit from other files.
 			if(ConfOverrides.isObject() && ConfOverrides.isMember("Inherits") && ConfOverrides["Inherits"].isArray())
 				for(Json::ArrayIndex n=0; n<ConfOverrides["Inherits"].size(); n++)
-					ProcessInherits(ConfOverrides["Inherits"][n].asString());
+				{
+					std::vector<std::string> path;
+					ProcessInherits(ConfOverrides["Inherits"][n].asString(),path);
+				}
 			ProcessElements(ConfOverrides);
 		}
 	}
@@ -118,14 +140,16 @@ std::shared_ptr<const Json::Value> ConfigParser::RecallOrCreate(const std::strin
 }
 
 //static
-void ConfigParser::AddInherits(Json::Value& JSONRoot, const Json::Value& Inherits)
+void ConfigParser::AddInherits(Json::Value& JSONRoot, const Json::Value& Inherits, std::vector<std::string>& Path)
 {
 	for(auto& InheritFile : Inherits)
 	{
 		auto Filename = InheritFile.asString();
+		EnterInherited(Filename,Path);
 		JSONRoot[Filename] = *RecallOrCreate(Filename);
 		if (JSONRoot[Filename].isMember("Inherits"))
-			AddInherits(JSONRoot, JSONRoot[Filename]["Inherits"]);
+			AddInherits(JSONRoot, JSONRoot[Filename]["Inherits"], Path);
+		Path.pop_back();
 	}
 }
 
@@ -136,11 +160,13 @@ Json::Value ConfigParser::GetConfiguration(const std::string& aConfFilename, con
 	JSONRoot[aConfFilename] = *RecallOrCreate(aConfFilename);
 	if(JSONRoot[aConfFilename].isMember("Inherits"))
 	{
-		AddInherits(JSONRoot, JSONRoot[aConfFilename]["Inherits"]);
+		std::vector<std::string> path{aConfFilename};
+		AddInherits(JSONRoot, JSONRoot[aConfFilename]["Inherits"], path);
 	}
 	if(aConfOverrides.isObject() && aConfOverrides.isMember("Inherits"))
 	{
-		AddInherits(JSONRoot, aConfOverrides["Inherits"]);
+		std::vector<std::string> path;
+		AddInherits(JSONRoot, aConfOverrides["Inherits"], path);
 	}
 	JSONRoot["ConfOverrides"] = aConfOverrides;
 
