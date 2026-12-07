@@ -1514,7 +1514,31 @@ Json::Value DataConcentrator::FindChangedConfs(const std::string& collection_nam
 		const auto old_object_it = OldObjects.find(name);
 		if(old_object_it != OldObjects.end())
 		{
-			std::function<bool(const std::string&, const std::string&)>
+			auto withoutInherits = [](Json::Value conf)
+						     {
+							     if(conf.isObject())
+								     conf.removeMember("Inherits");
+							     return conf;
+						     };
+			auto inheritsOf = [](const Json::Value& conf) -> Json::Value
+						{
+							if(conf.isObject() && conf.isMember("Inherits") && conf["Inherits"].isArray())
+								return conf["Inherits"];
+							return Json::Value(Json::arrayValue);
+						};
+			std::function<bool(const std::string&, const std::string&)> fileIsDifferent;
+			//compare the Inherits by position - the number of them, and then the contents of each pair of files
+			auto inheritsAreDifferent = [&](const Json::Value& old_conf, const Json::Value& new_conf)->bool
+							    {
+								    const auto old_inherits = inheritsOf(old_conf);
+								    const auto new_inherits = inheritsOf(new_conf);
+								    if(old_inherits.size() != new_inherits.size())
+									    return true;
+								    for(Json::ArrayIndex n = 0; n < new_inherits.size(); ++n)
+									    if(fileIsDifferent(old_inherits[n].asString(),new_inherits[n].asString()))
+										    return true;
+								    return false;
+							    };
 			fileIsDifferent = [&](const std::string& old_filename, const std::string& new_filename)->bool
 						{
 							auto file_cmp_result_it = file_cmp_cache.find(old_filename+"<=>"+new_filename);
@@ -1526,27 +1550,9 @@ Json::Value DataConcentrator::FindChangedConfs(const std::string& collection_nam
 								pOld = std::make_shared<Json::Value>();
 							auto pNew = RecallOrCreate(new_filename);
 
-							if(*pOld != *pNew)
-							{
-								file_cmp_cache[old_filename+"<=>"+new_filename] = false;
-								return true;
-							}
-
-							if(pNew->isMember("Inherits") && (*pNew)["Inherits"].isArray())
-							{
-								for(Json::ArrayIndex n = 0; n < (*pNew)["Inherits"].size(); ++n)
-								{
-									const auto& filename = (*pNew)["Inherits"][n].asString();
-									if(fileIsDifferent(filename,filename))
-									{
-										file_cmp_cache[old_filename+"<=>"+new_filename] = false;
-										return true;
-									}
-								}
-							}
-
-							file_cmp_cache[old_filename+"<=>"+new_filename] = true;
-							return false;
+							const auto different = withoutInherits(*pOld) != withoutInherits(*pNew) || inheritsAreDifferent(*pOld,*pNew);
+							file_cmp_cache[old_filename+"<=>"+new_filename] = !different;
+							return different;
 						};
 			auto isDifferent = [&]() -> bool
 						 {
@@ -1554,7 +1560,11 @@ Json::Value DataConcentrator::FindChangedConfs(const std::string& collection_nam
 								 return true;
 							 if(old_object_it->second["Library"] != new_object["Library"])
 								 return true;
-							 if(old_object_it->second["ConfOverrides"] != new_object["ConfOverrides"])
+							 const auto& old_overrides = old_object_it->second["ConfOverrides"];
+							 const auto& new_overrides = new_object["ConfOverrides"];
+							 if(withoutInherits(old_overrides) != withoutInherits(new_overrides))
+								 return true;
+							 if(inheritsAreDifferent(old_overrides,new_overrides))
 								 return true;
 
 							 const auto& old_filename = old_object_it->second["ConfFilename"].asString();

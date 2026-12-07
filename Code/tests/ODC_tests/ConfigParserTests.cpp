@@ -111,11 +111,30 @@ Json::Value PrepInputs()
 	return overrides;
 }
 
+//A file for the overrides to inherit, for the tests of Inherits in ConfOverrides
+const char* parent_file3_s =
+	R"001(
+{
+	"One" : "Parent3",
+	"Four" : "Parent3",
+	"Six" : "Parent3"
+}
+)001";
+
+void PrepInher3()
+{
+	std::ofstream finher3("Inher3.test");
+	REQUIRE_FALSE(finher3.fail());
+	finher3 << parent_file3_s;
+	finher3.close();
+}
+
 void RemoveInputs()
 {
 	std::remove("Conf.test");
 	std::remove("Inher1.test");
 	std::remove("Inher2.test");
+	std::remove("Inher3.test");
 }
 
 TEST_CASE(SUITE("Elements"))
@@ -199,6 +218,94 @@ TEST_CASE(SUITE("Overrides"))
 	TestTearDown();
 }
 
+TEST_CASE(SUITE("Inherits in the overrides"))
+{
+	TestSetup();
+
+	auto overrides = PrepInputs();
+	PrepInher3();
+	overrides["Inherits"].append("Inher3.test");
+	TestConfigParser test_parser("Conf.test", overrides);
+	test_parser.Go();
+
+	//The overrides' Inherits are applied after the config file (and what it inherits), but before the overrides' own elements.
+	Json::Value expected;
+	std::stringstream(R"001(
+				{
+					  "Inherits" : [ "Inher3.test" ],
+					  "One" : "Parent3",
+					  "Two" : "Parent2",
+					  "Three" : "Own",
+					  "Four" : "Override",
+					  "Five" : "Override",
+					  "Six" : "Parent3"
+				}
+				)001") >> expected;
+
+	REQUIRE(test_parser.FinalConfig == expected);
+
+	RemoveInputs();
+	TestTearDown();
+}
+
+TEST_CASE(SUITE("Inherits in the overrides, with no config file"))
+{
+	TestSetup();
+
+	PrepInputs();
+	PrepInher3();
+	Json::Value overrides;
+	std::stringstream(R"001(
+				{
+					  "Inherits" : [ "Inher1.test", "Inher3.test" ],
+					  "Five" : "Override"
+				}
+				)001") >> overrides;
+	TestConfigParser test_parser("",overrides);
+	test_parser.Go();
+
+	Json::Value expected;
+	std::stringstream(R"001(
+				{
+					  "Inherits" : [ "Inher1.test", "Inher3.test" ],
+					  "One" : "Parent3",
+					  "Two" : "Parent1",
+					  "Four" : "Parent3",
+					  "Five" : "Override",
+					  "Six" : "Parent3"
+				}
+				)001") >> expected;
+
+	REQUIRE(test_parser.FinalConfig == expected);
+
+	RemoveInputs();
+	TestTearDown();
+}
+
+TEST_CASE(SUITE("Inherits in the overrides can inherit too"))
+{
+	TestSetup();
+
+	PrepInputs();
+	//Inher4 inherits Inher1, so that's applied first
+	std::ofstream finher4("Inher4.test");
+	REQUIRE_FALSE(finher4.fail());
+	finher4 << R"001({ "Inherits" : ["Inher1.test"], "Two" : "Parent4" })001";
+	finher4.close();
+
+	Json::Value overrides;
+	std::stringstream(R"001({ "Inherits" : [ "Inher4.test" ] })001") >> overrides;
+	TestConfigParser test_parser("",overrides);
+	test_parser.Go();
+
+	REQUIRE(test_parser.FinalConfig["One"] == "Parent1");
+	REQUIRE(test_parser.FinalConfig["Two"] == "Parent4");
+
+	RemoveInputs();
+	std::remove("Inher4.test");
+	TestTearDown();
+}
+
 TEST_CASE(SUITE("Cache"))
 {
 	TestSetup();
@@ -215,6 +322,31 @@ TEST_CASE(SUITE("Cache"))
 
 	REQUIRE(test_parser.FinalConfig == test_parser2.FinalConfig);
 
+	TestTearDown();
+}
+
+TEST_CASE(SUITE("Get with inherits in the overrides"))
+{
+	TestSetup();
+
+	auto overrides = PrepInputs();
+	PrepInher3();
+	overrides["Inherits"].append("Inher3.test");
+	TestConfigParser test_parser("Conf.test", overrides);
+	test_parser.Go();
+
+	//the files that the overrides inherit are included too, like the ones that the config file inherits
+	const auto got = test_parser.GetConfiguration();
+	REQUIRE(got.isMember("Conf.test"));
+	REQUIRE(got.isMember("Inher1.test"));
+	REQUIRE(got.isMember("Inher2.test"));
+	REQUIRE(got.isMember("Inher3.test"));
+	REQUIRE(got.isMember("ConfOverrides"));
+	CHECK(got["Inher3.test"]["Six"] == "Parent3");
+	CHECK(got["ConfOverrides"]["Inherits"][0] == "Inher3.test");
+	CHECK(got.getMemberNames().size() == 5);
+
+	RemoveInputs();
 	TestTearDown();
 }
 
