@@ -544,18 +544,32 @@ TEST_CASE(SUITE("Inherits loops"))
 	auto& TheDataConcentrator = datacon.TheDataConcentrator;
 	std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
-	const auto unchanged = TestHook::GetDataconPort(TheDataConcentrator,"LoopUnchanged");
-	const auto introduced = TestHook::GetDataconPort(TheDataConcentrator,"LoopIntroduced");
+	//the old port is destroyed before the new one is made, so a replacement can land at the same address: it's replaced if it's gone or elsewhere
+	struct Watch
+	{
+		std::weak_ptr<DataPort> Weak;
+		const DataPort* Address;
+	};
+	const auto Watching = [&](const std::string& name)
+				    {
+					    return Watch{TestHook::GetDataconPortWeak(TheDataConcentrator,name), TestHook::GetDataconPort(TheDataConcentrator,name)};
+				    };
+	const auto Replaced = [&](const std::string& name, const Watch& watch)
+				    {
+					    return watch.Weak.expired() || TestHook::GetDataconPort(TheDataConcentrator,name) != watch.Address;
+				    };
+	const auto unchanged = Watching("LoopUnchanged");
+	const auto introduced = Watching("LoopIntroduced");
 
 	WriteTestFile("reload_loop_new.conf", R"001({ "Inherits" : ["reload_loop_a.conf"] })001");
 	WaitForFiles();
 
 	INFO("ReloadConfig: introducing a loop");
 	CHECK(TheDataConcentrator->ReloadConfig("reload_loop.conf",0));
-	for(int i = 0; i < 50 && TestHook::GetDataconPort(TheDataConcentrator,"LoopIntroduced") == introduced; ++i)
+	for(int i = 0; i < 50 && !Replaced("LoopIntroduced",introduced); ++i)
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
-	CHECK(TestHook::GetDataconPort(TheDataConcentrator,"LoopIntroduced") != introduced);
-	CHECK(TestHook::GetDataconPort(TheDataConcentrator,"LoopUnchanged") == unchanged);
+	CHECK(Replaced("LoopIntroduced",introduced));
+	CHECK_FALSE(Replaced("LoopUnchanged",unchanged));
 
 	ShutdownDatacon(datacon);
 
