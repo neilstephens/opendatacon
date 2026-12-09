@@ -20,6 +20,7 @@
 * [Lua scripts](#lua-scripts)
 * [For port authors: the asynchronous interface](#for-port-authors-the-asynchronous-interface)
 * [Example: Sparkplug B](#example-sparkplug-b)
+* [Complete examples](#complete-examples)
 * [Migrating from the current options](#migrating-from-the-current-options)
 * [Status of the design decisions](#status-of-the-design-decisions)
 
@@ -42,6 +43,24 @@
 | Old config keys | | Removed. There is **no compatibility mode**: see [migrating](#migrating-from-the-current-options). |
 
 ## Structure of the configuration
+
+```mermaid
+flowchart LR
+  subgraph Writing
+    direction LR
+    E1([event]) --> P1["find the point<br/>(PointTranslationMap)"]
+    P1 --> PC1["payload codec"] --> M1([message payload])
+    P1 --> KC1["key codec"] --> K1([key])
+  end
+  subgraph Reading
+    direction LR
+    K2([key]) --> KC2["key codec<br/>(a hint)"] --> F2["find the point<br/>(PointIdentities)"]
+    M2([message payload]) --> PC2["payload codec"] --> F2
+    F2 --> E2([event])
+  end
+```
+
+Each point has a payload codec and a key codec (the defaults, or its own). A codec is made from a definition in the port's `Codecs`, and its type (`JSON`, `Protobuf`, ...) is found by name in a global registry.
 
 *A note on words:* "payload" is used in two senses. A `PayloadCodec` makes the **message payload** (the value part of a message), from events. The **event payload** is the data in an event, and is the `<PAYLOAD>` field. Where it isn't clear from the context, this document says which.
 
@@ -92,6 +111,26 @@ Every codec has a `Type`. The rest of its members depend on the type, see [codec
 
 Points that use the same codec definition share it (a stateless codec is compiled once for the whole process, so hundreds of ports with a shared `Codecs` block don't each have a copy). A Lua codec has its own state for each port.
 
+How the parts of the configuration fit together:
+
+```mermaid
+flowchart TD
+  L["port config<br/>(the files it Inherits, then ConfFilename, then ConfOverrides)"]
+  L --> C["Codecs: named definitions"]
+  L --> DF["DefaultPayloadCodec, DefaultKeyCodec"]
+  L --> PTM["PointTranslationMap entries<br/>(extra fields, PayloadCodec, KeyCodec)"]
+  DF -. "names" .-> C
+  PTM -. "names" .-> C
+  C --> T["Type"]
+  T -. "found in" .-> CR[("codec types<br/>(global: built in, or a library)")]
+  C --> LO["layout: Envelope, Item,<br/>Variants, Fragments"]
+  C --> FL["Fields"]
+  C --> PA["Params, options"]
+  LO --> FO["fields: &lt;PLACEHOLDER&gt;,<br/>or $Field with $As, ..."]
+  FL --> FO
+  FO -. "$As names" .-> VR[("conversions<br/>(global: built in, or a library)")]
+```
+
 ### Parameters
 
 A codec can have **parameters**: constants that are fixed when it is created, used as `<PARAM:name>`. They are the answer to "this codec is the same for every port, except for this one value" (a Sparkplug group and node, a site id), and because they never change they are *static*, so they can be used in keys.
@@ -133,9 +172,11 @@ A **field** is a value that a codec can put in a message, or take from one. It's
 
 *Scope.* `<EVENTTYPE>`, `<INDEX>`, `<PAYLOAD>`, `<TIMESTAMP>`, ... and `<POINT:>` belong to an item. An envelope can only use `<PARAM:>`, `<DYN:>`, `<NOW>`, `<UUID>`, `<ITEMS>`, `<ITEMCOUNT>` and constants. That's checked when the config is loaded.
 
-*Static fields.* Whether a message could differ for events of the same point is known from the fields it uses (`<TIMESTAMP>`, `<PAYLOAD>`, `<QUALITY>`, `<DYN:>`, `<NOW>`, `<UUID>` do make it differ; `<PARAM:>` doesn't). That's how it's decided whether a [key](#keys) is allowed.
+*Static fields.* Whether a message could differ for events of the same point is known from the fields it uses (`<TIMESTAMP>`, `<PAYLOAD>`, `<QUALITY>`, their parts (`<PAYLOAD:part>`, `<QUALITY:flag>`), `<DYN:>`, `<NOW>`, `<UUID>` do make it differ; `<PARAM:>` doesn't). An alias is static if its `$Field` is, and a conversion doesn't change it. That's how it's decided whether a [key](#keys) is allowed.
 
 **How a placeholder is used.** In a structured codec, a string that is *exactly one* placeholder is replaced by the field's value, keeping its type: `"Idx" : "<INDEX>"` gives a number. A string with other text around placeholders is **interpolated** into text: `"Id" : "<POINT:Site>.<POINT:Name>"`. A string with no placeholders is a literal. In a `Template` codec everything is text.
+
+When reading, an interpolated string is matched like a `Template`: the text between the placeholders has to be there, and each placeholder takes the shortest text that fits (so `"RTU1.Bay2.Breaker"` read with `"<POINT:Device>.<POINT:Name>"` gives `RTU1` and `Bay2.Breaker`). Two placeholders with nothing between them can't be told apart, so that's a config error in a codec that reads.
 
 ## Layouts
 
@@ -145,10 +186,18 @@ A layout is the shape of a message. In the structured codecs (`JSON`, `CBOR`, `P
 |---|---|
 | `Item` | The layout of one event. |
 | `Envelope` | A layout around the items. It has `"<ITEMS>"` where the items go, in an array (or a `repeated` field), and can be at any depth. At most one `<ITEMS>`. Without an envelope the message is the item. |
-| `Variants` | Named alternatives of `Item` and/or `Envelope`, which the port chooses when it makes a message. A codec that a port needs a variant from, and doesn't have it, is a config error. |
+| `Variants` | Named alternatives of `Item` and/or `Envelope`, which the port chooses when it makes a message. A port checks, when it starts, that its codecs have the variants it needs, and says which ones are mandatory (see its documentation). A variant that a codec doesn't have uses the base `Item` and `Envelope`. |
 | `Fragments` | Named pieces of layout, to use with `{"$Ref" : "name"}` wherever a layout is wanted. |
 
 A single event is a batch of one: an event gets the envelope, with one item in it. A port can ask for any number of items in one message (the Sparkplug birth message has all the points in it), or let the codec's own logic (a Lua script) choose.
+
+**Reading an envelope.** A message with several items gives one event for each. The envelope's own fields are read too:
+
+* `<NOW>` is the time of every item that has no `<TIMESTAMP>` of its own (the time of reading, if the envelope has none either).
+* `<PARAM:name>` has to be equal to the codec's value, like a literal.
+* `<DYN:name>` values are given to the port with the events (a sequence number to check, for example).
+
+**No envelope.** Without an `Envelope`, the message is the item: one event per message. A port that gives such a codec a batch gets one message for each item. In `JSON` and `CBOR` the `Item` can be an array, for a compact, positional message: `["<INDEX>", "<PAYLOAD>", "<TIMESTAMP>"]`.
 
 **Directives.** A layout is the message's own structure, so the words of this configuration language that appear *inside* it start with `$`, the way JSON Schema writes `$ref`, and can't be mistaken for members of the message: `$Field`, `$As`, `$OnRangeError`, `$IfAbsent`, `$Alias`, `$Switch`, `$Cases`, `$Default` and `$Ref`.
 
@@ -167,7 +216,7 @@ A single event is a batch of one: an event gets the envelope, with one item in i
 | `$Field` | The placeholder. |
 | `$As` | The conversion: `Number`, `Integer`, `Boolean`, `Text`, `Bytes`, `Float32`, `Float64`, `Int32Bits`, `DateTime`, `Scale`, `Map`, ... and, for a protobuf field, the name of its type (`google.protobuf.Timestamp`). A conversion's options are other members of the field (`"Factor" : 0.001`). See [conversions](#conversions). |
 | `$OnRangeError` | What to do when the value doesn't fit: `Error`, `Clamp` or `Default`. |
-| `$IfAbsent` | What to do when the field has no value (a `<DYN:>` that wasn't given, a point without that extra field, an event with no payload): `Omit` the member, write `Null`, `Error` (don't send), or `{"Default" : ...}`. |
+| `$IfAbsent` | What to do when the field has no value (a `<DYN:>` that wasn't given, a point without that extra field, an event with no payload): `Omit` the member, write `Null`, `Error` (don't send), or `{"Default" : ...}`. When reading, a `Default` is used for a member that the message doesn't have, before any other default (such as a [part's](#parts-of-a-payload)). |
 | `$Alias` | Only in `Fields`: a name for the field, used as a placeholder. See [`Fields`](#fields). |
 
 **Absent values.** By default a member that is a single placeholder is left out if the value is absent. Text that is made of several placeholders, and one is absent, makes the event *not be sent*, with a warning (this is a deliberate difference to the current `Template`, which writes the placeholder text). `IfAbsent` changes that for any member.
@@ -179,6 +228,7 @@ A single event is a batch of one: an event gets the envelope, with one item in i
 ```
 
 * The field has to be known before a message is read: `<EVENTTYPE>` (from the point), a `<POINT:>` or a `<PARAM:>`, or an [alias](#fields) of one of them.
+* When reading, the point is found first, from the fields that aren't inside a switch (and the key), and then the switch is decided. So the fields that identify a point can't be only inside a switch.
 * The cases are matched against the field's value as text, converted as it is everywhere in the codec. If `Fields` makes `<EVENTTYPE>` an integer, the cases are `"1"`, `"3"`, ...; to switch on the names and write the numbers, give the numbers an alias. The case keys are checked against the values the field can have when the config is loaded.
 
 ### `Fields`
@@ -228,7 +278,7 @@ Structured JSON, from a layout. Messages are written compactly (no spaces), with
 }
 ```
 
-Reading JSON follows the same layout, matching by shape and taking values from the placeholders. A number like `1.0` and `1` are both a number to read.
+Reading JSON follows the same layout, by the same rules as [`CBOR`](#cbor): maps are read by key, in any order, and members that the layout doesn't mention are ignored; arrays are positional; a literal in the layout has to be equal to the message's. A number like `1.0` and `1` are both a number to read.
 
 ### `CBOR`
 
@@ -253,7 +303,7 @@ CBOR translation isn't used anywhere yet, so nothing is kept for compatibility. 
 (A compact layout is a layout that is an array: `["<TIMESTAMP>", "<EVENTTYPE>", "<INDEX>", "<QUALITY>", "<PAYLOAD>"]`.) With no `Item`, the codec uses the [default event layout](#default-event-layout).
 
 The payload types are a `Binary` as a boolean, an `Analog` as a float, a `Counter` as an unsigned integer, an `OctetString` as a byte string, a quality event as the
-flags, a `ConnectState` as text, and the composite types (`ControlRelayOutputBlock`, the `AnalogOutput*` types, `DoubleBitBinary`, `TimeAndInterval`, ...) as arrays of their parts. (A layout can place the parts itself with [`<PAYLOAD:part>`](#parts-of-a-payload).)
+flags, a `ConnectState` as text, and the composite types (`ControlRelayOutputBlock`, the `AnalogOutput*` types, `DoubleBitBinary`, `TimeAndInterval`, ...) as maps of their [parts](#parts-of-a-payload), by name. (A layout can place the parts itself with `<PAYLOAD:part>`.)
 (Optionally, a timestamp could use a CBOR tag, such as tag 1 for epoch time. That's not planned yet.)
 
 ### Default event layout
@@ -323,6 +373,8 @@ A script, with `Code` or `File`. See [Lua scripts](#lua-scripts).
 { "Type" : "Lua", "File" : "scripts/DOESchedule.lua" }
 ```
 
+The script is given the name of the variant that the port asks for. If it handles variants, the definition lists them, so a port can check them like any codec's (the script isn't run to find out): `{ "Type" : "Lua", "File" : "scripts/spb.lua", "Variants" : ["birth", "data", "death"] }`.
+
 ### `Literal`
 
 A fixed value, for keys: `{ "Type" : "Literal", "Value" : "mykey" }`. It never identifies a point.
@@ -355,6 +407,20 @@ A value goes into a field of a type, and may need to change to fit. That's one r
 
 **The conversion is chosen** by, in order: the field's `$As`, the codec's [`Fields`](#fields), and the default for the value's type and the field's type. The field's type is the descriptor's in `Protobuf`, text in `Template`, and the value's own in `JSON` and `CBOR`.
 
+```mermaid
+flowchart LR
+  subgraph Source
+    E["the event: PAYLOAD, PAYLOAD:part,<br/>QUALITY:flag, TIMESTAMP, ..."]
+    P["the point or the codec: POINT:x, PARAM:x<br/>(converted once, at load)"]
+    D["the port, per message: DYN:x, NOW"]
+  end
+  E & P & D --> C{"which conversion?<br/>1. the field's $As<br/>2. the codec's Fields<br/>3. the default for the types"}
+  C --> T["to the field's type<br/>Protobuf: the descriptor's<br/>JSON, CBOR: the value's own<br/>Template: text"]
+  T --> M([message])
+```
+
+Reading runs the same way back: the field's value in the message is converted back to the event's, by the same conversion.
+
 ### Default conversions
 
 | From | To | |
@@ -363,11 +429,13 @@ A value goes into a field of a type, and may need to change to fit. That's one r
 | number, boolean | text | As `1`/`0`, or `true`/`false`, by the target. |
 | text | number, boolean | Parsed. A failure is an error for the message. |
 | boolean | number | `1` or `0` |
-| event type, control code | text | The name (`Binary`, `LATCH_ON`). The default in `JSON` and `CBOR`. |
-| event type, control code | number | The number (`1`, `7`) |
+| event type, control code, command status, connect state | text | The name (`Binary`, `LATCH_ON`, `SUCCESS`, `CONNECTED`). The default in `JSON` and `CBOR`. |
+| event type, control code, command status, connect state | number | The number (`1`, `7`, `0`, ...) |
 | quality flags | text | The names of the flags, as now. The default in `JSON` and `CBOR`. |
 | quality flags | number | The bits |
 | octet string | text | By `OctetStringFormat` |
+| a payload with [parts](#parts-of-a-payload) | text | As now (`\|LATCH_ON\|Count 1\|ON 100ms\|OFF 100ms\|`) |
+| a payload with parts | a map | A map of its parts by name (`{"Code" : "LATCH_ON", "Count" : 1, ...}`), each converted by its default. The default in `JSON` and `CBOR`. |
 | time (`<TIMESTAMP>`, `<NOW>`) | number | Milliseconds since the Unix epoch. The default in `JSON` and `CBOR`. |
 | time | `google.protobuf.Timestamp` | The seconds and nanoseconds |
 | `<POINT:name>`, `<PARAM:name>` | the field's type | Converted once, when the codec is made, so a bad value stops the config loading. |
@@ -387,7 +455,7 @@ A value goes into a field of a type, and may need to change to fit. That's one r
 | `Scale` | `Factor` | Multiplies when writing, divides when reading |
 | `Map` | `Map`, `MapRead` | A table of values. See [`Map`](#map). |
 
-A port can add conversions of its own, for an encoding that the built-in ones can't describe (a packed opcode, for example). A conversion that a port adds can only be used by that port's codecs. Every conversion's options and types are checked when the config is loaded.
+A library can add conversions, for an encoding that the built-in ones can't describe (a packed opcode, for example). Conversions are global, like codec types: one that a library adds can be used by any port's codecs (the MQTT and Kafka ports can share one for a control schema), and its library is loaded when a config first names it. A name that's already taken is an error when the second library loads, so names that aren't built in should have a prefix (`Acme.Opcode`). Every conversion's options and types are checked when the config is loaded.
 
 Fixed decimal places and other number formatting aren't there yet.
 
@@ -405,22 +473,29 @@ It's used both ways. When reading, the first entry that has the message's value 
 
 The composite event payloads have parts, and `<PAYLOAD:part>` is one of them. A layout can then put each part where a schema wants it, and convert it on its own.
 
-| Event type | Parts |
-|---|---|
-| `ControlRelayOutputBlock` | `Code` (`PULSE_ON`, `PULSE_OFF`, `LATCH_ON`, `LATCH_OFF`, `CLOSE_PULSE_ON`, `TRIP_PULSE_ON`, `NUL`), `Count`, `OnTimeMs`, `OffTimeMs` |
-| `AnalogOutputInt16`, `AnalogOutputInt32`, `AnalogOutputFloat32`, `AnalogOutputDouble64` | `Value` |
+| Event type | Payload | Parts |
+|---|---|---|
+| `ControlRelayOutputBlock` | a control | `Code` (`PULSE_ON`, `PULSE_OFF`, `LATCH_ON`, `LATCH_OFF`, `CLOSE_PULSE_ON`, `TRIP_PULSE_ON`, `NUL`), `Count`, `OnTimeMs`, `OffTimeMs`, `Status` |
+| `AnalogOutputInt16`, `AnalogOutputInt32`, `AnalogOutputFloat32`, `AnalogOutputDouble64` | a value and a status | `Value`, `Status` |
+| `DoubleBitBinary` | two booleans | `First`, `Second` |
+| `TimeAndInterval` | a time, an interval and its units | `Time`, `Interval`, `Units` |
+| `SecurityStat` | an id and a value | `Id`, `Value` |
+| `TimeSync` | a time and the system clock's offset | `Time`, `SysOffset` |
 
-A part that the point's event type doesn't have is a config error.
+The other payloads have no parts: a boolean (`Binary`, `BinaryOutputStatus`), a number (`Analog`, `AnalogOutputStatus`, `Counter`, `FrozenCounter`), a command status (`BinaryCommandEvent`, `AnalogCommandEvent`), bytes (`OctetString`), quality flags (the `...Quality` types, which also have [flags](#quality-flags)) and a connect state (`ConnectState`). The `File...` and `Reserved...` types can't be translated.
+
+A part that the point's event type doesn't have is a config error when *writing* (checked for each point that uses the codec, when the config is loaded): put it in a `$Switch` on `<EVENTTYPE>`. When *reading*, a member for such a part is ignored for that point, so one layout can read several event types.
 
 When a message is read, the fields that set parts make the payload. A part that the message doesn't set comes from, in order:
 
-1. the point's extra field of the same name (`"OnTimeMs" : 500`),
-2. the codec's parameter of the same name,
-3. the type's own default (a `Count` of 1, 100ms on and off times).
+1. the field's `$IfAbsent` default, if it has one,
+2. the point's extra field of the same name (`"OnTimeMs" : 500`),
+3. the codec's parameter of the same name,
+4. the type's own default (a `Count` of 1, 100ms on and off times, a `Status` of `SUCCESS`).
 
 For a control event, the event type comes from the point.
 
-Command status isn't a part: a port answers a control itself, or replies with `BinaryOutputStatus` and `AnalogOutputStatus` events.
+A `Status` can be written and read like any other part. Answering a control is a port's job, not a codec's: a port answers it itself, or replies with `BinaryOutputStatus` and `AnalogOutputStatus` events.
 
 ### Quality flags
 
@@ -464,11 +539,23 @@ What's new is that the fields can be **alternatives**, in priority order:
 
 The first list of fields that the message has *all* of is used to find the point. A message that has an alias is found by it, and one that only has a name by that. With no `PointIdentities`, the identity is all the `<POINT:>` fields that the codec has, as now. The point's source is part of it, as now (with `PointTranslationSource` `SourcePort`).
 
+```mermaid
+flowchart TD
+  M([key and message payload]) --> K["key codec reads the key:<br/>a hint (event type, index, point fields)"]
+  M --> PC["payload codec reads the payload,<br/>by its layout"]
+  K & PC --> ID{"find the point:<br/>1. the key's hint<br/>2. the payload's EVENTTYPE, INDEX<br/>3. the first PointIdentities list it has all of"}
+  ID -- "not found" --> X(["dropped, with a warning"])
+  ID -- "found" --> B["build the event (one per item):<br/>event type from the point,<br/>values from the message"]
+  B --> F["fill in what the message doesn't have:<br/>parts: $IfAbsent, point field, parameter, the type's default<br/>quality: ONLINE, changed by the flags it has<br/>timestamp: the envelope's NOW, or the time of reading"]
+  F --> E(["events, and the envelope's DYN values, to the port"])
+```
+
+
 ## Keys
 
 A key is made by a codec of any type, with the same layouts and fields as a payload (the key is the "message" it makes). Keys can use `Variants` as well, for a key that changes with the kind of message (an MQTT topic).
 
-The rules are as they are now: a key made for each event can't be allowed unless `KeyClashDetection` is `DYNAMIC` — so `<TIMESTAMP>`, `<PAYLOAD>`, `<QUALITY>`, `<DYN:>`, `<NOW>`, `<UUID>` (and `<SENDERNAME>`/`<SOURCEPORT>` unless they are what `PointTranslationSource` uses) are errors in a key. A key that's a `Literal` never identifies a point.
+The rules are as they are now: a key made for each event can't be allowed unless `KeyClashDetection` is `DYNAMIC` — so `<TIMESTAMP>`, `<PAYLOAD>`, `<QUALITY>` (and their parts), `<DYN:>`, `<NOW>`, `<UUID>`, aliases of any of them (and `<SENDERNAME>`/`<SOURCEPORT>` unless they are what `PointTranslationSource` uses) are errors in a key. A key that's a `Literal` never identifies a point.
 
 A `<DYN:>` value makes a key non-static, so a key that uses one needs `KeyClashDetection` `DYNAMIC`. For something that is the same for every message but is given at run time (a Sparkplug group and node, a site id), use a [parameter](#parameters): `<PARAM:name>` is static, so it is allowed in a key.
 
@@ -490,6 +577,22 @@ The functions that scripts define keep their names and arguments, with additions
 ## For port authors: the asynchronous interface
 
 Serialisers and deserialisers (the C++ `ISerialiser` and `IDeserialiser`) have an **output**, set when they're created. A port gives them input and they send results to the output whenever they're ready, any number of times:
+
+```mermaid
+sequenceDiagram
+  participant Port
+  participant T as Serialiser or deserialiser
+  participant O as Output
+  Port->>T: SetOutput(results, errors)
+  Port->>T: Feed(event or message)
+  T-->>O: 0..n results, now or later
+  Port->>T: Feed(...)
+  Port->>T: Flush()
+  T-->>O: anything held back
+  Port->>T: shut down
+  Note over T,O: the output is never called after this
+```
+
 
 ```cpp
 serialiser->SetOutput(on_messages, on_error);
@@ -566,6 +669,233 @@ Sparkplug B is protobuf with a session on top (birth and death messages, sequenc
 ```
 
 The built-in preset hides everything but the points: a user only gives the `Name`, an optional `Alias` and the `DataType` of each one. A note on this example: the topic is a key here. The group and node are parameters (they're the same for every message, so they're static and a key can use them), and the device is a field of the point. A port is also free to build Sparkplug topics itself and use codecs for the message payloads only (D18 in [Plan.md](Plan.md)).
+
+## Complete examples
+
+Two examples that use most of the features together: a producer that writes telemetry and controls, and a consumer that reads controls from another system's schema.
+
+### A producer: telemetry and controls
+
+A site's producer port sends telemetry as JSON, and controls in a compact CBOR form. The codecs are in a file that every site's port inherits, so a port only gives its own parameter and points.
+
+`site_codecs.conf`, shared:
+
+```json
+{
+	"DateTimeOptions" : { "Zone" : "UTC", "Format" : "%FT%TZ" },
+	"Codecs" :
+	{
+		"telemetry" :
+		{
+			"Type" : "JSON",
+			"RequiredParams" : ["Site"],
+			"Envelope" :
+			{
+				"Site" : "<PARAM:Site>",
+				"MessageId" : "<UUID>",
+				"Sent" : { "$Field" : "<NOW>", "$As" : "DateTime" },
+				"Count" : "<ITEMCOUNT>",
+				"Points" : "<ITEMS>"
+			},
+			"Item" :
+			{
+				"Id" : "<POINT:Device>.<POINT:Name>",
+				"Type" : "<EVENTTYPE>",
+				"TypeId" : "<EVENTTYPE_ID>",
+				"Time" : "<TIMESTAMP>",
+				"EpochMs" : "<EPOCH_MS>",
+				"Online" : "<QUALITY:ONLINE>",
+				"Quality" : { "$Field" : "<QUALITY>", "$As" : "Integer" },
+				"Unit" : { "$Field" : "<POINT:Unit>", "$IfAbsent" : "Null" },
+				"Value" : { "$Ref" : "value" }
+			},
+			"Fragments" :
+			{
+				"value" : { "$Switch" : "<EVENTTYPE>", "$Cases" :
+					{
+						"Binary" : { "$Field" : "<PAYLOAD>", "$As" : "Number" },
+						"AnalogOutputDouble64" : { "Setpoint" : "<PAYLOAD:Value>", "Status" : "<PAYLOAD:Status>" }
+					},
+					"$Default" : "<PAYLOAD>" }
+			},
+			"Fields" :
+			[
+				{ "$Field" : "<TIMESTAMP>", "$As" : "DateTime" },
+				{ "$Alias" : "EPOCH_MS", "$Field" : "<TIMESTAMP>", "$As" : "Integer" },
+				{ "$Alias" : "EVENTTYPE_ID", "$Field" : "<EVENTTYPE>", "$As" : "Integer" }
+			]
+		},
+		"controls" :
+		{
+			"Type" : "CBOR",
+			"OnRangeError" : "Error",
+			"Item" :
+			[
+				"<POINT:Device>",
+				"<POINT:Name>",
+				{ "$Field" : "<PAYLOAD:Code>", "$As" : "Map", "Map" : { "LATCH_ON" : "CLOSE", "LATCH_OFF" : "OPEN", "PULSE_ON" : "PULSE" } },
+				{ "$Field" : "<PAYLOAD:OnTimeMs>", "$As" : "Scale", "Factor" : 0.001 },
+				"<TIMESTAMP>"
+			]
+		},
+		"point-key" :
+		{
+			"Type" : "Template",
+			"Template" : "<PARAM:Site>/<POINT:Device>/<POINT:Name>",
+			"RequiredParams" : ["Site"]
+		}
+	}
+}
+```
+
+The port, in the main config:
+
+```json
+{
+	"Name" : "SITE1-Producer",
+	"Type" : "KafkaProducer",
+	"Library" : "KafkaPort",
+	"ConfFilename" : "",
+	"ConfOverrides" :
+	{
+		"Inherits" : ["site_codecs.conf"],
+		"NativeKafkaProperties" : { "bootstrap.servers" : "127.0.0.1:9092" },
+		"DefaultTopic" : "site-telemetry",
+		"DefaultPayloadCodec" : { "Codec" : "telemetry", "Params" : { "Site" : "SITE1" } },
+		"DefaultKeyCodec" : { "Codec" : "point-key", "Params" : { "Site" : "SITE1" } },
+		"PointTranslationMap" :
+		{
+			"Binary" : [ { "Index" : 0, "Device" : "RTU1", "Name" : "BreakerClosed" } ],
+			"Analog" :
+			[
+				{ "Index" : 0, "Device" : "RTU1", "Name" : "Voltage", "Unit" : "kV" },
+				{ "Index" : 1, "Device" : "RTU1", "Name" : "Frequency" }
+			],
+			"AnalogOutputDouble64" : [ { "Index" : 0, "Device" : "RTU1", "Name" : "PowerLimit", "Unit" : "MW" } ],
+			"ControlRelayOutputBlock" :
+			[
+				{ "Index" : 0, "Device" : "RTU1", "Name" : "Breaker", "Topic" : "site-controls", "PayloadCodec" : "controls" }
+			]
+		}
+	}
+}
+```
+
+What the parts do:
+
+* **Layers.** `Inherits` in `ConfOverrides` brings in the shared codecs. Another site's port is the same with another `Site` and its own points.
+* **Parameters.** `<PARAM:Site>` is fixed when the codecs are made. It's static, so the key can use it.
+* **`Fields`.** Every `<TIMESTAMP>` in `telemetry` is a date. `<EPOCH_MS>` and `<EVENTTYPE_ID>` are aliases, so the same values can be written another way too.
+* **Inline `$As`.** `Quality` is the bits, as a number. `$As` overrides the default (the names of the flags) for just that member.
+* **A part of the quality.** `<QUALITY:ONLINE>` is one flag, as a boolean.
+* **Absent values.** A point without a `Unit` gets `null`, because of `$IfAbsent`. Without it, the member would be left out.
+* **`$Switch` in a fragment.** The value's shape depends on the event type. The cases are matched to `<EVENTTYPE>` as names, because `Fields` doesn't convert `<EVENTTYPE>` itself (only its alias). `$Default` covers the other types.
+* **Parts of a payload.** A setpoint is written as its `Value` and `Status`.
+* **A compact layout.** `controls` has no envelope, and its `Item` is an array, so each control is its own small CBOR message.
+* **Conversions.** In `controls`, the code is mapped to the words of the schema, and the pulse time is scaled to seconds. A code that isn't in the map (a `TRIP_PULSE_ON`) is an error, because of `OnRangeError`: the control isn't sent. `<TIMESTAMP>` is milliseconds here, the default, because `Fields` belongs to `telemetry`.
+* **Per point.** The breaker's control uses `controls`, and its own topic.
+
+For an analog event (`Voltage`, `11.02`, online, at `2026-12-08T01:02:03.456Z`), the key is `SITE1/RTU1/Voltage` and the message is (spaced out here):
+
+```json
+{
+	"Site" : "SITE1", "MessageId" : "0b7e6c1a-…", "Sent" : "2026-12-08T01:02:03.471Z", "Count" : 1,
+	"Points" :
+	[
+		{ "Id" : "RTU1.Voltage", "Type" : "Analog", "TypeId" : 3, "Time" : "2026-12-08T01:02:03.456Z", "EpochMs" : 1796691723456,
+		  "Online" : true, "Quality" : 1, "Unit" : "kV", "Value" : 11.02 }
+	]
+}
+```
+
+The items for the other points:
+
+| Event | Item (only the members that differ) |
+|---|---|
+| `Frequency`, `50.01` | `"Id" : "RTU1.Frequency"`, `"Unit" : null`, `"Value" : 50.01` |
+| `BreakerClosed`, `true` | `"Type" : "Binary"`, `"TypeId" : 1`, `"Unit" : null`, `"Value" : 1` |
+| `PowerLimit`, `5.5` (status `SUCCESS`) | `"Type" : "AnalogOutputDouble64"`, `"TypeId" : 20`, `"Unit" : "MW"`, `"Value" : { "Setpoint" : 5.5, "Status" : "SUCCESS" }` |
+
+A `PULSE_ON` control for `Breaker`, with an on time of 1000ms, goes to `site-controls` with the key `SITE1/RTU1/Breaker`. The message is this CBOR (in CBOR's diagnostic notation):
+
+```
+["RTU1", "Breaker", "PULSE", 1.0, 1796691723456]
+```
+
+### A consumer: controls from another system
+
+A consumer port reads commands that another system writes in its own JSON schema. Some of its messages name a device and a point, and some have a tag instead:
+
+```json
+{ "device" : "RTU1", "point" : "Breaker", "command" : "PULSE" }
+{ "tag" : "BRK-01", "command" : "CLOSE", "seconds" : 2 }
+{ "device" : "RTU1", "point" : "PowerLimit", "setpoint" : 5.5 }
+```
+
+```json
+{
+	"Name" : "SITE1-Commands",
+	"Type" : "KafkaConsumer",
+	"Library" : "KafkaPort",
+	"ConfFilename" : "",
+	"ConfOverrides" :
+	{
+		"NativeKafkaProperties" : { "bootstrap.servers" : "127.0.0.1:9092", "group.id" : "site1-commands" },
+		"DefaultTopic" : "external-commands",
+		"Codecs" :
+		{
+			"commands" :
+			{
+				"Type" : "JSON",
+				"Item" :
+				{
+					"tag" : "<POINT:Tag>",
+					"device" : "<POINT:Device>",
+					"point" : "<POINT:Name>",
+					"command" : { "$Ref" : "command" },
+					"seconds" : { "$Field" : "<PAYLOAD:OnTimeMs>", "$As" : "Scale", "Factor" : 0.001 },
+					"setpoint" : "<PAYLOAD:Value>"
+				},
+				"Fragments" :
+				{
+					"command" :
+					{
+						"$Field" : "<PAYLOAD:Code>", "$As" : "Map",
+						"Map" : { "LATCH_ON" : "CLOSE", "CLOSE_PULSE_ON" : "CLOSE", "LATCH_OFF" : "OPEN", "PULSE_ON" : "PULSE", "TRIP_PULSE_ON" : "TRIP" }
+					}
+				},
+				"PointIdentities" : [ ["Tag"], ["Device", "Name"] ]
+			}
+		},
+		"DefaultPayloadCodec" : "commands",
+		"PointTranslationMap" :
+		{
+			"ControlRelayOutputBlock" : [ { "Index" : 0, "Device" : "RTU1", "Name" : "Breaker", "Tag" : "BRK-01", "OnTimeMs" : 1000 } ],
+			"AnalogOutputDouble64" : [ { "Index" : 0, "Device" : "RTU1", "Name" : "PowerLimit", "Tag" : "PL-01" } ]
+		}
+	}
+}
+```
+
+How each message is read:
+
+| Message | Point (found by) | Event |
+|---|---|---|
+| `{"device":"RTU1","point":"Breaker","command":"PULSE"}` | `Breaker` (no `tag`, so `Device` and `Name`) | `ControlRelayOutputBlock` 0: `PULSE_ON`, `Count` 1, `OnTimeMs` 1000 (the point's field), `OffTimeMs` 100 (the type's default), `Status` `SUCCESS` |
+| `{"tag":"BRK-01","command":"CLOSE","seconds":2}` | `Breaker` (`Tag`) | `ControlRelayOutputBlock` 0: `LATCH_ON` (the first entry for `"CLOSE"`), `OnTimeMs` 2000 (from the message) |
+| `{"device":"RTU1","point":"PowerLimit","setpoint":5.5}` | `PowerLimit` | `AnalogOutputDouble64` 0: `Value` 5.5, `Status` `SUCCESS` |
+| `{"device":"RTU1","point":"Breaker","command":"TOGGLE"}` | `Breaker` | none: `"TOGGLE"` isn't in the map, so it's an error (`OnRangeError` is `Error` by default) |
+| `{"device":"RTU9","point":"Breaker","command":"OPEN"}` | none | none: dropped, with a warning |
+
+Every event is `ONLINE`, and has the time it was read, because the messages have no quality or time.
+
+What the parts do:
+
+* **Point identities.** The first list that the message has all of finds the point: a tag if there is one, otherwise the device and the name.
+* **One layout for two event types.** `seconds` is a part of a control and `setpoint` of a setpoint. When reading, a member for a part that the point's event type doesn't have is ignored for that point (see [parts of a payload](#parts-of-a-payload)).
+* **Defaults for parts.** A part the message doesn't have comes from the point's field of the same name (`OnTimeMs`), then a parameter, then the type's default.
+* **`Map` both ways.** `"CLOSE"` reads as `LATCH_ON`, the first entry for it. If this consumer also wrote commands, `CLOSE_PULSE_ON` would be written as `"CLOSE"` too.
+* **`$Ref`** puts a fragment in place.
 
 ## Migrating from the current options
 
@@ -745,9 +1075,8 @@ The script is unchanged. (It could now publish its writes as the outstation conf
 
 The full list, with the reasons, is in [Plan.md](Plan.md#naming-and-key-design-d17-d18-d19).
 
-* **Decided:** `PayloadCodec` and `Codecs` keep their names; `Inherits` works in `ConfOverrides` (D19); new enumerated values are PascalCase; layout directives start with `$` (D17c); a point's settings and extra fields stay in one flat namespace (D17d); keys can use creation-time `<PARAM:name>` values (D18); the default `JSON`/`CBOR` layout mirrors the default template (D15a); datetimes use RFC 3339 in UTC by default and chrono patterns only, and read up to nine fractional digits (D16); parts of a payload and quality flags, named conversions (including `Map` and `DateTime`) that a port can add to, and `Fields` with `$Alias` in every codec type, in place of the `_RAW`, `_STRING` and `<DATETIME>` placeholders (D20).
+* **Decided:** a port checks that its codecs have the variants it needs, when it starts (D5); `PayloadCodec` and `Codecs` keep their names; `Inherits` works in `ConfOverrides` (D19); new enumerated values are PascalCase; layout directives start with `$` (D17c); a point's settings and extra fields stay in one flat namespace (D17d); keys can use creation-time `<PARAM:name>` values (D18); the default `JSON`/`CBOR` layout mirrors the default template (D15a); datetimes use RFC 3339 in UTC by default and chrono patterns only, and read up to nine fractional digits (D16); parts of a payload and quality flags, named conversions (including `Map` and `DateTime`), global like codec types, that a library can add to, and `Fields` with `$Alias` in every codec type, in place of the `_RAW`, `_STRING` and `<DATETIME>` placeholders (D20).
 * **Not decided yet:**
-  * How a port declares which variants it needs.
   * Numeric text formatting in the structured codecs (decimal places).
   * Declaratively building one item from several events (an interval from min, max and target power points, as in an outbound DOE message). That's a Lua job for now.
   * Looking up schema ids in a schema registry (a fixed id only, for now), and Avro.

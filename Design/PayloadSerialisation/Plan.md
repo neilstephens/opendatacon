@@ -81,11 +81,11 @@ returning them. Stateful translators (Lua) run every call on their own strand �
 from a sync helper base that calls the output inline (no strand, no locks, no extra latency).
 
 ```cpp
-struct SerialiseContext {
-  std::shared_ptr<const EventInfo> Event;  // owned: may be processed later on a strand
+struct SerialiseContext {                  // passed by const&: a translator that keeps it (Lua, on its strand) copies what it needs
+  std::shared_ptr<const EventInfo> Event;
   std::string SenderName;
   std::shared_ptr<const TypedPointFields> PointFields;   // pre-typed per codec (D3)
-  DynamicFields Dynamic;                   // port-local, typed (small flat map)
+  DynamicFields Dynamic;                   // port-local, typed (small flat vector; empty costs nothing)
   std::string Variant;                     // D5
 };
 
@@ -104,8 +104,8 @@ class ISerialiser {
 public:
   virtual ~ISerialiser() = default;
   virtual void SetOutput(MessageSink, ErrorSink) = 0;              // before first use
-  virtual void Feed(SerialiseContext) = 0;                         // 0..n messages may result, now or later
-  virtual void FeedBatch(std::vector<SerialiseContext> items, DynamicFields envelope, std::string variant);  // port-driven batching
+  virtual void Feed(const SerialiseContext&) = 0;                  // 0..n messages may result, now or later
+  virtual void FeedBatch(const std::vector<SerialiseContext>& items, const DynamicFields& envelope, const std::string& variant);  // port-driven batching
   virtual void Flush() {}                                          // request: emit anything held back
   virtual StaticAnalysis Analyse(SourceLookupMethod) const;
 };
@@ -114,7 +114,7 @@ class IDeserialiser {
 public:
   virtual ~IDeserialiser() = default;
   virtual void SetOutput(EventSink, ErrorSink) = 0;
-  virtual void Feed(std::vector<uint8_t> payload, KeyContext key, std::string variant = {}) = 0;   // owned buffers
+  virtual void Feed(const uint8_t* payload, size_t size, const KeyContext& key, const std::string& variant = {}) = 0;   // copied only by a translator that keeps it
   virtual void Flush() {}
   virtual std::vector<std::vector<std::string>> PointIdentities() const;  // D7
 };
@@ -131,8 +131,14 @@ class SyncDeserialiser : public IDeserialiser { protected: virtual EventsOut Dec
 Notes:
 - `TrySerialise` and Lua's "return nil to defer" are gone: deferral is just "didn't emit yet". `Flush` is a
   request whose results arrive through the same sink.
-- Ownership: inputs are moved/owned (they may cross onto a strand). `KeyContext` keeps a pointer to the
-  engine-owned `PointResolver` (immutable, outlives translators).
+- Ownership: inputs are borrowed for the call. A translator that processes later (on a strand) copies what it needs, so stateless codecs, the
+  common case, copy nothing. `KeyContext` keeps a pointer to the engine-owned `PointResolver` (immutable, outlives translators).
+- Load-time work (sensible now, no added complexity): layouts compile to a tree of resolved nodes; each field's conversion, `Fields` entry and
+  alias are resolved at load (no lookup by name per event); `$Switch` cases are converted at load to values of the switched field's type, so
+  matching doesn't format text per event; static keys are built once.
+- Deferred until profiling says so (internal, so they don't lock anything in): non-owning value views on the write path, a shared buffer for
+  static keys instead of a copy per event, datetime caching, a scanner instead of regex for templates, a dense/hash point table instead of the
+  ordered map. The interfaces above allow all of them.
 - Lifetime: sinks must not fire after the owner is torn down – same handler-tracker / weak_ptr pattern as the other
   Lua wrappers; translator destructor (or a `Shutdown()`) drains/cancels its strand.
 - Ordering: output per translator is ordered (strand / inline). Across *different* translators (e.g. some points
@@ -140,14 +146,72 @@ Notes:
   partition anyway.
 - Ports must accept unsolicited sink calls (e.g. Lua timer emits). Back-pressure is the port's concern.
 
+### Interface sketch – conversions and field types (2026-12-09)
+
+Every field has a **static type**, known when the layout is compiled, and a runtime `Value` (the scalar variant above: enums and flags are carried as
+integers, and the static type says what they mean). Conversions are chosen and compiled at load; the hot path only runs compiled ones.
+
+```cpp
+enum class FieldType { Bool, Int, UInt, Double, Text, Bytes, Time,                      // Time: ms since epoch
+                       EventType, ControlCode, CommandStatus, ConnectState, QualityFlags,
+                       Composite };                                                     // a whole payload with parts
+struct TypeRef { FieldType Type; EventType Payload = EventType::BeforeRange; };          // Payload says which, for Composite
+
+struct ConversionSpec {                        // everything Compile() may look at
+  TypeRef From, To;                            // event side, message side (To from the descriptor / natural type / text)
+  const Json::Value& Options;                  // the field's other members ("Factor", "Map", "Zone", ...)
+  OnRangeError Policy;
+  const DateTimeOptions& DateTimeDefaults;     // codec, then port
+  OctetStringFormat OctetStrings;
+  bool Reading;                                // compile for reading too: a conversion that can't is a config error
+};
+
+class ICompiledConversion {                    // immutable, shared, called from any thread
+public:
+  virtual ~ICompiledConversion() = default;
+  virtual ConvResult Write(const Value& in, Value& out) const = 0;   // event -> message
+  virtual ConvResult Read(const Value& in, Value& out) const = 0;    // message -> event
+};                                             // ConvResult: Ok, or the OnRangeError case (with text), applied by the caller
+
+class IConversionType {
+public:
+  virtual ~IConversionType() = default;
+  virtual std::string_view Name() const = 0;
+  // checks the types and options; returns nullptr with the reason if it can't
+  virtual std::shared_ptr<const ICompiledConversion> Compile(const ConversionSpec&, std::string& error) const = 0;
+};
+
+class ConversionRegistry {                     // global, like TranslationFactory
+public:
+  static void Register(std::shared_ptr<const IConversionType>);    // a name that's taken: throws (the library fails to load)
+  static const IConversionType* Find(std::string_view name);        // lazy-loads a library by name, as for codecs
+  static const IConversionType& Default(TypeRef from, TypeRef to);  // the built-in default for a pair of types
+};
+```
+
+- **Built-ins are ordinary registered conversions**, like any other. Compiled at load, so choosing one costs nothing per event; how a
+  compiled conversion is called (a virtual call) can be changed internally later if profiling says so.
+- **Registering from C** (C API, D14): `odc_register_conversion(name, compile_cb, write_cb, read_cb, free_cb, user_ptr)`, with a tagged-union C
+  value and the type/option JSON passed to `compile_cb` (which returns an opaque state for `write_cb`/`read_cb`). Callbacks can be called from any
+  thread, at the same time: the C code has to be thread-safe.
+- **Registering from Lua**: a script calls `odc.register_conversion{ Name=..., Compile=function(spec) ... end, Write=function(state, v) ... end,
+  Read=... }`. Conversions must be **pure** (no state shared between calls): each thread that runs one gets its own Lua state, loaded from the
+  same script on first use, so there are no locks (D10). A Lua conversion costs a Lua call per value, which is the user's choice.
+- **Loading conversion libraries and scripts**: built-in optional libraries are found through the lazy-load table. A user library or Lua script
+  is named in the **main config**, `"TranslationLibraries" : ["libAcmeConversions", "conversions/acme.lua"]`, loaded before any port is built
+  (registrations are global, so they can't come from one port's config). The same list can load codec types later.
+
 ### Batching decision
 - **Port-driven batching**: `FeedBatch(items, envelope, variant)` – port decides what goes in a message and when
-  (Sparkplug births). Codecs without an envelope: load-time error if the port needs batching.
+  (Sparkplug births). A codec without an envelope gives one message per item.
 - **Translator-driven deferral/aggregation**: any translator may hold inputs and emit later via its sink (Lua:
   hold analogs until a control; build a DOE from many events). `Flush()` releases.
 - Generic count/time/size buffering (if wanted) = separate libODC helper (`BatchAccumulator`) on top of `FeedBatch`.
 
 ## Draft configs
+
+> **Superseded.** These drafts are the reasoning that led to the design, and use the early syntax (no `$` on directives, `<QUALITY_RAW>`,
+> `<DATETIME>`, ...). The config language is defined by `TranslationConfig_v2.md`; where they differ, it wins.
 
 Conventions proposed (all subject to the decisions below):
 - `"Codecs"`: named codec definitions; points/defaults reference codecs by name for payload and key.
@@ -322,7 +386,7 @@ Payload: envelope (`messageId`, `type`, `connectionPointId`, `batterymRID`, `cre
   each port keeps only the overridden base entries (a few hundred, not the full override ranges), so the
   footprint is modest – but other deployments may have large PTMs. D3's "pre-typed point fields per codec" must
   still **not** duplicate strings: only convert fields the codec actually references, store typed values only when
-  the target type isn't string (strings referenced, not copied). Measure with a deployment-sized config (Phase 1/3 benchmark).
+  the target type isn't string (strings referenced, not copied). Measure with a deployment-sized config (Phase 0b benchmark).
 - **F5 Many ports, same codec.** Identical codec definitions (from the shared base file) are compiled per port.
   Add a process-wide cache of compiled, immutable codecs keyed by normalised config (stateless codecs only;
   Lua gets one state per port as today).
@@ -362,10 +426,12 @@ Payload: envelope (`messageId`, `type`, `connectionPointId`, `batterymRID`, `cre
 - **D4 Envelope field scope** – DECIDED: envelope may only use DYN, NOW, constants, batch fields (`ITEMS`,
   `ITEMCOUNT`) – checked at load. Single-event `Serialise` with an envelope = batch of one.
 - **D5 Variants** – DECIDED: named variants selected by the port, applying to payload and key codecs alike.
-  Ports declare the variants they need; a codec missing a required variant is a config load error. Unknown
-  variant at runtime = programming error (exception).
-- **D6 Value maps** – OPTIONAL (user indifferent): small bidirectional lookup tables (e.g. `"DataType": {"Float":9}`)
-  to avoid duplicate point fields. Low priority; the Sparkplug preset can hide the duplication internally anyway.
+  Revised 2026-12-09: **ports check for themselves** at build time, with a query on the engine (the variant names of a point's payload and key
+  codecs), and decide what's mandatory and what to log. Every codec type answers from
+  config: the declarative ones from their `Variants`, a `Lua` codec from a `"Variants" : [names]` list in its definition (the script's promise;
+  nothing is run to find out). Asking for a variant the codec doesn't have, at runtime, uses the base `Item`/`Envelope`. No engine-side
+  declaration of needed variants, and no warning for unused ones (a port can warn about names it doesn't know).
+- **D6 Value maps** – DECIDED, as the `Map` conversion (D20).
 - **D7 Alternative point identities** – DECIDED: prioritised list of identity field-sets per deserialiser.
   Current behaviour (TranslationEngine `BuildReverse`/`BuildResolver`): a point *can* have several identities, but
   only via **different keys** (each reverse key → its own deserialiser + resolver). Within one deserialiser, the
@@ -381,8 +447,7 @@ Payload: envelope (`messageId`, `type`, `connectionPointId`, `batterymRID`, `cre
   Originally "inline and a separate `CodecsFile`"; **`CodecsFile` is dropped** (D17e) because `Inherits` already applies
   each inherited file through `ProcessElements`, in order, before the file that inherits it, then the `ConfOverrides`
   (read from `ConfigParser::ProcessInherits`, pinned by `KafkaPort_tests/Config.cpp` "Point map layers through Inherits").
-  So with `Codecs` parsed additively by name (F3) a shared block just works. Proviso (D19): `Inherits` must also be usable
-  from `ConfOverrides`, which it isn't today.
+  So with `Codecs` parsed additively by name (F3) a shared block just works. `Inherits` also works from `ConfOverrides` now (D19).
 - **D10 Concurrency for stateful translators** – DECIDED (revised): **no locks**. Async output model (see interface
   sketch v3); stateful translators (Lua) own a strand and run every call on it, matching the other Lua objects.
   Stateless codecs run inline and are lock-free. Applies to serialisers **and** deserialisers.
@@ -453,7 +518,7 @@ Payload: envelope (`messageId`, `type`, `connectionPointId`, `batterymRID`, `cre
     library's locale `time_get`, which parses `…20Z` with libstdc++ and fails with libc++ (checked with both, 2026-12-07); a fraction fails with both. ODC's own code only passes the
     pattern through. So the docs say: write with `%OS` if you want whole seconds, but read with `%S` (which accepts no fraction everywhere), and **no test pins `%OS`** (an earlier
     version of the new test did, and would have failed on a libstdc++ build). (`…20.Z`, a dot with no digits, is accepted by the date library both before and after; not pinned.)
-- **D17 Names in the proposal** – a, b, e, f decided; c ($ directives) and d (flat vs nested fields) open. See "Naming and key design".
+- **D17 Names in the proposal** – DECIDED (a–f). See "Naming and key design".
 - **D18 Keys that need values the port sets once (Sparkplug topics)** – DECIDED: creation-time `<PARAM:name>`.
 - **D19 `Inherits` in `ConfOverrides`** – IMPLEMENTED (see below).
 - **D20 Composite payloads and extensible conversions** – DECIDED (2026-12-07, revised 2026-12-08): `<PAYLOAD:part>` and `<QUALITY:flag>`
@@ -473,7 +538,7 @@ The v2 reference (`TranslationConfig_v2.md`) uses `Codecs`, `DefaultPayloadCodec
 | a | `PayloadCodec` ("payload" is also the event's `<PAYLOAD>`) | **DECIDED: keep `PayloadCodec`**, provided every place that uses both senses has context that tells them apart. The docs now say *message payload* and *event payload* where it isn't obvious, with a note in the concepts. |
 | b | `Codecs` (rather than `Translations`/`Formats`) | **DECIDED: keep `Codecs`.** |
 | c | `$`-prefixed layout directives | **DECIDED (2026-12-07): `$`-prefixed**, consistent with JSON Schema's `$ref`. PascalCase after the `$` (`$Field`, `$Ref`), to match every other key in opendatacon configs. |
-| d | Point settings and extra fields in one flat namespace, or a nested `Fields` | **DECIDED (2026-12-07): flat, and no mitigations** (no reject list, no near-miss warning). The migration docs carry the reserved-name list and say that retired members become extra fields; typos are for a future repository-wide config schema. |
+| d | Point settings and extra fields in one flat namespace, or nested in a sub-object of the point (an alternative that was called `Fields` here, unrelated to the codec `Fields` of D20) | **DECIDED (2026-12-07): flat, and no mitigations** (no reject list, no near-miss warning). The migration docs carry the reserved-name list and say that retired members become extra fields; typos are for a future repository-wide config schema. |
 | e | `CodecsFile` | **DECIDED: drop it**, on the proviso that `Inherits` works in `ConfOverrides` (D19: **done**). |
 | f | Casing of values | **DECIDED: PascalCase for new enumerated values only; existing options and values keep their spelling.** |
 
@@ -496,7 +561,7 @@ Alternatives that avoid a second sigil, and why they're weaker:
 Recommendation: `$` for directives only (`$Field`, `$As`, `$OnRangeError`, `$IfAbsent`, `$Switch`, `$Cases`, `$Default`, `$Ref`). Codec definition keys
 (`Type`, `Item`, `Envelope`, `Variants`, `Fragments`, ...) stay unprefixed because they sit outside the layout. A real member that starts with `$` is written `$$name`.
 
-**d) Flat namespace or nested `Fields`: examples. (Decided: flat, no mitigations. The text below is the reasoning that was presented.)** In a `PointTranslationMap` entry any member that isn't recognised is an *extra field* (`ParsePointTranslationMap`).
+**d) Flat namespace or nested point fields: examples. (Decided: flat, no mitigations. The text below is the reasoning that was presented.)** In a `PointTranslationMap` entry any member that isn't recognised is an *extra field* (`ParsePointTranslationMap`).
 Today the reserved names are `Index`, `Range`, `Source`, `Topic` (Kafka)/`Channel` (C API), and the retired-to-be `Template`, `CBORStructure`, `Lua`, `LuaFile`,
 `Key`, `KeyTemplate`, `KeyCBORStructure`, `KeyLua`, `KeyLuaFile`. The proposal adds `PayloadCodec` and `KeyCodec`.
 
@@ -583,22 +648,29 @@ file, one with a malformed `Inherits`, and a fallback for an unloadable library 
 Driver: controls are the likely interop case (MQTT with or without Sparkplug, Kafka), into rigid schemas that aren't known yet. A CROB (code, count,
 on/off times) is the hard one; analog outputs are next. `Value` stays scalar; three things work together:
 
-1. **`<PAYLOAD:part>`**: the parts of a composite payload. CROB: `Code`, `Count`, `OnTimeMs`, `OffTimeMs`; analog outputs: `Value`. A part the point's
-   event type lacks is a config error (checked when the layout is compiled). Reading: a part the message doesn't set comes from the point's extra field
-   of the same name, else the codec parameter of the same name, else the type's default (`IOTypes.h`). The event type comes from the point.
+1. **`<PAYLOAD:part>`**: the parts of a composite payload (from `EVENTPAYLOAD` in `IOTypes.h`): CROB `Code`, `Count`, `OnTimeMs`, `OffTimeMs`,
+   `Status`; analog outputs `Value`, `Status`; `DoubleBitBinary` `First`, `Second`; `TimeAndInterval` `Time`, `Interval`, `Units`; `SecurityStat`
+   `Id`, `Value`; `TimeSync` `Time`, `SysOffset`. A part the point's event type lacks is a config error when *writing* (checked per point using
+   the codec, at load; put it in a `$Switch` on `<EVENTTYPE>`); when *reading* the member is ignored for that point, so one layout reads several types.
+   Reading: a part the message doesn't set comes from the point's extra field of the same name, else the codec parameter of the same name, else the
+   type's default (`IOTypes.h`; `Status` is `SUCCESS`). The event type comes from the point. A whole composite `<PAYLOAD>` is, by default, a map of
+   its parts by name in JSON/CBOR (was: an array), and the current text form in Template.
 2. **`<QUALITY:flag>`**: one boolean per quality flag (`<QUALITY:ONLINE>`, `<QUALITY:COMM_LOST>`, ...). Reading starts from the default event's
    quality (`ONLINE`), and only the flags the message carries change it. Collapsing quality to one status (OPC UA-style `Good/Bad/Uncertain`) is a
    registered conversion, not a map.
 3. **Conversion registry**: `$As` names a conversion; options are other members of the field (`"Factor"`). An entry has a name, the types it takes
    and makes (each direction, if reversible) and a compile step that checks options/types at load and returns a plain function (no lookup per message).
-   libODC registers the built-ins (the plain types, `Int32Bits`, `DateTime`, protobuf well-known types, `Scale`, `Map`). A port registers its own at
-   creation; **they're visible only to that port's codecs**. A conversion can take or make a whole payload, for packed encodings.
+   libODC registers the built-ins (the plain types, `Int32Bits`, `DateTime`, protobuf well-known types, `Scale`, `Map`). **Global, like codec types**
+   (revised 2026-12-08; was per port): a library registers its conversions once when it loads, and they're never unregistered (no dangling
+   pointers when a port is reloaded); any port's codecs can use them (one control-schema conversion shared by the MQTT and Kafka ports); a name that's
+   taken is an error when the second library loads, so non-built-in names have a prefix by convention (`Acme.Opcode`); the factory's lazy-load table
+   maps conversion names to libraries as it does codec names. A conversion can take or make a whole payload, for packed encodings.
    - **`Map`**: `{"$Field" : "<PAYLOAD:Code>", "$As" : "Map", "Map" : {...}, "MapRead" : {...}}`. Event value → message value, used both ways; reading
      takes the first entry with the message's value unless `MapRead` gives the reverse table. Unmapped values go to `OnRangeError`. Covers the boolean
      (Sparkplug command metric) and enum cases with config only. (`$As` lists, to chain a map and another conversion: not until something needs it.)
    - **`DateTime`** takes `Zone`/`Format` etc. as options; `$DateTimeOptions` is removed.
    - **Defaults per source type**: each field's source type is known when the layout compiles (`<EVENTTYPE>` is an event type), so the registry has a
-     default conversion for each (source, target) pair: event type, control code and quality → text as names, → integer as the number/bits; a
+     default conversion for each (source, target) pair: event type, control code, command status, connect state and quality → text as names, → integer as the number/bits; a
      quality flag → boolean; an octet string → text by `OctetStringFormat`. `Value` doesn't change; the conversion is picked at load. Target: protobuf
      from the descriptor (no `$As` needed); JSON/CBOR the source type's natural target unless `$As`; Template text.
    - **Codec defaults for options** (special-cased, not generic): `DateTimeOptions` for `DateTime`, `OctetStringFormat` for octet string → `Text`.
@@ -618,10 +690,16 @@ on/off times) is the hard one; analog outputs are next. `Value` stays scalar; th
    **`$Switch`**: switches on a placeholder or an alias, whose value is matched as text *after* the codec's conversion (one placeholder means
    one thing throughout a codec); to switch on names but write numbers, alias the numbers. Case keys are checked at load against the values the
    field can have. The field must be known before the message is read (`<EVENTTYPE>`, `<POINT:>`, `<PARAM:>`); an alias inherits that from its `$Field`.
+   Reading finds the point first (key, and fields outside switches), then decides switches; identity fields can't be only inside a switch.
+   No `Envelope`: one message per event, and a batch gives one message per item. A JSON/CBOR `Item` can be an array (compact, positional).
 5. **Removed**: `<EVENTTYPE_RAW>`, `<QUALITY_RAW>`, `<PAYLOAD_STRING>`, `<DATETIME>` (each is a `Fields` entry or `$As`), `$DateTimeOptions`, and
    the separate `$Map`/`$MapRead` directives (now `$As : "Map"`). No shorthands (D13); the migration guide gives each replacement.
 
-Out of scope: command status (`CommandStatus`). A port answers a control itself, or replies with `BinaryOutputStatus`/`AnalogOutputStatus` events.
+The guide (`TranslationConfig_v2.md`) has Mermaid diagrams of the model: the big picture, the config, one field's path, reading, and the
+asynchronous interface. Keep them in step with it.
+
+Out of scope: answering a control. A port does it itself (`CommandStatus` callbacks), or replies with `BinaryOutputStatus`/`AnalogOutputStatus` events.
+`Status` is still a part, written and read like the others.
 
 ## Protobuf implementation options
 
@@ -711,13 +789,34 @@ Sparkplug test, ~250 lines), `CMakeLists.txt`, `crosscheck.py`, `third_party/` (
 Guiding rules: each phase leaves the tree building with all tests passing. No legacy config adapter (D13): old
 config keys are replaced, tests/examples are converted, and the docs carry a migration guide.
 
+### Principles: performance
+
+- **Readability, simplicity and maintainability come first.** No optimisation that costs any of them, unless profiling shows it's needed.
+- **Now, only what's hard to change later**: public interfaces (C++ headers that ports use, the C API, Lua functions, the config language) and
+  architecture. These must not *prevent* a fast hot path later. Internal code can be refactored after profiling, and so can interfaces until
+  they're released.
+- **Sensible, no-downside choices are just good code**: `const&` where a copy isn't usually needed, work done once at load rather than per
+  event, moving rather than copying. Don't write around things the compiler optimises anyway.
+- **Everything else waits for profiling**: caching, hand-written scanners instead of regex, guarded logging, view types, and the like. Simple
+  first (e.g. the Template codec keeps regex; datetime formatting isn't cached: it's behind its own interface, so it can be later).
+- **Don't pay for what you don't use**, by structure, not by cleverness: a feature that a config doesn't use shouldn't run (no envelope → no
+  envelope code; no datetime → no datetime formatting). Simple configs that the old model could do mustn't be materially slower.
+- **Measure**: the benchmark and profiling of the hot path come first (Phase 0b), and are re-run at the end of each phase.
+
+### Principles: code style
+
+- Comments are direct and terse: what the code does, not what it used to do or how it got there.
+- Only comment where the code isn't expressive enough on its own.
+- Keep things simple and direct: break code down for readability, logical flow and reuse, but no abstraction for the sake of abstraction.
+- Fit in with the style of the codebase (and `uncrustify.cfg`).
+
 ### Phase 0 – Groundwork (no behaviour change) – DONE 2026-12-07
 Can be pulled into develop on its own: tests and docs only, plus a README link.
 - [x] Config reference for the existing functionality, with a roadmap section: `Code/Libs/ODC/TranslationConfig.md`
       (linked from `README.md`).
 - [x] Proposed config reference + migration guide: `Design/PayloadSerialisation/TranslationConfig_v2.md`
-      (replaces the old "write a config reference" bullet; covers `Codecs`, placeholders, `Switch`, `Ref`,
-      `Variants`, `Envelope`/`Item`/`<ITEMS>`, `IfAbsent`, `As`/`OnRangeError`, `PointIdentities`, `Framing`).
+      (replaces the old "write a config reference" bullet; covers `Codecs`, placeholders, `$Switch`, `$Ref`,
+      `Variants`, `Envelope`/`Item`/`<ITEMS>`, `$IfAbsent`, `$As`/`$OnRangeError`, `PointIdentities`, `Framing`).
 - [x] Golden tests: `Code/tests/ODC_tests/TranslationGoldenTests.cpp` (15 cases, 145 assertions), byte-exact:
       default template and CBOR, a layered point map (shared base + per-port override, `MustOverride` filter, output, `IsMapped`), Route-By-Id (both
       styles), octet string formats, template payload text per event type, CBOR maps/literals/absent `<POINT:>`,
@@ -727,8 +826,6 @@ Can be pulled into develop on its own: tests and docs only, plus a README link.
       overrides (`Code/tests/KafkaPort_tests/Config.cpp`; `TryBuild` can now take a config file).
 - Already covered elsewhere (not duplicated): DOE Lua (`libLua_tests/LuaTranslation.cpp`: schedule, 100-step split,
   defer, list of events), key hints/clashes/DYNAMIC, `<POINT:>` lookup precedence (`TranslationTests.cpp`).
-- [ ] Still to do (small): benchmark harness for a deployment-sized config (hundreds of ports × a few hundred PTM entries
-      after `MustOverride`) for memory/startup time (F4/F5). Not needed before Phase 1.
 - Later phases convert these tests' configs by hand to the new keys and must reproduce identical outputs.
   (Tests that pin a *quirk* say so in a comment; a deliberate change updates the test and the current-behaviour doc.)
 
@@ -751,6 +848,16 @@ Can be pulled into develop on its own: tests and docs only, plus a README link.
   (not verified by running a 1.11.0 build).
 - Producer only merges quality events / deduplicates for sources that have points in the PTM (the `EventDB` is built from the PTM).
 
+### Phase 0b – Benchmark and profile (before Phase 1)
+
+- A benchmark (Catch2 `BENCHMARK`, or a small executable in the tests tree) of the translation hot path, with the current code: events per
+  second and allocations per event for serialising and deserialising, through the `TranslationEngine` and through a Kafka port with a stub
+  producer. Configs: the default template, a typical template with point fields, CBOR, a dynamic key, and a deployment-sized config (hundreds
+  of ports × a few hundred PTM entries after `MustOverride`) for memory and start-up time (F4/F5).
+- Profile the hot path (e.g. `perf`, heaptrack) and record the results here: that's the baseline the new code is compared with.
+- Re-run at the end of each phase. A simple config that the old model could do mustn't be materially slower; anything else is a finding, to be
+  acted on only if it matters.
+
 ### Phase 1 – Field model (libODC core, new files)
 - `include/opendatacon/FieldModel.h`, `Code/Libs/ODC/FieldModel.cpp`:
   - `Value` = `variant<monostate, bool, int64_t, uint64_t, double, std::string, std::vector<uint8_t>>`.
@@ -761,9 +868,10 @@ Can be pulled into develop on its own: tests and docs only, plus a README link.
     source + key-hint conflict rules, currently duplicated in Template and CBOR deserialisers).
   - `Coerce(Value, TargetType, Policy)` with `Error|Clamp|Default` and a warning for each non-`Error` coercion (D2; no rate limiting).
   - Conversion registry (D20): built-ins (plain types, `Int32Bits`, `ms_since_epoch`, `google.protobuf.Timestamp`, `DateTime` with options incl.
-    date-only, `Scale`, `Map`), default conversions per (source type, target type); per-port registration, scoped to that port's codecs; compiled at load.
+    date-only, `Scale`, `Map`), default conversions per (source type, target type); global registration by libraries (lazy-loaded by name, as codecs); compiled at load.
   - `Fields` (D20): per-placeholder conversions for every codec type, keyed by `$Field` or `$Alias`.
-  - `<PAYLOAD:part>` and `<QUALITY:flag>` getters/setters (D20), with the read defaults (part: point field, parameter, type; quality: `ONLINE`).
+  - `<PAYLOAD:part>` (every composite payload) and `<QUALITY:flag>` getters/setters (D20), with the read defaults (part: point field, parameter,
+    type; quality: `ONLINE`); a whole composite payload as a map of its parts.
   - `TypedPointFields`: point extra fields pre-converted per codec at load (D3).
   - Datetime (D16): `DateTimeOptions` only; reject a format with `%e` right after a seconds directive and `.` with a
     helpful message; absent timestamp on decode = now for every codec (D15).
@@ -771,8 +879,12 @@ Can be pulled into develop on its own: tests and docs only, plus a README link.
     items); a required parameter nobody supplied is a load error; a name supplied by both the port and config is an error.
   - The default event layout shared by the JSON and CBOR codecs (D15a).
   - (DONE, D16) `ParseDate()` accepts 0–9 fractional digits, flooring to milliseconds; tests in `UtilTests.cpp`.
-  - `Layout` tree compiled from JSON: object/array/literal/field/`Switch`/`Ref` nodes, with `Variants`,
-    `Envelope`, `Item`, `Fragments`, `IfAbsent`. Format-agnostic; codecs walk it.
+  - `Layout` tree compiled from JSON: object/array/literal/field/`$Switch`/`$Ref` nodes, with `Variants`,
+    `Envelope`, `Item`, `Fragments`, `$IfAbsent`. Format-agnostic; codecs walk it.
+  - Reading rules shared by the structured codecs (2026-12-09): maps by key, extra members ignored, arrays positional, literals equal; interpolated
+    strings matched like a Template (literal separators, shortest match; adjacent placeholders are a config error in a reading codec); envelope
+    `<NOW>` = time of items without `<TIMESTAMP>`, `<PARAM:>` must equal, `<DYN:>` to the port (`EventsOut.Envelope`); `$IfAbsent` default
+    before a part's chain; the point is found before switches are decided. Static: parts/flags dynamic, an alias as its `$Field`.
 - Unit tests for parsing, scope checks, coercion matrix, absent handling, static analysis.
 
 ### Phase 2 – Async translator interfaces + factory (breaking, internal)
@@ -798,10 +910,12 @@ Can be pulled into develop on its own: tests and docs only, plus a README link.
 - Codec parameters (D18): a codec creator takes a parameter map built from the definition's `Params`, the reference's `Params`
   (`{"Codec": name, "Params": {...}}`) and the port's own values; codec references are a name, a reference object, or an inline definition.
 - `ParseTranslationSettings`: `Codecs` (additive by name across layers, F3; shared through `Inherits`, D9/D17e),
-  payload/key codec references at default and per-point level (names: D17a), `PointIdentities`, required `Variants`. Old keys removed (D13), with no special detection (D17d): the migration guide lists them.
+  payload/key codec references at default and per-point level (names: D17a), `PointIdentities`, and the variant query for ports (D5). Old keys removed (D13), with no special detection (D17d): the migration guide lists them.
 - Engine becomes async: `SetOutputs(MessageSink, EventSink, ErrorSink)`, `Feed(event, sender, dyn, variant)`,
   `FeedBatch(...)`, `FeedPayload(channel, key, payload, variant)`, `Flush()`. Pairs payloads with keys per D12.
   Owns translators' lifetimes; drains on shutdown.
+- `TranslationLibraries` in the main config: loaded by `DataConcentrator` before ports are built (conversion registrations from C++ libraries,
+  C and Lua scripts; see the conversions sketch). C API `odc_register_conversion`.
 - C API (`Code/Libs/CAPI/C_Helpers.cpp`): `odc_TranslationCreate(config_json, direction, callbacks…)` with C
   callbacks for messages, events and errors (+ user context pointer), `odc_TranslationFeed*`, `odc_TranslationFlush`,
   `odc_TranslationDestroy` (guarantees no callbacks after return). No blocking wrappers (D14).
@@ -813,7 +927,7 @@ Can be pulled into develop on its own: tests and docs only, plus a README link.
   walker. **No equivalence with the old wire format is required**: the old CBOR cases in
   `TranslationGoldenTests.cpp`/`TranslationTests.cpp` are rewritten for the new behaviour (interop-check the output
   with an independent CBOR library, as was done for the expected bytes in Phase 0).
-- New structured **JSON** codec (jsoncons), incl. `Envelope`/`<ITEMS>`, `Switch`, variants, `IfAbsent`.
+- New structured **JSON** codec (jsoncons), incl. `Envelope`/`<ITEMS>`, `$Switch`, variants, `$IfAbsent`.
 - Template stays regex-based but uses the shared field model for placeholder values and EventBuilder for decoding.
   Its output stays byte-for-byte, except datetimes follow D16 (chrono style only; RFC 3339 UTC by default), written with a `DateTime` `Fields` entry (D20).
 - Lua: pass `dyn` to `serialise`/`deserialise`; deserialiser can return/emit envelope dyn values.
@@ -825,7 +939,7 @@ Can be pulled into develop on its own: tests and docs only, plus a README link.
 - Licences: add BSD-3 (protobuf) and MIT (utf8_range) to `3rdPartyLicenses`, mention in `NOTICE.txt`.
 - Private C++ wrapper (from prototype) in a `.cpp` – include `php-upb.h` last, never from headers.
 - Codec: loads `DescriptorSet` (file path or `builtin:` resource), resolves message + all field paths at load,
-  compiles `Layout` → field-def plan; type checks against descriptor (D2/D3); oneof via `Switch`; repeated via
+  compiles `Layout` → field-def plan; type checks against descriptor (D2/D3); oneof via `$Switch`; repeated via
   `<ITEMS>` and literal arrays; nested messages; presence-aware decode (D8); well-known Timestamp.
 - Framing layer (Phase 5b, small): `ConfluentSchemaRegistry` (magic 0, 4-byte id, protobuf message-index varints)
   and `LengthPrefix`. Static SchemaId (D11).
@@ -834,6 +948,11 @@ Can be pulled into develop on its own: tests and docs only, plus a README link.
   corrupt input, type-mismatch config errors.
 
 ### Phase 6 – Sparkplug B preset + MQTT port option
+
+**An MQTT port is out of scope for this work** (it comes later, as its own project). Sparkplug B over MQTT is a **mandatory use case that this
+work must cover conceptually**: the codecs, variants, parameters, envelopes, batching and dynamic fields have to be able to support it, and the
+preset is built and tested through the engine, but nothing here depends on a port that doesn't exist yet.
+
 - Ship `sparkplug_b.desc` (generated from eclipse-tahu `sparkplug_b.proto`, EPL-2.0 – check licence for bundling
   the descriptor; alternatively embed only the generated descriptor bytes, which is common practice) and a
   `builtin:sparkplug_b` codec config (payload + topic variants birth/data/death), incl. DataType mapping and
