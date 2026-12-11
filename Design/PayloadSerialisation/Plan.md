@@ -10,6 +10,7 @@ Documents:
   `"Default": {"Payload": ...}`, and **`$`-prefixed layout directives**: `$Field`, `$As`, `$Switch`, `$Ref`, ... rather than the bare
   `Field`/`As`/`Switch`/`Ref` in the drafts), **v2 wins**: the names below are from earlier in the discussion.
 - `Design/PayloadSerialisation/upb_PoC/` – protobuf proof of concept.
+- `Design/PayloadSerialisation/lpb_PoC/` – the same with starwing's `pb.h` instead of upb (stand-alone repo with CI; decides whether upb is replaced).
 
 ## Goal
 

@@ -22,7 +22,8 @@
 #  Author: Neil Stephens
 
 # Usage: fetch.sh <protobuf release tag, eg. v36.2>
-# Copies the php-upb amalgamation and utf8_range, and their licences, from that release of protobuf to this directory.
+# Copies the php-upb amalgamation and utf8_range, and their licences, from that release of protobuf to this directory,
+# then applies msvc-cplusplus-atomics.patch to php-upb.h (see UPDATE.md).
 set -e
 TAG=${1:?usage: fetch.sh <protobuf tag>}
 cd "$(dirname "$0")"
@@ -34,4 +35,5 @@ cp "$P/third_party/utf8_range/"utf8_range.[ch] "$P/third_party/utf8_range/"utf8_
 cp "$P/LICENSE" LICENSE.protobuf
 cp "$P/third_party/utf8_range/LICENSE" LICENSE.utf8_range
 rm -rf "$TMP"
+patch -p1 < msvc-cplusplus-atomics.patch
 echo "Updated to $TAG: update UPDATE.md, build, and run ODCProtobuf_tests"
