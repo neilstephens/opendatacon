@@ -92,17 +92,28 @@
  *                      asio thread pool is still alive)
  */
 
-#include "../Code/Ports/DNP3Port/BatchUpdateBuilder.h"
 #include "../CIDetect.h"
 #include "TestDNP3Helpers.h"
 #include "../ThreadPool.h"
+#include <opendatacon/asio.h>
 #include <catch.hpp>
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <functional>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
+
+// The DNP3Port plugin, loaded by other tests in this binary, has its own definitions of these
+// classes built against the real opendnp3. Include the mocked versions in an anonymous namespace
+namespace
+{
+#include "../Code/Ports/DNP3Port/BatchUpdateBuilder.h"
+}
 
 using namespace std::chrono_literals;
 using ms_t = std::chrono::milliseconds;
@@ -148,6 +159,9 @@ bool WaitUntil(P pred, ms_t timeout = FLUSH_TIMEOUT)
 	}
 	return true;
 }
+
+namespace
+{
 
 // ---------------------------------------------------------------------------
 // RAII test lifecycle wrapper
@@ -341,6 +355,8 @@ struct Fixture
 		return os->FlushCount();
 	}
 };
+
+} // namespace
 
 // ===========================================================================
 //  Group 1 – Event delivery correctness

@@ -33,18 +33,31 @@
  * and nothing is sent until a count/type/point trigger, Flush() or the timer.
  */
 
-#include "../Code/Ports/DNP3Port/BatchCommandBuilder.h"
 #include "TestDNP3Helpers.h"
 #include "../ThreadPool.h"
+#include <opendatacon/asio.h>
+#include <opendatacon/IOTypes.h>
 #include <catch.hpp>
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#include <functional>
 #include <future>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <variant>
 #include <vector>
+
+// The DNP3Port plugin, loaded by other tests in this binary, has its own definitions of these
+// classes built against the real opendnp3. Include the mocked versions in an anonymous namespace
+namespace
+{
+#include "../Code/Ports/DNP3Port/BatchCommandBuilder.h"
+}
 
 using namespace std::chrono_literals;
 using odc::CommandStatus;
@@ -54,6 +67,9 @@ using opendnp3::ICommandTaskResult;
 using opendnp3::TaskCompletion;
 
 #define SUITE(name) "BatchCommandBuilderTests - " name
+
+namespace
+{
 
 struct BatchCommandBuilderTest
 {
@@ -90,9 +106,6 @@ struct BatchCommandBuilderTest
 		return p.get_future().get();
 	}
 };
-
-namespace
-{
 
 constexpr size_t MAX_PERIOD_MS = 2000;
 constexpr size_t MAX_COUNT     = 5;
