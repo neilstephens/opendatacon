@@ -24,12 +24,10 @@
  *      Author: Neil Stephens
  */
 
+#include <optional>
 #include <opendatacon/TranslationEngine.h>
-#include <opendatacon/CBORTranslation.h>
-#include <opendatacon/TemplateTranslation.h>
+#include <opendatacon/Layout.h>
 #include <cstdio>
-#include <fstream>
-#include <sstream>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -45,67 +43,25 @@ void ParseTranslationSettings(const Json::Value& JSONRoot, TranslationSettings& 
 	if(!JSONRoot.isObject()) return;
 	LogHelpers Log(settings.Config.LogName);
 
-	auto validateCBOR = [&](const std::string& structure)
-				  {
-					  //throws if the structure can't be parsed
-					  CBORSerialiser test(structure, settings.Config);
-				  };
-
-	if(JSONRoot.isMember("DefaultKey"))
-		settings.DefaultKey = JSONRoot["DefaultKey"].asString();
-	if(JSONRoot.isMember("DefaultTemplate"))
-		settings.DefaultTemplate = JSONRoot["DefaultTemplate"].asString();
-	if(JSONRoot.isMember("DefaultCBORStructure"))
+	if(JSONRoot.isMember("Codecs"))
 	{
-		settings.DefaultCBORStructure = JSONRoot["DefaultCBORStructure"].asString();
-		validateCBOR(settings.DefaultCBORStructure);
-	}
-	if(JSONRoot.isMember("DefaultLua"))
-		settings.DefaultLua = JSONRoot["DefaultLua"].asString();
-	if(JSONRoot.isMember("DefaultLuaFile"))
-		settings.DefaultLuaFile = JSONRoot["DefaultLuaFile"].asString();
-	if(JSONRoot.isMember("DefaultKeyTemplate"))
-		settings.DefaultKeyTemplate = JSONRoot["DefaultKeyTemplate"].asString();
-	if(JSONRoot.isMember("DefaultKeyCBORStructure"))
-	{
-		settings.DefaultKeyCBORStructure = JSONRoot["DefaultKeyCBORStructure"].asString();
-		validateCBOR(settings.DefaultKeyCBORStructure);
-	}
-	if(JSONRoot.isMember("DefaultKeyLua"))
-		settings.DefaultKeyLua = JSONRoot["DefaultKeyLua"].asString();
-	if(JSONRoot.isMember("DefaultKeyLuaFile"))
-		settings.DefaultKeyLuaFile = JSONRoot["DefaultKeyLuaFile"].asString();
-
-	if(JSONRoot.isMember("TranslationMethod"))
-	{
-		if(JSONRoot["TranslationMethod"].asString() == "Lua")
-			settings.TranslationMethod = EventTranslationMethod::Lua;
-		else if(JSONRoot["TranslationMethod"].asString() == "Template")
-			settings.TranslationMethod = EventTranslationMethod::Template;
-		else if(JSONRoot["TranslationMethod"].asString() == "CBOR")
-			settings.TranslationMethod = EventTranslationMethod::CBOR;
-		else
+		if(!JSONRoot["Codecs"].isObject())
+			throw TranslationError("Codecs has to be an object of codec definitions, by name");
+		for(const auto& name : JSONRoot["Codecs"].getMemberNames())
 		{
-			Log.Error("Unknown TranslationMethod '{}'. Defaulting to Template.", JSONRoot["TranslationMethod"].asString());
-			settings.TranslationMethod = EventTranslationMethod::Template;
+			if(name.rfind("builtin:", 0) == 0)
+				throw TranslationError("The codec name '" + name + "' is reserved for built in codecs");
+			if(!JSONRoot["Codecs"][name].isObject() || !JSONRoot["Codecs"][name].isMember("Type"))
+				throw TranslationError("The codec '" + name + "' needs to be an object with a Type");
+			//a definition replaces one of the same name from an earlier layer
+			settings.Codecs[name] = JSONRoot["Codecs"][name];
 		}
 	}
-	if(JSONRoot.isMember("KeyTranslationMethod"))
-	{
-		if(JSONRoot["KeyTranslationMethod"].asString() == "Literal")
-			settings.KeyMethod = KeyTranslationMethod::Literal;
-		else if(JSONRoot["KeyTranslationMethod"].asString() == "Template")
-			settings.KeyMethod = KeyTranslationMethod::Template;
-		else if(JSONRoot["KeyTranslationMethod"].asString() == "CBOR")
-			settings.KeyMethod = KeyTranslationMethod::CBOR;
-		else if(JSONRoot["KeyTranslationMethod"].asString() == "Lua")
-			settings.KeyMethod = KeyTranslationMethod::Lua;
-		else
-		{
-			Log.Error("Unknown KeyTranslationMethod '{}'. Defaulting to Literal.", JSONRoot["KeyTranslationMethod"].asString());
-			settings.KeyMethod = KeyTranslationMethod::Literal;
-		}
-	}
+	if(JSONRoot.isMember("DefaultPayloadCodec"))
+		settings.DefaultPayloadCodec = JSONRoot["DefaultPayloadCodec"];
+	if(JSONRoot.isMember("DefaultKeyCodec"))
+		settings.DefaultKeyCodec = JSONRoot["DefaultKeyCodec"];
+
 	if(JSONRoot.isMember("KeyClashDetection"))
 	{
 		if(JSONRoot["KeyClashDetection"].asString() == "STRICT")
@@ -145,26 +101,31 @@ void ParseTranslationSettings(const Json::Value& JSONRoot, TranslationSettings& 
 			settings.Config.OctetStringFormat = DataToStringMethod::Base64;
 		else Log.Error("Unknown OctetStringFormat '{}', should be Raw, Hex or Base64. Using the default.", fmt);
 	}
-	if(JSONRoot.isMember("DateTimeFormat"))
-		settings.Config.DateTimeFormat = JSONRoot["DateTimeFormat"].asString();
-	if(JSONRoot.isMember("DateTimeIsUTC"))
-		settings.Config.DateTimeIsUTC = JSONRoot["DateTimeIsUTC"].asBool();
 	if(JSONRoot.isMember("DateTimeOptions"))
-	{
-		try
-		{
-			auto options = datetime_options_from_json(JSONRoot["DateTimeOptions"]);
-			since_epoch_to_datetime(msSinceEpoch(), options);
-			settings.Config.DateTimeOptionsOverride = options;
-		}
-		catch(const std::exception& e)
-		{
-			settings.Config.DateTimeOptionsOverride.reset();
-			Log.Error("Invalid DateTimeOptions: {}", e.what());
-		}
-	}
+		settings.Config.DateTime = TranslationDateTimeOptions(JSONRoot["DateTimeOptions"], settings.Config.DateTime);
+	if(JSONRoot.isMember("PublishSequenceGuarantee"))
+		settings.Config.PublishSequenceGuarantee = JSONRoot["PublishSequenceGuarantee"].asBool();
 	if(JSONRoot.isMember("RegexEscapeTemplates"))
 		settings.Config.RegexEscapeTemplates = JSONRoot["RegexEscapeTemplates"].asBool();
+	if(JSONRoot.isMember("OnRangeError"))
+	{
+		auto policy = JSONRoot["OnRangeError"].asString();
+		if(policy == "Error") settings.Config.RangeErrorPolicy = OnRangeError::Error;
+		else if(policy == "Clamp") settings.Config.RangeErrorPolicy = OnRangeError::Clamp;
+		else if(policy == "Default") settings.Config.RangeErrorPolicy = OnRangeError::Default;
+		else Log.Error("Unknown OnRangeError '{}', should be Error, Clamp or Default. Using the default.", policy);
+	}
+	if(JSONRoot.isMember("PointIdentities"))
+	{
+		settings.Config.PointIdentities.clear();
+		for(const auto& list : JSONRoot["PointIdentities"])
+		{
+			std::vector<std::string> names;
+			for(const auto& n : list)
+				names.push_back(n.asString());
+			settings.Config.PointIdentities.push_back(std::move(names));
+		}
+	}
 }
 
 void ParsePointTranslationMap(const Json::Value& JSON_PTM, PointTranslationMap& ptm, bool overriding, bool OverridesCreateNewPTMEntries, const std::string& LogName, const PointMemberHandler& handler)
@@ -226,41 +187,14 @@ void ParsePointTranslationMap(const Json::Value& JSON_PTM, PointTranslationMap& 
 					if(pte_member == "Index" || pte_member == "Range" || pte_member == "Source")
 						continue;
 
-					if(pte_member == "Key")
-						pte.Key = odc::OctetStringBuffer(entry["Key"].asString());
-					else if(pte_member == "Template")
-						pte.Template = entry["Template"].asString();
-					else if(pte_member == "KeyTemplate")
-						pte.KeyTemplate = entry["KeyTemplate"].asString();
-					else if(pte_member == "Lua")
-						pte.Lua = entry["Lua"].asString();
-					else if(pte_member == "LuaFile")
-						pte.LuaFile = entry["LuaFile"].asString();
-					else if(pte_member == "KeyLua")
-						pte.KeyLua = entry["KeyLua"].asString();
-					else if(pte_member == "KeyLuaFile")
-						pte.KeyLuaFile = entry["KeyLuaFile"].asString();
-					else if(pte_member == "CBORStructure" || pte_member == "KeyCBORStructure")
-					{
-						try
-						{
-							auto structure = entry[pte_member].toStyledString();
-							//throws if the structure can't be parsed
-							CBORSerialiser test(structure);
-							if(pte_member == "CBORStructure")
-								pte.CBORStructure = std::move(structure);
-							else
-								pte.KeyCBORStructure = std::move(structure);
-						}
-						catch(std::exception& e)
-						{
-							Log.Error("Failed to process '{}': {}",pte_member,e.what());
-						}
-					}
+					if(pte_member == "PayloadCodec")
+						pte.PayloadCodec = entry[pte_member];
+					else if(pte_member == "KeyCodec")
+						pte.KeyCodec = entry[pte_member];
 					else if(handler && handler(pte_member, entry, pte))
 						continue;
 					else
-						pte.ExtraFields.insert_or_assign(pte_member, entry[pte_member].asString());
+						pte.ExtraFields.insert_or_assign(pte_member, entry[pte_member].isString() ? entry[pte_member].asString() : entry[pte_member].asString());
 				}
 				ptm[tid] = std::move(pte);
 			}
@@ -314,20 +248,33 @@ struct ReverseKeyHash
 	}
 };
 
+Value ParamValue(const Json::Value& j, const std::string& name)
+{
+	if(j.isBool()) return j.asBool();
+	if(j.isInt64()) return j.asInt64();
+	if(j.isUInt64()) return j.asUInt64();
+	if(j.isDouble()) return j.asDouble();
+	if(j.isString()) return j.asString();
+	throw TranslationError("The parameter '" + name + "' has to be a boolean, number or text");
 }
 
-struct TranslationEngine::Impl
+}
+
+struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 {
-	Impl(const TranslationSettings& s): settings(s), Log(s.Config.LogName) {}
+	explicit Impl(const TranslationSettings& s): settings(s), Log(s.Config.LogName) {}
 
 	struct ForwardPoint
 	{
 		std::string Channel;
 		std::shared_ptr<ISerialiser> Serialiser;
-		//Only set when the key has to be generated per event (default point, or a dynamic key)
+		//The key's serialiser, used when the key has to be made for each event (a dynamic key, or a variant that the key codec has)
 		std::shared_ptr<ISerialiser> KeySerialiser;
-		std::vector<uint8_t> Key;
-		std::shared_ptr<const ExtraPointFields> Extra;
+		std::set<std::string> KeyVariants;
+		//Set when the key is static
+		std::shared_ptr<const Route> StaticRoute;
+		std::shared_ptr<const TypedPointFields> Fields;
+		std::shared_ptr<const TypedPointFields> KeyFields;
 	};
 	struct ReverseTarget
 	{
@@ -336,190 +283,308 @@ struct TranslationEngine::Impl
 		//Set if the deserialiser has <POINT:name> fields that can identify the point
 		std::shared_ptr<const PointResolver> Resolver;
 	};
+	//what a codec reference means
+	struct Resolved
+	{
+		Json::Value Definition;
+		CodecEnv Env;
+		std::string CacheKey;
+		bool Literal = false;
+	};
 
 	const TranslationSettings settings;
 	LogHelpers Log;
+	MessageHandler OnMessage;
+	EventHandler OnEvents;
+	ErrorHandler OnError;
 
 	ForwardPoint DefaultPoint;
 	std::map<TranslationID,ForwardPoint> Forward;
 	std::unordered_map<ReverseKey,ReverseTarget,ReverseKeyHash> Reverse;
 	std::shared_ptr<IDeserialiser> FallbackDeserialiser;
+	std::shared_ptr<const PointResolver> FallbackResolver;
 	std::set<std::string> ChannelSet;
 
-	//caches, so that points with identical specs share (de)serialisers
+	//caches, so that points with identical codecs share (de)serialisers
 	std::map<std::string,std::shared_ptr<ISerialiser>> SerialiserCache;
 	std::map<std::string,std::shared_ptr<IDeserialiser>> DeserialiserCache;
+	//what the (de)serialisers of each point are, for the variant queries
+	std::map<TranslationID,std::pair<std::shared_ptr<ISerialiser>,std::shared_ptr<ISerialiser>>> PointSerialisers;
+	std::shared_ptr<ISerialiser> DefaultKeySerialiserForVariants;
+	//the point's extra fields, as a hint or resolved point has them
+	std::map<TranslationID,std::shared_ptr<const ExtraPointFields>> PointExtra;
 
-	static std::string ReadFile(const std::string& filename)
+	/********************** codec references **************************/
+
+	//Points that don't have a codec of their own share the port's, resolved once
+	Resolved ResolveFor(const Json::Value& point_ref, TranslationRole role, const std::string& where) const
 	{
-		std::ifstream file(filename, std::ios::binary);
-		if(!file)
-			throw std::runtime_error("Failed to open Lua file '"+filename+"'");
-		std::stringstream ss;
-		ss << file.rdbuf();
-		return ss.str();
+		if(!point_ref.isNull())
+			return Resolve(point_ref, role, where);
+		auto& cached = role == TranslationRole::Key ? DefaultKeyResolved : DefaultPayloadResolved;
+		if(!cached)
+			cached = Resolve(role == TranslationRole::Key ? settings.DefaultKeyCodec : settings.DefaultPayloadCodec, role, where);
+		return *cached;
 	}
+	mutable std::optional<Resolved> DefaultPayloadResolved;
+	mutable std::optional<Resolved> DefaultKeyResolved;
 
-	//work out the spec: a per-point one if there is one, otherwise the default
-	static TranslationFactory::Spec LuaSpec(const std::optional<std::string>& code, const std::optional<std::string>& file, const std::string& default_code, const std::string& default_file)
+	Resolved Resolve(const Json::Value& ref, TranslationRole role, const std::string& where) const
 	{
-		const bool point_has = (code && !code->empty()) || (file && !file->empty());
-		const std::string& use_code = point_has ? (code ? *code : "") : default_code;
-		const std::string& use_file = point_has ? (file ? *file : "") : default_file;
-		TranslationFactory::Spec spec;
-		if(!use_file.empty())
+		Resolved r;
+		r.Env.Config = settings.Config;
+		r.Env.Role = role;
+		Json::Value ref_params;
+		if(ref.isNull())
 		{
-			spec.Content = ReadFile(use_file);
-			spec.Origin = use_file;
-			return spec;
+			if(role == TranslationRole::Payload)
+			{
+				r.Definition = *BuiltInCodec("builtin:default-template");
+				r.Env.Origin = "builtin:default-template";
+			}
+			else
+			{
+				r.Definition = Json::Value(Json::objectValue);
+				r.Definition["Type"] = "Literal";
+				r.Definition["Value"] = "";
+				r.Env.Origin = "the default key";
+			}
 		}
-		if(use_code.empty())
-			throw std::runtime_error("Lua translation selected, but no Lua code or file is configured");
-		spec.Content = use_code;
-		spec.Origin = "inline Lua";
-		return spec;
-	}
-
-	TranslationFactory::Spec PayloadSpec(const PointTranslationEntry* pte) const
-	{
-		switch(settings.TranslationMethod)
+		else
 		{
-			case EventTranslationMethod::Template:
-				return {pte && pte->Template ? *pte->Template : settings.DefaultTemplate, ""};
-			case EventTranslationMethod::CBOR:
-				return {pte && pte->CBORStructure ? *pte->CBORStructure : settings.DefaultCBORStructure, ""};
-			default:
-				return LuaSpec(pte ? pte->Lua : std::nullopt, pte ? pte->LuaFile : std::nullopt, settings.DefaultLua, settings.DefaultLuaFile);
+			std::string name;
+			if(ref.isString())
+				name = ref.asString();
+			else if(ref.isObject() && ref.isMember("Codec"))
+			{
+				name = ref["Codec"].asString();
+				if(ref.isMember("Params"))
+					ref_params = ref["Params"];
+			}
+			else if(ref.isObject() && ref.isMember("Type"))
+			{
+				r.Definition = ref;
+				r.Env.Origin = where + " (inline)";
+			}
+			else
+				throw TranslationError("A codec has to be given as a name, {\"Codec\" : name, \"Params\" : {...}}, or a definition with a Type (" + where + ")");
+			if(!name.empty())
+			{
+				r.Env.Origin = name;
+				if(auto builtin = BuiltInCodec(name))
+					r.Definition = *builtin;
+				else
+				{
+					auto it = settings.Codecs.find(name);
+					if(it == settings.Codecs.end())
+						throw TranslationError("There's no codec called '" + name + "' (" + where + ")");
+					r.Definition = it->second;
+				}
+			}
 		}
+		r.Literal = r.Definition["Type"].asString() == "Literal";
+
+		//the definition's defaults, then the reference's. A name that the port gives too is an error.
+		std::map<std::string,std::string> described;
+		auto add = [&](const Json::Value& params, bool allow_override)
+			     {
+				     for(const auto& pname : params.getMemberNames())
+				     {
+					     if(settings.PortParams.count(pname))
+						     throw TranslationError("The parameter '" + pname + "' is given by the config and by the port (" + where + ")");
+					     auto v = ParamValue(params[pname], pname);
+					     (void)allow_override;
+					     r.Env.Params[pname] = v;
+				     }
+			     };
+		if(r.Definition.isMember("Params") && r.Definition["Params"].isObject())
+			add(r.Definition["Params"], true);
+		if(ref_params.isObject())
+			add(ref_params, true);
+		for(const auto& [pname, v] : settings.PortParams)
+			r.Env.Params[pname] = v;
+		for(const auto& [pname, v] : r.Env.Params)
+			described[pname] = ValueToText(v, {});
+		r.CacheKey = std::string(role == TranslationRole::Key ? "K" : "P") + r.Definition.toStyledString() + "|";
+		for(const auto& [pname, text] : described)
+			r.CacheKey += pname + "=" + text + ";";
+		return r;
 	}
 
-	//returns false for literal keys, which don't use a key serialiser
-	bool KeySpec(const PointTranslationEntry* pte, EventTranslationMethod& method, TranslationFactory::Spec& spec) const
+	std::shared_ptr<ISerialiser> GetSerialiser(const Resolved& r)
 	{
-		switch(settings.KeyMethod)
-		{
-			case KeyTranslationMethod::Literal:
-				return false;
-			case KeyTranslationMethod::Template:
-				method = EventTranslationMethod::Template;
-				spec = {pte && pte->KeyTemplate ? *pte->KeyTemplate : settings.DefaultKeyTemplate, ""};
-				return true;
-			case KeyTranslationMethod::CBOR:
-				method = EventTranslationMethod::CBOR;
-				spec = {pte && pte->KeyCBORStructure ? *pte->KeyCBORStructure : settings.DefaultKeyCBORStructure, ""};
-				return true;
-			default:
-				method = EventTranslationMethod::Lua;
-				spec = LuaSpec(pte ? pte->KeyLua : std::nullopt, pte ? pte->KeyLuaFile : std::nullopt, settings.DefaultKeyLua, settings.DefaultKeyLuaFile);
-				return true;
-		}
-	}
-
-	static std::string CacheKey(EventTranslationMethod method, TranslationRole role, const TranslationFactory::Spec& spec)
-	{
-		return std::to_string(static_cast<int>(method))+(role == TranslationRole::Key ? "K" : "P")+":"+spec.Content;
-	}
-
-	std::shared_ptr<ISerialiser> GetSerialiser(EventTranslationMethod method, TranslationRole role, const TranslationFactory::Spec& spec)
-	{
-		auto ck = CacheKey(method, role, spec);
-		auto it = SerialiserCache.find(ck);
+		auto it = SerialiserCache.find(r.CacheKey);
 		if(it != SerialiserCache.end())
 			return it->second;
-		auto pSer = TranslationFactory::CreateSerialiser(method, spec, settings.Config, role);
-		SerialiserCache[ck] = pSer;
+		auto pSer = TranslationFactory::CreateSerialiser(r.Definition, r.Env);
+		auto weak = weak_from_this();
+		pSer->SetOutput([weak](MessageOut&& m)
+			{
+				if(auto self = weak.lock())
+					self->EmitMessage(std::move(m));
+			},
+			[weak](const std::string& err)
+			{
+				if(auto self = weak.lock())
+					self->EmitError(err);
+			});
+		SerialiserCache[r.CacheKey] = pSer;
 		return pSer;
 	}
 
-	std::shared_ptr<IDeserialiser> GetDeserialiser(EventTranslationMethod method, const TranslationFactory::Spec& spec)
+	std::shared_ptr<IDeserialiser> GetDeserialiser(const Resolved& r)
 	{
-		auto ck = CacheKey(method, TranslationRole::Payload, spec);
-		auto it = DeserialiserCache.find(ck);
+		auto it = DeserialiserCache.find(r.CacheKey);
 		if(it != DeserialiserCache.end())
 			return it->second;
-		auto pDes = TranslationFactory::CreateDeserialiser(method, spec, settings.Config);
-		DeserialiserCache[ck] = pDes;
+		auto pDes = TranslationFactory::CreateDeserialiser(r.Definition, r.Env);
+		auto weak = weak_from_this();
+		pDes->SetOutput([weak](EventsOut&& e)
+			{
+				if(auto self = weak.lock())
+					if(self->OnEvents)
+						self->OnEvents(std::move(e));
+			},
+			[weak](const std::string& err)
+			{
+				if(auto self = weak.lock())
+					self->EmitError(err);
+			});
+		DeserialiserCache[r.CacheKey] = pDes;
 		return pDes;
 	}
 
-	//Gets a key serialiser, and checks that it's static (unless dynamic keys are allowed)
-	//	returns whether it's static
-	bool CheckKeySerialiser(const std::shared_ptr<ISerialiser>& pKeySer, const std::string& what)
+	/********************** outputs **************************/
+
+	void EmitError(const std::string& err) const
 	{
-		auto non_static = pKeySer->FindNonStaticElement(settings.PointTranslationSource);
+		if(OnError)
+			OnError(err);
+		else
+			Log.Error("{}", err);
+	}
+
+	void EmitMessage(MessageOut&& m) const
+	{
+		Message msg;
+		if(m.MessageRoute)
+		{
+			msg.Channel = m.MessageRoute->Channel;
+			msg.Key = m.MessageRoute->Key;
+		}
+		else
+		{
+			//a translator that emits later: it goes to the default channel, with its own key or the default one
+			msg.Channel = settings.DefaultChannel;
+			if(!m.Key)
+			{
+				if(!DefaultPoint.StaticRoute)
+				{
+					EmitError("A message from a translator that emits later has no key, and the default key isn't static");
+					return;
+				}
+				msg.Key = DefaultPoint.StaticRoute->Key;
+			}
+		}
+		if(m.Key)
+			msg.Key = std::move(*m.Key);
+		msg.Value = std::move(m.Payload);
+		msg.Variant = std::move(m.Variant);
+		msg.Cookie = std::move(m.Cookie);
+		if(OnMessage)
+			OnMessage(std::move(msg));
+	}
+
+	/********************** forward **************************/
+
+	//Checks that a key serialiser is static (unless dynamic keys are allowed). Returns whether it is.
+	bool CheckKeySerialiser(const std::shared_ptr<ISerialiser>& pKeySer, const std::string& what) const
+	{
+		auto non_static = pKeySer->Analyse(settings.PointTranslationSource);
 		if(non_static.empty())
 			return true;
 		if(settings.ClashDetection != KeyClashDetection::Dynamic)
-			throw std::runtime_error("Key for "+what+" uses '"+non_static+"', which isn't static for a point. Only KeyClashDetection DYNAMIC allows non-static keys.");
+			throw TranslationError("Key for "+what+" uses '"+non_static+"', which isn't static for a point. Only KeyClashDetection DYNAMIC allows non-static keys.");
 		return false;
 	}
 
-	std::vector<uint8_t> ResolveKey(const std::shared_ptr<ISerialiser>& pKeySer, const TranslationID& tid, const ExtraPointFields& extra) const
+	std::vector<uint8_t> ResolveKey(const std::shared_ptr<ISerialiser>& pKeySer, const TranslationID& tid, const std::shared_ptr<const TypedPointFields>& fields) const
 	{
 		const auto& [source,index,type] = tid;
-		auto event = std::make_shared<EventInfo>(type, index, settings.PointTranslationSource == SourceLookupMethod::SourcePort ? source : "", QualityFlags::ONLINE, 0);
+		//(the default point's identity is only there for a literal key)
+		auto event = std::make_shared<EventInfo>(type == EventType::BeforeRange ? EventType::Binary : type, index,
+			settings.PointTranslationSource == SourceLookupMethod::SourcePort ? source : "", QualityFlags::ONLINE, 0);
 		event->SetPayload(); //default payload, so a script can't trip over a missing one
-		return pKeySer->Serialise(event, settings.PointTranslationSource == SourceLookupMethod::SenderName ? source : "", extra);
+		SerialiseContext ctx;
+		ctx.Event = event;
+		ctx.SenderName = settings.PointTranslationSource == SourceLookupMethod::SenderName ? source : "";
+		ctx.PointFields = fields;
+		return pKeySer->SerialiseNow(ctx);
+	}
+
+	//fill in the codecs and key parts of a ForwardPoint. Returns false if the key is dynamic.
+	bool ResolvePoint(const TranslationID& tid, const PointTranslationEntry* pte, ForwardPoint& fp, bool& literal_key, bool need_payload)
+	{
+		static const ExtraPointFields no_extra;
+		const auto& extra = pte ? pte->ExtraFields : no_extra;
+		const auto what = pte ? TidToString(tid) : std::string("the default point");
+		fp.Channel = pte && pte->Channel ? *pte->Channel : settings.DefaultChannel;
+
+		if(need_payload)
+		{
+			auto payload = ResolveFor(pte ? pte->PayloadCodec : Json::Value::nullSingleton(), TranslationRole::Payload, what);
+			fp.Serialiser = GetSerialiser(payload);
+			fp.Fields = fp.Serialiser->TypePointFields(extra);
+		}
+		auto key = ResolveFor(pte ? pte->KeyCodec : Json::Value::nullSingleton(), TranslationRole::Key, what);
+		literal_key = key.Literal;
+		auto pKeySer = GetSerialiser(key);
+		fp.KeyFields = pKeySer->TypePointFields(extra);
+		PointSerialisers[tid] = {fp.Serialiser, pKeySer};
+		const bool is_static = CheckKeySerialiser(pKeySer, what);
+		//the default point isn't a point (it has no identity), so its key is made for each event unless it's a literal
+		fp.KeySerialiser = pKeySer;
+		fp.KeyVariants = pKeySer->VariantNames();
+		if(!is_static || (!pte && !key.Literal))
+			return false;
+		fp.StaticRoute = std::make_shared<const Route>(Route{fp.Channel, ResolveKey(pKeySer, tid, fp.KeyFields)});
+		return true;
 	}
 
 	void BuildForward(const PointTranslationMap& ptm)
 	{
-		auto empty_extra = std::make_shared<const ExtraPointFields>();
-
-		//The default point (for events that aren't in the map)
-		DefaultPoint.Channel = settings.DefaultChannel;
-		DefaultPoint.Extra = empty_extra;
-		DefaultPoint.Serialiser = GetSerialiser(settings.TranslationMethod, TranslationRole::Payload, PayloadSpec(nullptr));
-		{
-			EventTranslationMethod km; TranslationFactory::Spec ks;
-			if(KeySpec(nullptr, km, ks))
-			{
-				DefaultPoint.KeySerialiser = GetSerialiser(km, TranslationRole::Key, ks);
-				CheckKeySerialiser(DefaultPoint.KeySerialiser, "default key");
-			}
-			else
-			{
-				DefaultPoint.Key.assign(static_cast<const uint8_t*>(settings.DefaultKey.data()),
-					static_cast<const uint8_t*>(settings.DefaultKey.data())+settings.DefaultKey.size());
-			}
-		}
+		TranslationID default_tid{"", 0, EventType::BeforeRange};
+		bool literal = false;
+		ResolvePoint(default_tid, nullptr, DefaultPoint, literal, true);
+		DefaultKeySerialiserForVariants = PointSerialisers[default_tid].second;
 
 		for(const auto& [tid, pte] : ptm)
 		{
 			ForwardPoint fp;
-			fp.Channel = pte.Channel ? *pte.Channel : settings.DefaultChannel;
-			fp.Extra = std::make_shared<const ExtraPointFields>(pte.ExtraFields);
 			try
 			{
-				fp.Serialiser = GetSerialiser(settings.TranslationMethod, TranslationRole::Payload, PayloadSpec(&pte));
-				ResolvePointKey(tid, pte, fp);
+				ResolvePoint(tid, &pte, fp, literal, true);
 			}
 			catch(const std::exception& e)
 			{
-				throw std::runtime_error("Failed to build translation for "+TidToString(tid)+": "+e.what());
+				throw TranslationError("Failed to build translation for "+TidToString(tid)+": "+e.what());
 			}
 			Forward.emplace(tid, std::move(fp));
 		}
 	}
 
-	//fill in the key part of a ForwardPoint. Returns false if the key is dynamic.
-	bool ResolvePointKey(const TranslationID& tid, const PointTranslationEntry& pte, ForwardPoint& fp)
+	/********************** reverse **************************/
+
+	PointIdentity IdentityOf(const TranslationID& tid) const
 	{
-		EventTranslationMethod km; TranslationFactory::Spec ks;
-		if(!KeySpec(&pte, km, ks))
-		{
-			const auto& lit = pte.Key ? *pte.Key : settings.DefaultKey;
-			fp.Key.assign(static_cast<const uint8_t*>(lit.data()), static_cast<const uint8_t*>(lit.data())+lit.size());
-			return true;
-		}
-		auto pKeySer = GetSerialiser(km, TranslationRole::Key, ks);
-		if(!CheckKeySerialiser(pKeySer, TidToString(tid)))
-		{
-			fp.KeySerialiser = pKeySer;
-			return false;
-		}
-		fp.Key = ResolveKey(pKeySer, tid, pte.ExtraFields);
-		return true;
+		const auto& [source,index,type] = tid;
+		PointIdentity id;
+		id.Type = type;
+		id.Index = index;
+		if(settings.PointTranslationSource == SourceLookupMethod::SourcePort)
+			id.SourcePort = source;
+		id.Fields = PointExtra.at(tid);
+		return id;
 	}
 
 	//Index the points that share a deserialiser by the values of the extra fields that it captures (<POINT:name>)
@@ -527,44 +592,41 @@ struct TranslationEngine::Impl
 	std::shared_ptr<const PointResolver> BuildResolver(const ReverseKey& rk, const Points& points, const PointTranslationMap& ptm)
 	{
 		const auto& first_des = points.front().second;
-		auto names = first_des->PointFieldNames();
-		if(names.empty())
+		auto lists = first_des->PointIdentities();
+		if(lists.empty())
 			return nullptr;
 
 		auto pResolver = std::make_shared<PointResolver>();
-		pResolver->Names = names;
+		pResolver->Lists = lists;
+		pResolver->Indexes.resize(lists.size());
 		for(const auto& [tid, pDes] : points)
 		{
 			if(pDes != first_des)
 				continue; //it's a clash, and the first wins
 			const auto& extra = ptm.at(tid).ExtraFields;
-			std::vector<std::string> values;
-			for(const auto& name : names)
+			for(size_t i = 0; i < lists.size(); ++i)
 			{
-				auto it = extra.find(name);
-				if(it == extra.end())
-					break;
-				values.push_back(it->second);
-			}
-			if(values.size() != names.size())
-				continue; //the point doesn't have all the fields, so can't be identified that way
+				std::vector<std::string> values;
+				for(const auto& name : lists[i])
+				{
+					auto it = extra.find(name);
+					if(it == extra.end())
+						break;
+					values.push_back(it->second);
+				}
+				if(values.size() != lists[i].size())
+					continue; //the point doesn't have all the fields, so can't be identified that way
 
-			PointIdentity id;
-			const auto& [source,index,type] = tid;
-			id.Type = type;
-			id.Index = index;
-			if(settings.PointTranslationSource == SourceLookupMethod::SourcePort)
-				id.SourcePort = source;
-
-			auto inserted = pResolver->Index.emplace(PointResolver::MakeKey(values), id);
-			if(!inserted.second)
-			{
-				auto msg = "Channel '"+rk.Channel+"', key '"+KeyToString(rk.Key)+"': more than one point has the same <POINT:> field values: "
-				           +TidToString(tid);
-				if(settings.ClashDetection == KeyClashDetection::Strict)
-					throw std::runtime_error(msg);
-				if(settings.ClashDetection == KeyClashDetection::Warn)
-					Log.Warn("{}. Using the first.", msg);
+				auto inserted = pResolver->Indexes[i].emplace(PointResolver::MakeKey(values), IdentityOf(tid));
+				if(!inserted.second)
+				{
+					auto msg = "Channel '"+rk.Channel+"', key '"+KeyToString(rk.Key)+"': more than one point has the same <POINT:> field values: "
+					           +TidToString(tid);
+					if(settings.ClashDetection == KeyClashDetection::Strict)
+						throw TranslationError(msg);
+					if(settings.ClashDetection == KeyClashDetection::Warn)
+						Log.Warn("{}. Using the first.", msg);
+				}
 			}
 		}
 		return pResolver;
@@ -575,36 +637,42 @@ struct TranslationEngine::Impl
 		struct Group
 		{
 			std::vector<std::pair<TranslationID,std::shared_ptr<IDeserialiser>>> Points;
+			bool Literal = false;
 		};
 		std::unordered_map<ReverseKey,Group,ReverseKeyHash> groups;
 		std::vector<ReverseKey> order; //so the clash handling is deterministic
 
 		for(const auto& [tid, pte] : ptm)
 		{
+			PointExtra[tid] = std::make_shared<const ExtraPointFields>(pte.ExtraFields);
 			try
 			{
 				ForwardPoint fp;
-				if(!ResolvePointKey(tid, pte, fp))
+				bool literal = false;
+				if(!ResolvePoint(tid, &pte, fp, literal, false))
 					continue; //dynamic keys can't be reverse looked-up
-				auto pDes = GetDeserialiser(settings.TranslationMethod, PayloadSpec(&pte));
-				ReverseKey rk{pte.Channel ? *pte.Channel : settings.DefaultChannel, std::string(fp.Key.begin(), fp.Key.end())};
+				auto payload = ResolveFor(pte.PayloadCodec, TranslationRole::Payload, TidToString(tid));
+				auto pDes = GetDeserialiser(payload);
+				ReverseKey rk{fp.Channel, std::string(fp.StaticRoute->Key.begin(), fp.StaticRoute->Key.end())};
 				auto it = groups.find(rk);
 				if(it == groups.end())
 				{
 					order.push_back(rk);
 					it = groups.emplace(rk, Group()).first;
 				}
+				it->second.Literal = literal;
 				it->second.Points.emplace_back(tid, std::move(pDes));
 			}
 			catch(const std::exception& e)
 			{
-				throw std::runtime_error("Failed to build translation for "+TidToString(tid)+": "+e.what());
+				throw TranslationError("Failed to build translation for "+TidToString(tid)+": "+e.what());
 			}
 		}
 
 		for(const auto& rk : order)
 		{
-			auto& points = groups.at(rk).Points;
+			auto& group = groups.at(rk);
+			auto& points = group.Points;
 			const auto& [first_tid, first_des] = points.front();
 
 			for(const auto& [tid, pDes] : points)
@@ -614,52 +682,83 @@ struct TranslationEngine::Impl
 				auto msg = "Channel '"+rk.Channel+"', key '"+KeyToString(rk.Key)+"' is used by points with different deserialisers: "
 				           +TidToString(first_tid)+" and "+TidToString(tid);
 				if(settings.ClashDetection == KeyClashDetection::Strict)
-					throw std::runtime_error(msg);
+					throw TranslationError(msg);
 				if(settings.ClashDetection == KeyClashDetection::Warn)
 					Log.Warn("{}. Using the first.", msg);
 				break;
 			}
 
-			ReverseTarget target{first_des, std::nullopt};
+			ReverseTarget target{first_des, std::nullopt, nullptr};
 			//Only keys that were generated by a key serialiser can identify a point
 			//	(a literal key never does, to preserve the behaviour that the payload identifies the point)
-			if(points.size() == 1 && settings.KeyMethod != KeyTranslationMethod::Literal)
-			{
-				const auto& [source,index,type] = first_tid;
-				PointIdentity id;
-				id.Type = type;
-				id.Index = index;
-				if(settings.PointTranslationSource == SourceLookupMethod::SourcePort)
-					id.SourcePort = source;
-				target.Hint = id;
-			}
+			if(points.size() == 1 && !group.Literal)
+				target.Hint = IdentityOf(first_tid);
 			target.Resolver = BuildResolver(rk, points, ptm);
 			Reverse.emplace(rk, std::move(target));
 		}
 
 		if(settings.ClashDetection == KeyClashDetection::Dynamic)
-			FallbackDeserialiser = GetDeserialiser(settings.TranslationMethod, PayloadSpec(nullptr));
+		{
+			FallbackDeserialiser = GetDeserialiser(ResolveFor(Json::Value(), TranslationRole::Payload, "the default point"));
+			//a message that isn't for a known key finds its point by the <POINT:> fields that it has
+			std::vector<std::pair<TranslationID,std::shared_ptr<IDeserialiser>>> defaults;
+			for(const auto& [tid, pte] : ptm)
+				if(pte.PayloadCodec.isNull())
+					defaults.emplace_back(tid, FallbackDeserialiser);
+			if(!defaults.empty())
+				FallbackResolver = BuildResolver(ReverseKey{"", ""}, defaults, ptm);
+		}
 	}
 };
 
-TranslationEngine::TranslationEngine(std::unique_ptr<Impl> impl): pImpl(std::move(impl)) {}
-TranslationEngine::~TranslationEngine() = default;
+TranslationEngine::TranslationEngine(std::shared_ptr<Impl> impl): pImpl(std::move(impl)) {}
 
-std::unique_ptr<const TranslationEngine> TranslationEngine::Create(const TranslationSettings& settings, const PointTranslationMap& ptm, Direction direction)
+TranslationEngine::~TranslationEngine()
 {
-	auto impl = std::make_unique<Impl>(settings);
+	//no output after the engine's gone
+	for(auto& [_, ser] : pImpl->SerialiserCache)
+		ser->Shutdown();
+	for(auto& [_, des] : pImpl->DeserialiserCache)
+		des->Shutdown();
+}
+
+std::unique_ptr<TranslationEngine> TranslationEngine::Create(const TranslationSettings& settings, const PointTranslationMap& ptm, Direction direction)
+{
+	auto impl = std::make_shared<Impl>(settings);
 
 	impl->ChannelSet.insert(settings.DefaultChannel);
 	for(const auto& [tid, pte] : ptm)
 		if(pte.Channel)
 			impl->ChannelSet.insert(*pte.Channel);
 
-	if(static_cast<uint8_t>(direction) & static_cast<uint8_t>(Direction::Forward))
-		impl->BuildForward(ptm);
-	if(static_cast<uint8_t>(direction) & static_cast<uint8_t>(Direction::Reverse))
-		impl->BuildReverse(ptm);
+	try
+	{
+		if(static_cast<uint8_t>(direction) & static_cast<uint8_t>(Direction::Forward))
+			impl->BuildForward(ptm);
+		if(static_cast<uint8_t>(direction) & static_cast<uint8_t>(Direction::Reverse))
+		{
+			impl->BuildReverse(ptm);
+			//a codec that's named has to exist, even if no point uses it
+			impl->Resolve(settings.DefaultPayloadCodec, TranslationRole::Payload, "the default payload codec");
+		}
+	}
+	catch(...)
+	{
+		for(auto& [_, ser] : impl->SerialiserCache)
+			ser->Shutdown();
+		for(auto& [_, des] : impl->DeserialiserCache)
+			des->Shutdown();
+		throw;
+	}
 
-	return std::unique_ptr<const TranslationEngine>(new TranslationEngine(std::move(impl)));
+	return std::unique_ptr<TranslationEngine>(new TranslationEngine(std::move(impl)));
+}
+
+void TranslationEngine::SetOutputs(MessageHandler messages, EventHandler events, ErrorHandler errors)
+{
+	pImpl->OnMessage = std::move(messages);
+	pImpl->OnEvents = std::move(events);
+	pImpl->OnError = std::move(errors);
 }
 
 static TranslationID MakeTID(const TranslationSettings& settings, const std::shared_ptr<const EventInfo>& event, const std::string& SenderName)
@@ -677,28 +776,130 @@ bool TranslationEngine::IsMapped(const std::shared_ptr<const EventInfo>& event, 
 	return pImpl->Forward.find(MakeTID(pImpl->settings, event, SenderName)) != pImpl->Forward.end();
 }
 
-TranslationEngine::Message TranslationEngine::Serialise(const std::shared_ptr<const EventInfo>& event, const std::string& SenderName) const
+void TranslationEngine::Feed(const std::shared_ptr<const EventInfo>& event, const std::string& SenderName, const DynamicFields& dynamic, const std::string& variant,
+	std::shared_ptr<void> cookie, DoneCallback done)
 {
-	auto it = pImpl->Forward.find(MakeTID(pImpl->settings, event, SenderName));
-	const auto& fp = it != pImpl->Forward.end() ? it->second : pImpl->DefaultPoint;
+	auto& impl = *pImpl;
+	auto it = impl.Forward.find(MakeTID(impl.settings, event, SenderName));
+	const auto& fp = it != impl.Forward.end() ? it->second : impl.DefaultPoint;
 
-	Message msg;
-	msg.Channel = fp.Channel;
-	auto value = fp.Serialiser->TrySerialise(event, SenderName, *fp.Extra);
-	if(!value)
+	SerialiseContext ctx;
+	ctx.Event = event;
+	ctx.SenderName = SenderName;
+	ctx.PointFields = fp.Fields;
+	ctx.Dynamic = dynamic;
+	ctx.Variant = variant;
+	ctx.Cookie = std::move(cookie);
+	try
 	{
-		msg.Deferred = true;
-		return msg;
+		if(fp.StaticRoute && !(fp.KeySerialiser && fp.KeyVariants.count(variant)))
+			ctx.MessageRoute = fp.StaticRoute;
+		else
+		{
+			auto key_ctx = ctx;
+			key_ctx.PointFields = fp.KeyFields;
+			ctx.MessageRoute = std::make_shared<const Route>(Route{fp.Channel, fp.KeySerialiser->SerialiseNow(key_ctx)});
+		}
 	}
-	msg.Value = std::move(*value);
-	if(fp.KeySerialiser)
-		msg.Key = fp.KeySerialiser->Serialise(event, SenderName, *fp.Extra);
-	else
-		msg.Key = fp.Key;
-	return msg;
+	catch(const std::exception& e)
+	{
+		impl.EmitError(e.what());
+		if(done)
+			done(false);
+		return;
+	}
+	fp.Serialiser->Feed(ctx, std::move(done));
 }
 
-std::vector<std::shared_ptr<EventInfo>> TranslationEngine::DeserialiseAll(const std::string& Channel, const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size, bool* matched) const
+void TranslationEngine::FeedBatch(const std::vector<std::shared_ptr<const EventInfo>>& events, const std::string& SenderName, const DynamicFields& envelope,
+	const std::string& variant, std::shared_ptr<void> cookie, DoneCallback done)
+{
+	auto& impl = *pImpl;
+	if(events.empty())
+	{
+		if(done)
+			done(true);
+		return;
+	}
+	std::vector<SerialiseContext> contexts;
+	const Impl::ForwardPoint* first = nullptr;
+	for(const auto& event : events)
+	{
+		auto it = impl.Forward.find(MakeTID(impl.settings, event, SenderName));
+		const auto& fp = it != impl.Forward.end() ? it->second : impl.DefaultPoint;
+		if(!first)
+			first = &fp;
+		else if(fp.Serialiser != first->Serialiser)
+		{
+			impl.EmitError("The events of a batch have to use the same payload codec");
+			if(done)
+				done(false);
+			return;
+		}
+		SerialiseContext ctx;
+		ctx.Event = event;
+		ctx.SenderName = SenderName;
+		ctx.PointFields = fp.Fields;
+		ctx.Variant = variant;
+		contexts.push_back(std::move(ctx));
+	}
+	try
+	{
+		std::shared_ptr<const Route> route = first->StaticRoute;
+		if(!route || (first->KeySerialiser && first->KeyVariants.count(variant)))
+		{
+			auto key_ctx = contexts.front();
+			key_ctx.PointFields = first->KeyFields;
+			route = std::make_shared<const Route>(Route{first->Channel, first->KeySerialiser->SerialiseNow(key_ctx)});
+		}
+		for(auto& ctx : contexts)
+		{
+			ctx.MessageRoute = route;
+			ctx.Cookie = cookie;
+		}
+	}
+	catch(const std::exception& e)
+	{
+		impl.EmitError(e.what());
+		if(done)
+			done(false);
+		return;
+	}
+	first->Serialiser->FeedBatch(contexts, envelope, variant, std::move(done));
+}
+
+void TranslationEngine::Flush()
+{
+	for(auto& [_, ser] : pImpl->SerialiserCache)
+		ser->Flush();
+	for(auto& [_, des] : pImpl->DeserialiserCache)
+		des->Flush();
+}
+
+void TranslationEngine::Drain(DoneCallback done)
+{
+	//one count for each translator, and one for this function, so that done isn't called before all of them have been asked
+	auto remaining = std::make_shared<std::atomic<size_t>>(1);
+	auto finish = [remaining, done = std::move(done)]()
+			  {
+				  if(--*remaining == 0 && done)
+					  done(true);
+			  };
+	for(auto& [_, ser] : pImpl->SerialiserCache)
+	{
+		++*remaining;
+		ser->Drain([finish](bool){ finish(); });
+	}
+	for(auto& [_, des] : pImpl->DeserialiserCache)
+	{
+		++*remaining;
+		des->Drain([finish](bool){ finish(); });
+	}
+	finish();
+}
+
+bool TranslationEngine::FeedPayload(const std::string& Channel, const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size,
+	const std::string& variant, DoneCallback done)
 {
 	KeyContext ctx;
 	ctx.Key = key;
@@ -710,27 +911,41 @@ std::vector<std::shared_ptr<EventInfo>> TranslationEngine::DeserialiseAll(const 
 	{
 		pDes = it->second.Deserialiser.get();
 		ctx.Hint = it->second.Hint;
-		ctx.Resolver = it->second.Resolver.get();
+		ctx.Resolver = it->second.Resolver;
 	}
 	else if(pImpl->FallbackDeserialiser)
+	{
 		pDes = pImpl->FallbackDeserialiser.get();
+		ctx.Resolver = pImpl->FallbackResolver;
+	}
 
-	if(matched)
-		*matched = pDes != nullptr;
 	if(!pDes)
-		return std::vector<std::shared_ptr<EventInfo> >();
-	return pDes->DeserialiseAll(value, value_size, ctx);
-}
-
-std::shared_ptr<EventInfo> TranslationEngine::Deserialise(const std::string& Channel, const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size, bool* matched) const
-{
-	auto events = DeserialiseAll(Channel, key, key_size, value, value_size, matched);
-	return events.empty() ? nullptr : events.front();
+	{
+		if(done)
+			done(false);
+		return false;
+	}
+	pDes->Feed(value, value_size, ctx, variant, std::move(done));
+	return true;
 }
 
 const std::set<std::string>& TranslationEngine::Channels() const
 {
 	return pImpl->ChannelSet;
+}
+
+std::set<std::string> TranslationEngine::PayloadVariants(const TranslationID& tid) const
+{
+	auto it = pImpl->PointSerialisers.find(tid);
+	const auto& ser = it != pImpl->PointSerialisers.end() ? it->second.first : pImpl->DefaultPoint.Serialiser;
+	return ser ? ser->VariantNames() : std::set<std::string>();
+}
+
+std::set<std::string> TranslationEngine::KeyVariants(const TranslationID& tid) const
+{
+	auto it = pImpl->PointSerialisers.find(tid);
+	const auto& ser = it != pImpl->PointSerialisers.end() ? it->second.second : pImpl->DefaultKeySerialiserForVariants;
+	return ser ? ser->VariantNames() : std::set<std::string>();
 }
 
 } //namespace odc

@@ -1,105 +1,30 @@
-/*	opendatacon
- *
- *	Copyright (c) 2014:
- *
- *		DCrip3fJguWgVCLrZFfA7sIGgvx1Ou3fHfCxnrz4svAi
- *		yxeOtDhDCXf1Z4ApgXvX5ahqQmzRfJ2DoX8S05SqHA==
- *
- *	Licensed under the Apache License, Version 2.0 (the "License");
- *	you may not use this file except in compliance with the License.
- *	You may obtain a copy of the License at
- *
- *		http://www.apache.org/licenses/LICENSE-2.0
- *
- *	Unless required by applicable law or agreed to in writing, software
- *	distributed under the License is distributed on an "AS IS" BASIS,
- *	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *	See the License for the specific language governing permissions and
- *	limitations under the License.
- */
 /*
  * TranslationGoldenTests.cpp
  *
  *  Regression ("golden") tests that pin the byte-exact behaviour of the translation engine for the
- *  configurations that are in use, as documented in Docs/TranslationConfig.md.
+ *  configurations that are in use, as documented in Code/Libs/ODC/TranslationConfig.md (the current options) and
+ *  Design/PayloadSerialisation/TranslationConfig_v2.md.
  *
- *  They're here so that changes to the (de)serialisation internals (see Design/PayloadSerialisation/Plan.md)
- *  can be shown to be deliberate. If one of these fails after a change, either the change is a regression,
- *  or the config reference needs to be updated too.
- *
- *  Expected values were worked out independently of the code under test (eg. the CBOR bytes and the
- *  datetime/base64 text were produced with Python), not copied from its output.
+ *  They were first written (Phase 0) for the Template and CBOR translation before the redesign (see Plan.md), and ported to the codecs:
+ *  the Template ones are byte for byte the same, except for the datetime (RFC 3339 in UTC by default) and the default CBOR,
+ *  which is a new design. Expected values were worked out independently of the code under test
+ *  (eg. the CBOR bytes and the datetime/base64 text were produced with Python), not copied from its output.
  *  Where a test pins behaviour that is a known limitation, a comment says so.
- *
- *  The CBOR cases (and the legacy %e datetime ones) pin behaviour that is going to be changed on purpose,
- *  not preserved: CBOR isn't used anywhere yet, and the translation datetime options move to the chrono style
- *  (see Design/PayloadSerialisation/Plan.md, D15 and D16). Those tests get replaced with the new codec.
  */
 
+#include "TranslationTestHelpers.h"
 #include <opendatacon/TranslationEngine.h>
-#include <opendatacon/TemplateTranslation.h>
-#include <opendatacon/CBORTranslation.h>
 #include <catch.hpp>
 #include <sstream>
 #include <string>
 
 using namespace odc;
+using namespace odctest;
 
 #define SUITE(name) "TranslationGoldenTestSuite - " name
 
 namespace
 {
-//2023-11-14T22:13:20.123Z
-constexpr msSinceEpoch_t TS = 1700000000123ULL;
-
-std::shared_ptr<EventInfo> MakeAnalog(size_t index, double value, const std::string& source = "SrcPort")
-{
-	auto event = std::make_shared<EventInfo>(EventType::Analog, index, source, QualityFlags::ONLINE, TS);
-	event->SetPayload<EventType::Analog>(std::move(value));
-	return event;
-}
-
-std::shared_ptr<EventInfo> MakeBinary(size_t index, bool value, const std::string& source = "SrcPort")
-{
-	auto event = std::make_shared<EventInfo>(EventType::Binary, index, source, QualityFlags::ONLINE, TS);
-	event->SetPayload<EventType::Binary>(std::move(value));
-	return event;
-}
-
-std::shared_ptr<EventInfo> MakeOctets(size_t index, const std::string& bytes)
-{
-	auto event = std::make_shared<EventInfo>(EventType::OctetString, index, "SrcPort", QualityFlags::ONLINE, TS);
-	event->SetPayload<EventType::OctetString>(OctetStringBuffer(std::string(bytes)));
-	return event;
-}
-
-std::string Str(const std::vector<uint8_t>& v)
-{
-	return std::string(v.begin(), v.end());
-}
-
-std::string Hex(const std::vector<uint8_t>& v)
-{
-	static const char* digits = "0123456789abcdef";
-	std::string s;
-	for(auto b : v)
-	{
-		s.push_back(digits[b >> 4]);
-		s.push_back(digits[b & 0xF]);
-	}
-	return s;
-}
-
-Json::Value ParseJSON(const std::string& str)
-{
-	Json::Value root;
-	Json::CharReaderBuilder builder;
-	std::string errs;
-	std::istringstream ss(str);
-	REQUIRE(Json::parseFromStream(builder, ss, &root, &errs));
-	return root;
-}
-
 //One layer of a point map, as KafkaPort does it: the first layer creates entries, later layers only update existing ones
 //	(unless OverridesCreateNewPTMEntries)
 void AddPTMLayer(PointTranslationMap& ptm, const std::string& json, bool create_new = false)
@@ -118,9 +43,13 @@ PointTranslationMap KeepOverridden(const PointTranslationMap& ptm)
 	return kept;
 }
 
-auto Bytes(const std::string& s)
+Json::Value TemplateCodec(const std::string& tmpl, const std::string& fields = "[]")
 {
-	return reinterpret_cast<const uint8_t*>(s.data());
+	Json::Value def(Json::objectValue);
+	def["Type"] = "Template";
+	def["Template"] = tmpl;
+	def["Fields"] = ParseJSON(fields);
+	return def;
 }
 }
 
@@ -131,17 +60,17 @@ auto Bytes(const std::string& s)
 TEST_CASE(SUITE("default template output"))
 {
 	TranslationSettings s;
-	s.Config.DateTimeIsUTC = true;
-	auto engine = TranslationEngine::Create(s, {}, TranslationEngine::Direction::Forward);
+	TestEngine engine(s, {}, TranslationEngine::Direction::Forward);
 
 	//There's no point map entry, so the default point is used: default channel, empty literal key
-	auto msg = engine->Serialise(MakeAnalog(7, 230.5), "Sender");
+	auto msg = engine.Serialise(MakeAnalog(7, 230.5), "Sender");
 	CHECK(msg.Channel == "");
 	CHECK(msg.Key.empty());
-	CHECK_FALSE(msg.Deferred);
+	CHECK_FALSE(engine.Deferred);
 
 	//Analog payloads use std::to_string(double): always 6 decimal places.
 	//<POINT:Name> isn't a field of this point, so the placeholder is left as it is.
+	//The datetime is RFC 3339 in UTC (the 1.12 default was local time, like 2023-11-14 22:13:20.123)
 	CHECK(Str(msg.Value) ==
 		"\n{\n"
 		"\t\"EventType\": \"Analog\",\n"
@@ -149,7 +78,7 @@ TEST_CASE(SUITE("default template output"))
 		"\t\"Index\": 7,\n"
 		"\t\"Description\": \"<POINT:Name>\",\n"
 		"\t\"Timestamp\": 1700000000123,\n"
-		"\t\"DateTime\": \"2023-11-14 22:13:20.123\",\n"
+		"\t\"DateTime\": \"2023-11-14T22:13:20.123+00:00\",\n"
 		"\t\"Quality\": \"|ONLINE|\",\n"
 		"\t\"NumericQuality\": 1,\n"
 		"\t\"Payload\": 230.500000,\n"
@@ -158,91 +87,94 @@ TEST_CASE(SUITE("default template output"))
 		"}\n");
 
 	//Binary payloads are 1 or 0 (std::to_string(bool)), not true/false
-	auto bin = Str(engine->Serialise(MakeBinary(3, false), "Sender").Value);
+	auto bin = Str(engine.Serialise(MakeBinary(3, false), "Sender").Value);
 	CHECK(bin.find("\t\"NumericEventType\": 1,\n") != std::string::npos);
 	CHECK(bin.find("\t\"Payload\": 0,\n") != std::string::npos);
-	bin = Str(engine->Serialise(MakeBinary(3, true), "Sender").Value);
+	bin = Str(engine.Serialise(MakeBinary(3, true), "Sender").Value);
 	CHECK(bin.find("\t\"Payload\": 1,\n") != std::string::npos);
+}
+
+TEST_CASE(SUITE("default template with another time zone"))
+{
+	TranslationSettings s;
+	ParseTranslationSettings(ParseJSON(R"({"DateTimeOptions": {"Zone": "America/New_York", "Format": "%Y-%m-%d %H:%M:%S"}})"), s);
+	TestEngine engine(s, {}, TranslationEngine::Direction::Forward);
+	auto text = Str(engine.Serialise(MakeAnalog(7, 230.5, "SrcPort", 1705320000123), "Sender").Value);
+	//New York is 5 hours behind UTC: 12:00 UTC is 07:00
+	CHECK(text.find("\t\"DateTime\": \"2024-01-15 07:00:00.123\",\n") != std::string::npos);
 }
 
 TEST_CASE(SUITE("default CBOR output"))
 {
 	TranslationSettings s;
-	s.TranslationMethod = EventTranslationMethod::CBOR;
-	auto engine = TranslationEngine::Create(s, {}, TranslationEngine::Direction::Forward);
+	s.DefaultPayloadCodec = "builtin:default-cbor";
+	TestEngine engine(s, {}, TranslationEngine::Direction::Forward);
 
-	//The default structure is ["TIMESTAMP","EVENTTYPE_RAW","SOURCEPORT","INDEX","QUALITY_RAW","PAYLOAD"]
-	//	9f                           array, indefinite length (ends with ff)
-	//	1b 0000018bcfe5687b          uint64 1700000000123
-	//	03                           3 (Analog)
-	//	67 537263506f7274            "SrcPort"
-	//	07                           7 (index)
-	//	01                           1 (ONLINE)
-	//	fa 43668000                  230.5 as a float32
-	//	ff
-	auto msg = engine->Serialise(MakeAnalog(7, 230.5), "Sender");
-	CHECK(Hex(msg.Value) == "9f1b0000018bcfe5687b0367537263506f72740701fa43668000ff");
+	//The default layout is a map, with the members of the default template, in alphabetical order:
+	//	aa                              a map of 10 members (there's no Description: the point has no Name)
+	//	DateTime, EventType, Index, NumericEventType, NumericQuality, Payload, Quality, SenderName, SourcePort, Timestamp
+	//	(the payload, 230.5, is a float32: fa 43668000)
+	auto msg = engine.Serialise(MakeAnalog(7, 230.5), "Sender");
+	CHECK(Hex(msg.Value) ==
+		"aa684461746554696d65781d323032332d31312d31345432323a31333a32302e3132332b30303a3030694576656e745479706566416e616c6f67"
+		"65496e64657807704e756d657269634576656e7454797065036e4e756d657269635175616c69747901675061796c6f6164fa43668000"
+		"675175616c697479687c4f4e4c494e457c6a53656e6465724e616d656653656e6465726a536f75726365506f727467537263506f72746954696d657374616d701b0000018bcfe5687b");
 
-	//A double is written as a float32 when that's exact (230.5 and 1.0 are), and as a float64 when it isn't (0.1 isn't)
-	CHECK(Hex(engine->Serialise(MakeAnalog(7, 1.0), "Sender").Value) == "9f1b0000018bcfe5687b0367537263506f72740701fa3f800000ff");
-	CHECK(Hex(engine->Serialise(MakeAnalog(7, 0.1), "Sender").Value) == "9f1b0000018bcfe5687b0367537263506f72740701fb3fb999999999999aff");
+	//other floats are as short as they can be
+	CHECK(Hex(engine.Serialise(MakeAnalog(7, 1.0), "Sender").Value).find("675061796c6f6164fa3f800000") != std::string::npos);
+	CHECK(Hex(engine.Serialise(MakeAnalog(7, 0.1), "Sender").Value).find("675061796c6f6164fb3fb999999999999a") != std::string::npos);
 }
 
 TEST_CASE(SUITE("default CBOR round trip through the engine"))
 {
 	TranslationSettings s;
-	s.TranslationMethod = EventTranslationMethod::CBOR;
+	s.DefaultPayloadCodec = "builtin:default-cbor";
 	s.ClashDetection = KeyClashDetection::Dynamic; //so the default deserialiser handles messages that aren't from a mapped point
-	auto engine = TranslationEngine::Create(s, {}, TranslationEngine::Direction::Both);
+	TestEngine engine(s, {}, TranslationEngine::Direction::Both);
 
-	auto msg = engine->Serialise(MakeAnalog(7, 230.5), "Sender");
+	auto msg = engine.Serialise(MakeAnalog(7, 230.5), "Sender");
 	bool matched = false;
-	auto event = engine->Deserialise(msg.Channel, nullptr, 0, msg.Value.data(), msg.Value.size(), &matched);
+	auto event = engine.Deserialise(msg.Channel, nullptr, 0, msg.Value.data(), msg.Value.size(), &matched);
 	CHECK(matched);
-	REQUIRE(event);
-	CHECK(event->GetEventType() == EventType::Analog);
-	CHECK(event->GetIndex() == 7);
-	CHECK(event->GetSourcePort() == "SrcPort");
-	CHECK(event->GetQuality() == QualityFlags::ONLINE);
-	CHECK(event->GetTimestamp() == TS);
-	CHECK(event->GetPayload<EventType::Analog>() == 230.5);
+	CheckSameEvent(event, MakeAnalog(7, 230.5));
 }
 
-TEST_CASE(SUITE("CBOR structure with maps and literals"))
+TEST_CASE(SUITE("CBOR layout with maps and literals"))
 {
-	//	bf                       map, indefinite length (ends with ff)
-	//	64 74797065              "type"             66 416e616c6f67  "Analog"
-	//	62 6174                  "at"               1b 0000018bcfe5687b
-	//	65 76616c7565            "value"            fa 43668000
-	//	67 76657273696f6e        "version"          01
-	//	66 736f75726365          "source"           63 6f6463  "odc"
-	CBORSerialiser ser(R"({"type":"EVENTTYPE","at":"TIMESTAMP","value":"PAYLOAD","version":1,"source":"odc"})");
-	CHECK(Hex(ser.Serialise(MakeAnalog(7, 230.5), "", {})) ==
-		"bf" "6474797065" "66416e616c6f67" "626174" "1b0000018bcfe5687b" "6576616c7565" "fa43668000"
-		"6776657273696f6e" "01" "66736f75726365" "63" "6f6463" "ff");
+	SerialiserHarness ser(R"({"Type": "CBOR", "Item": {"v": 1, "i": "<INDEX>", "nested": {"t": "<EVENTTYPE>"}}, "Fields": [{"$Field": "<EVENTTYPE>", "$As": "Integer"}]})");
+	//a3 616 9 07  6 36e 6573746564 a1 6174 03 6176 01   (members in alphabetical order: i, nested, v)
+	CHECK(buf2hex(ser.SerialiseBytes(MakeAnalog(7, 1.0)).data(), ser.Out.front().Payload.size()) == "a3" "6169" "07" "666e6573746564" "a1" "6174" "03" "6176" "01");
 }
 
-TEST_CASE(SUITE("missing <POINT:> fields are written as literal placeholder text"))
+TEST_CASE(SUITE("missing <POINT:> fields"))
 {
 	//Template: the placeholder is left as it is
-	TemplateSerialiser tmpl("id=<POINT:Site><POINT:Device>", TranslationConfig());
-	CHECK(Str(tmpl.Serialise(MakeAnalog(1, 1), "", {
-		{"Site","S1"}
-	})) == "id=S1<POINT:Device>");
+	SerialiserHarness tmpl(R"({"Type": "Template", "Template": "id=<POINT:Site><POINT:Device>"})");
+	CHECK(tmpl.Serialise(MakeAnalog(1, 1), "", {
+		{"Site", "S1"}
+	}) == "id=S1<POINT:Device>");
 
-	//CBOR: the value is the text "POINT:<name>", in an indefinite length array: 9f, then text(10) 6a "POINT:Name", then ff
-	CBORSerialiser cbor(R"(["POINT:Name"])");
-	CHECK(Hex(cbor.Serialise(MakeAnalog(1, 1), "", {})) == "9f6a504f494e543a4e616d65ff");
-	//and when the field is there: 9f, text(2) 62 "ab", ff
-	CHECK(Hex(cbor.Serialise(MakeAnalog(1, 1), "", {
-		{"Name","ab"}
-	})) == "9f626162ff");
+	//JSON: the member isn't there (unless the layout says otherwise)
+	SerialiserHarness json(R"({"Type": "JSON", "Item": {"n": "<POINT:Name>"}})");
+	CHECK(json.Serialise(MakeAnalog(1, 1), "", {}) == "{}");
+	CHECK(json.Serialise(MakeAnalog(1, 1), "", {
+		{"Name", "ab"}
+	}) == R"({"n":"ab"})");
+
+	//CBOR: in a positional layout, null; when the field is there: text(2) 62 "ab"
+	SerialiserHarness cbor(R"({"Type": "CBOR", "Item": ["<POINT:Name>"]})");
+	cbor.Serialise(MakeAnalog(1, 1), "", {});
+	CHECK(Hex(cbor.Out.front().Payload) == "81f6");
+	cbor.Serialise(MakeAnalog(1, 1), "", {
+		{"Name", "ab"}
+	});
+	CHECK(Hex(cbor.Out.front().Payload) == "81626162");
 }
 
 TEST_CASE(SUITE("template payload text for each kind of payload"))
 {
-	TemplateSerialiser ser("<PAYLOAD>", TranslationConfig());
-	auto Text = [&](const std::shared_ptr<EventInfo>& event){ return Str(ser.Serialise(event, "", {})); };
+	SerialiserHarness ser(R"({"Type": "Template", "Template": "<PAYLOAD>"})");
+	auto Text = [&](const std::shared_ptr<EventInfo>& event){ return ser.Serialise(event); };
 	auto Make = [](EventType type)
 			{
 				return std::make_shared<EventInfo>(type, 1, "SrcPort", QualityFlags::ONLINE, TS);
@@ -272,13 +204,15 @@ TEST_CASE(SUITE("template payload text for each kind of payload"))
 	timesync->SetPayload<EventType::TimeSync>(AbsTime_n_SysOffs{1700000000123ULL, -5});
 	CHECK(Text(timesync) == "1700000000123;-5");
 
-	//Known limitation: some payloads have no text form
+	//Known limitation: some payloads have no text form. (The parts of them can be written: see <PAYLOAD:part>)
 	auto dbb = Make(EventType::DoubleBitBinary);
 	dbb->SetPayload<EventType::DoubleBitBinary>(DBB{true, false});
 	CHECK(Text(dbb) == "<no_string_representation>");
 	auto status = Make(EventType::BinaryCommandEvent);
 	status->SetPayload<EventType::BinaryCommandEvent>(CommandStatus::SUCCESS);
 	CHECK(Text(status) == "<no_string_representation>");
+	SerialiserHarness parts(R"({"Type": "Template", "Template": "<PAYLOAD:First>/<PAYLOAD:Second>"})");
+	CHECK(parts.Serialise(dbb) == "1/0");
 }
 
 TEST_CASE(SUITE("octet string formats in a template"))
@@ -294,42 +228,47 @@ TEST_CASE(SUITE("octet string formats in a template"))
 	{
 		TranslationSettings s;
 		ParseTranslationSettings(ParseJSON(std::string(R"({"OctetStringFormat":")")+fmt+"\"}"), s);
-		s.DefaultTemplate = tmpl;
-		auto engine = TranslationEngine::Create(s, {}, TranslationEngine::Direction::Forward);
+		s.Codecs["t"] = TemplateCodec(tmpl);
+		s.DefaultPayloadCodec = "t";
+		TestEngine engine(s, {}, TranslationEngine::Direction::Forward);
 		INFO(fmt);
-		CHECK(Str(engine->Serialise(MakeOctets(1, octets), "").Value) == expected);
+		CHECK(Str(engine.Serialise(MakeOctets(1, octets), "").Value) == expected);
 	}
 
 	//The default format is Base64
 	TranslationSettings s;
-	s.DefaultTemplate = tmpl;
-	auto engine = TranslationEngine::Create(s, {}, TranslationEngine::Direction::Forward);
-	CHECK(Str(engine->Serialise(MakeOctets(1, octets), "").Value) == R"({"Value":"3q2+7wE="})");
+	s.Codecs["t"] = TemplateCodec(tmpl);
+	s.DefaultPayloadCodec = "t";
+	TestEngine engine(s, {}, TranslationEngine::Direction::Forward);
+	CHECK(Str(engine.Serialise(MakeOctets(1, octets), "").Value) == R"({"Value":"3q2+7wE="})");
+
+	//a codec can have its own
+	s.Codecs["t"]["OctetStringFormat"] = "Hex";
+	TestEngine own(s, {}, TranslationEngine::Direction::Forward);
+	CHECK(Str(own.Serialise(MakeOctets(1, octets), "").Value) == R"({"Value":"deadbeef01"})");
 
 	//Known limitation: the default template has <PAYLOAD> unquoted, so an octet string makes invalid JSON
 	TranslationSettings d;
-	auto default_engine = TranslationEngine::Create(d, {}, TranslationEngine::Direction::Forward);
-	CHECK(Str(default_engine->Serialise(MakeOctets(1, octets), "").Value).find("\t\"Payload\": 3q2+7wE=,\n") != std::string::npos);
+	TestEngine default_engine(d, {}, TranslationEngine::Direction::Forward);
+	CHECK(Str(default_engine.Serialise(MakeOctets(1, octets), "").Value).find("\t\"Payload\": 3q2+7wE=,\n") != std::string::npos);
+	//The structured codecs write it as text (or bytes, in CBOR)
+	CHECK(SerialiserHarness(R"({"Type": "JSON"})").Serialise(MakeOctets(1, octets)).find("\"Payload\":\"3q2+7wE=\"") != std::string::npos);
 }
 
 TEST_CASE(SUITE("deserialisation: what's required and the defaults"))
 {
-	TranslationConfig config;
 	const KeyContext no_key;
 
 	//Template: the event type and index are needed, unless the key or the <POINT:> fields say which point it is
-	TemplateDeserialiser no_index("<EVENTTYPE>:<PAYLOAD>", config);
-	std::string msg = "Analog:1.5";
-	CHECK_FALSE(no_index.Deserialise(Bytes(msg), msg.size(), no_key));
-	TemplateDeserialiser no_type("<INDEX>:<PAYLOAD>", config);
-	msg = "5:1.5";
-	CHECK_FALSE(no_type.Deserialise(Bytes(msg), msg.size(), no_key));
+	DeserialiserHarness no_index(R"({"Type": "Template", "Template": "<EVENTTYPE>:<PAYLOAD>"})");
+	CHECK_FALSE(no_index.First("Analog:1.5", no_key));
+	DeserialiserHarness no_type(R"({"Type": "Template", "Template": "<INDEX>:<PAYLOAD>"})");
+	CHECK_FALSE(no_type.First("5:1.5", no_key));
 
 	//the payload is optional, and everything else is defaulted: quality is ONLINE, the time is now, there's no source
-	TemplateDeserialiser minimal("<EVENTTYPE>/<INDEX>", config);
-	msg = "Analog/5";
+	DeserialiserHarness minimal(R"({"Type": "Template", "Template": "<EVENTTYPE>/<INDEX>"})");
 	const auto before = msSinceEpoch();
-	auto event = minimal.Deserialise(Bytes(msg), msg.size(), no_key);
+	auto event = minimal.First("Analog/5", no_key);
 	const auto after = msSinceEpoch();
 	REQUIRE(event);
 	CHECK(event->GetEventType() == EventType::Analog);
@@ -342,98 +281,94 @@ TEST_CASE(SUITE("deserialisation: what's required and the defaults"))
 
 	//The template has to match the whole message, and whitespace in the template matches any amount of whitespace
 	//	(including none). Whitespace that the template doesn't have doesn't match.
-	TemplateDeserialiser spaced("<EVENTTYPE> / <INDEX>;", config);
+	DeserialiserHarness spaced(R"({"Type": "Template", "Template": "<EVENTTYPE> / <INDEX>;"})");
 	for(const auto& text : {"Analog/5;", "Analog / 5;", "Analog   /\t5;"})
 	{
 		INFO(text);
-		msg = text;
-		CHECK(spaced.Deserialise(Bytes(msg), msg.size(), no_key));
+		CHECK(spaced.First(text, no_key));
 	}
-	msg = "Analog/5;junk";
-	CHECK_FALSE(spaced.Deserialise(Bytes(msg), msg.size(), no_key));
-	msg = "Analog / 5";
-	CHECK_FALSE(minimal.Deserialise(Bytes(msg), msg.size(), no_key)); //"Analog " isn't an event type
-	//Known quirk: a captured number is parsed leniently, so text after it is ignored if the placeholder is last
-	msg = "Analog/5 and more";
-	event = minimal.Deserialise(Bytes(msg), msg.size(), no_key);
-	REQUIRE(event);
-	CHECK(event->GetIndex() == 5);
+	CHECK_FALSE(spaced.First("Analog/5;junk", no_key));
+	CHECK_FALSE(minimal.First("Analog / 5", no_key)); //"Analog " isn't an event type
+	CHECK_FALSE(minimal.First("Analog/5 and more", no_key));
 
-	//CBOR: the structure has to match exactly, and the payload is needed
-	auto ser = std::make_shared<const CBORSerialiser>(R"(["EVENTTYPE_RAW","INDEX","PAYLOAD"])", config);
-	CBORDeserialiser cbor(ser, config);
-	auto bytes = ser->Serialise(MakeAnalog(5, 1.5), "", {});
-	event = cbor.Deserialise(bytes.data(), bytes.size(), no_key);
+	//JSON and CBOR: the layout has to match, and the payload is optional. The timestamp is now, as it is for Template.
+	DeserialiserHarness cbor(R"({"Type": "CBOR", "Item": ["<EVENTTYPE>", "<INDEX>", "<PAYLOAD>"]})");
+	SerialiserHarness cbor_ser(R"({"Type": "CBOR", "Item": ["<EVENTTYPE>", "<INDEX>", "<PAYLOAD>"]})");
+	auto bytes = cbor_ser.SerialiseBytes(MakeAnalog(5, 1.5));
+	const auto before_cbor = msSinceEpoch();
+	event = cbor.First(Str(bytes), no_key);
 	REQUIRE(event);
 	CHECK(event->GetEventType() == EventType::Analog);
 	CHECK(event->GetIndex() == 5);
 	CHECK(event->GetPayload<EventType::Analog>() == 1.5);
-	//no quality or time in the structure: the quality is ONLINE, and the timestamp is 0 (not now, unlike Template)
 	CHECK(event->GetQuality() == QualityFlags::ONLINE);
-	CHECK(event->GetTimestamp() == 0);
+	CHECK(event->GetTimestamp() >= before_cbor);
 
-	auto no_payload = std::make_shared<const CBORSerialiser>(R"(["EVENTTYPE_RAW","INDEX"])", config);
-	CBORDeserialiser cbor_no_payload(no_payload, config);
-	bytes = no_payload->Serialise(MakeAnalog(5, 1.5), "", {});
-	CHECK_FALSE(cbor_no_payload.Deserialise(bytes.data(), bytes.size(), no_key));
+	SerialiserHarness no_payload(R"({"Type": "CBOR", "Item": ["<EVENTTYPE>", "<INDEX>"]})");
+	DeserialiserHarness cbor_no_payload(R"({"Type": "CBOR", "Item": ["<EVENTTYPE>", "<INDEX>"]})");
+	event = cbor_no_payload.First(Str(no_payload.SerialiseBytes(MakeAnalog(5, 1.5))), no_key);
+	REQUIRE(event);
+	CHECK_FALSE(event->HasPayload());
 
-	//literals in the structure have to match too
-	auto literal = std::make_shared<const CBORSerialiser>(R"(["v1","EVENTTYPE_RAW","INDEX","PAYLOAD"])", config);
-	CBORDeserialiser cbor_literal(literal, config);
-	bytes = literal->Serialise(MakeAnalog(5, 1.5), "", {});
-	CHECK(cbor_literal.Deserialise(bytes.data(), bytes.size(), no_key));
+	//literals in the layout have to match too
+	SerialiserHarness literal(R"({"Type": "CBOR", "Item": ["v1", "<EVENTTYPE>", "<INDEX>", "<PAYLOAD>"]})");
+	DeserialiserHarness cbor_literal(R"({"Type": "CBOR", "Item": ["v1", "<EVENTTYPE>", "<INDEX>", "<PAYLOAD>"]})");
+	bytes = literal.SerialiseBytes(MakeAnalog(5, 1.5));
+	CHECK(cbor_literal.First(Str(bytes), no_key));
 	bytes[3] = '2'; //"v1" -> "v2"
-	CHECK_FALSE(cbor_literal.Deserialise(bytes.data(), bytes.size(), no_key));
+	CHECK_FALSE(cbor_literal.First(Str(bytes), no_key));
 }
 
-TEST_CASE(SUITE("legacy datetime formats: %e can be anywhere to produce, but only last to consume"))
+TEST_CASE(SUITE("date and time: chrono patterns, with the milliseconds in %S"))
 {
-	const DateTimeOptions legacy{"UTC", "%Y-%m-%dT%H:%M:%S.%eZ", DateTimeFormatStyle::Legacy};
-	CHECK(since_epoch_to_datetime(TS, legacy) == "2023-11-14T22:13:20.123Z");
-	//a template that deserialises can't have anything after the milliseconds
-	CHECK_THROWS(datetime_to_since_epoch("2023-11-14T22:13:20.123Z", legacy));
-
-	const DateTimeOptions suffix{"UTC", "%Y-%m-%dT%H:%M:%S.%e", DateTimeFormatStyle::Legacy};
-	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.123", suffix) == TS);
+	DateTimeOptions options{"UTC", "%Y-%m-%dT%H:%M:%SZ", DateTimeFormatStyle::Chrono};
+	CHECK(since_epoch_to_datetime(TS, options) == "2023-11-14T22:13:20.123Z");
+	//and it reads what it writes, with or without a fraction, up to nine digits (milliseconds, truncated)
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.123Z", options) == TS);
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20Z", options) == TS - 123);
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.123456789Z", options) == TS);
+	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.1239Z", options) == TS);
 }
 
-TEST_CASE(SUITE("the documented way to consume a datetime with a trailing Z"))
+TEST_CASE(SUITE("the documented way to consume a datetime with microseconds and a trailing Z"))
 {
-	//This is the example in TranslationConfig.md
+	//The example in the guide: a codec's own time pattern, and a template that is a regex
 	TranslationSettings s;
 	ParseTranslationSettings(ParseJSON(R"({
-		"DateTimeIsUTC" : true,
-		"DateTimeFormat" : "%Y-%m-%dT%H:%M:%S.%e",
+		"DateTimeOptions" : {"Zone" : "UTC", "Format" : "%Y-%m-%dT%H:%M:%S"},
 		"RegexEscapeTemplates" : false,
-		"DefaultTemplate" : "\\{\"Id\":\"<POINT:Id>\",\"Val\":<PAYLOAD>,\"TS\":\"<DATETIME>[0-9]{3}Z\"\\}"
+		"Codecs" : { "c" : { "Type" : "Template",
+			"Template" : "\\{\"Id\":\"<POINT:Id>\",\"Val\":<PAYLOAD>,\"TS\":\"<TS_TEXT>[0-9]{3}Z\"\\}",
+			"Fields" : [ {"$Alias" : "TS_TEXT", "$Field" : "<TIMESTAMP>", "$As" : "DateTime"} ] } },
+		"DefaultPayloadCodec" : "c"
 	})"), s);
 	s.DefaultChannel = "c";
 	PointTranslationMap ptm;
 	AddPTMLayer(ptm, R"({"Analog": [{"Index": 4, "Id": "ES1.SetPoint"}]})");
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Reverse);
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Reverse);
 
 	const std::string msg = R"({"Id":"ES1.SetPoint","Val":12.5,"TS":"2023-11-14T22:13:20.123456Z"})";
-	auto event = engine->Deserialise("c", nullptr, 0, Bytes(msg), msg.size());
+	auto event = engine.Deserialise("c", nullptr, 0, RawBytes(msg), msg.size());
 	REQUIRE(event);
 	CHECK(event->GetIndex() == 4);
 	CHECK(event->GetPayload<EventType::Analog>() == 12.5);
 	CHECK(event->GetTimestamp() == TS);
 }
 
-TEST_CASE(SUITE("CBOR structures: a string at port level, inline JSON for a point"))
+TEST_CASE(SUITE("a codec reference: a name, or inline"))
 {
 	TranslationSettings s;
-	ParseTranslationSettings(ParseJSON(R"({"DefaultCBORStructure": "[\"INDEX\"]", "DefaultKeyCBORStructure": "[\"EVENTTYPE\"]"})"), s);
-	CHECK_THROWS(ParseTranslationSettings(ParseJSON(R"({"DefaultCBORStructure": ["INDEX"]})"), s));
-
+	s.Codecs["named"] = ParseJSON(R"({"Type": "CBOR", "Item": ["<INDEX>"]})");
 	PointTranslationMap ptm;
-	AddPTMLayer(ptm, R"({"Analog": [{"Index": 1, "CBORStructure": ["EVENTTYPE_RAW","INDEX","PAYLOAD"]}]})");
-	s.TranslationMethod = EventTranslationMethod::CBOR;
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Forward);
-	//the point's structure
-	CHECK(Hex(engine->Serialise(MakeAnalog(1, 1.0), "").Value) == "9f0301fa3f800000ff");
-	//and the default structure for everything else
-	CHECK(Hex(engine->Serialise(MakeAnalog(2, 1.0), "").Value) == "9f02ff");
+	AddPTMLayer(ptm, R"({"Analog": [{"Index": 1, "PayloadCodec": "named"}, {"Index": 2, "PayloadCodec": {"Type": "CBOR", "Item": ["<EVENTTYPE>", "<INDEX>", "<PAYLOAD>"]}}]})");
+	s.DefaultPayloadCodec = ParseJSON(R"({"Type": "CBOR", "Item": ["<INDEX>", "<INDEX>"]})");
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Forward);
+	//the named codec for point 1
+	CHECK(Hex(engine.Serialise(MakeAnalog(1, 1.0), "").Value) == "8101");
+	//and the inline one for point 2: text, index, a float32
+	CHECK(Hex(engine.Serialise(MakeAnalog(2, 1.0), "").Value) == "83" "66416e616c6f67" "02" "fa3f800000");
+	//and the default for everything else
+	CHECK(Hex(engine.Serialise(MakeAnalog(3, 1.0), "").Value) == "820303");
 }
 
 /*********************************************************************/
@@ -472,9 +407,11 @@ TranslationSettings LayeredSettings()
 {
 	TranslationSettings s;
 	ParseTranslationSettings(ParseJSON(R"({
-		"DateTimeIsUTC" : true,
-		"DateTimeFormat" : "%Y-%m-%dT%H:%M:%S.%eZ",
-		"DefaultTemplate" : "{\"Id\":\"<POINT:Site>.<POINT:Device>.<POINT:Name>\",\"Index\":<INDEX>,\"Value\":<PAYLOAD>,\"Quality\":<QUALITY_RAW>,\"Time\":\"<DATETIME>\"}"
+		"DateTimeOptions" : {"Zone" : "UTC", "Format" : "%Y-%m-%dT%H:%M:%SZ"},
+		"Codecs" : { "telemetry" : { "Type" : "Template",
+			"Template" : "{\"Id\":\"<POINT:Site>.<POINT:Device>.<POINT:Name>\",\"Index\":<INDEX>,\"Value\":<PAYLOAD>,\"Quality\":<QUALITY_NUMBER>,\"Time\":\"<TIME_TEXT>\"}",
+			"Fields" : [ {"$Alias" : "QUALITY_NUMBER", "$Field" : "<QUALITY>", "$As" : "Integer"}, {"$Alias" : "TIME_TEXT", "$Field" : "<TIMESTAMP>", "$As" : "DateTime"} ] } },
+		"DefaultPayloadCodec" : "telemetry"
 	})"), s);
 	s.DefaultChannel = "telemetry";
 	return s;
@@ -530,34 +467,35 @@ TEST_CASE(SUITE("layered point map producer output"))
 	PointTranslationMap ptm;
 	AddPTMLayer(ptm, LAYER_BASE);
 	AddPTMLayer(ptm, LAYER_PORT_OVERRIDE);
-	auto engine = TranslationEngine::Create(LayeredSettings(), KeepOverridden(ptm), TranslationEngine::Direction::Forward);
+	TestEngine engine(LayeredSettings(), KeepOverridden(ptm), TranslationEngine::Direction::Forward);
 
-	//The datetime format ends in a literal Z after the milliseconds
-	auto msg = engine->Serialise(MakeBinary(10, true), "Sender");
+	//The datetime format ends in a literal Z after the milliseconds: the same output as the 1.12 options
+	//	"DateTimeIsUTC" : true, "DateTimeFormat" : "%Y-%m-%dT%H:%M:%S.%eZ" gave
+	auto msg = engine.Serialise(MakeBinary(10, true), "Sender");
 	CHECK(msg.Channel == "telemetry");
 	CHECK(msg.Key.empty()); //no key
 	CHECK(Str(msg.Value) == R"({"Id":"SITE1.SWITCH1.Open","Index":10,"Value":1,"Quality":1,"Time":"2023-11-14T22:13:20.123Z"})");
 
-	msg = engine->Serialise(MakeBinary(900, false), "Sender");
+	msg = engine.Serialise(MakeBinary(900, false), "Sender");
 	CHECK(Str(msg.Value) == R"({"Id":"SITE1.SWITCH2.Fault","Index":900,"Value":0,"Quality":1,"Time":"2023-11-14T22:13:20.123Z"})");
 
 	//analog values have 6 decimal places
-	msg = engine->Serialise(MakeAnalog(50, 230.5), "Sender");
+	msg = engine.Serialise(MakeAnalog(50, 230.5), "Sender");
 	CHECK(Str(msg.Value) == R"({"Id":"SITE1.SWITCH1.Current","Index":50,"Value":230.500000,"Quality":1,"Time":"2023-11-14T22:13:20.123Z"})");
 
 	//points in a block have the Device of the unit
-	msg = engine->Serialise(MakeAnalog(1001, -3.25), "Sender");
+	msg = engine.Serialise(MakeAnalog(1001, -3.25), "Sender");
 	CHECK(Str(msg.Value) == R"({"Id":"SITE1.UNIT1.Voltage","Index":1001,"Value":-3.250000,"Quality":1,"Time":"2023-11-14T22:13:20.123Z"})");
 
 	//BlockUnknownPoints is a KafkaPort option that uses IsMapped()
-	CHECK(engine->IsMapped(MakeBinary(10, true), "Sender"));
-	CHECK(engine->IsMapped(MakeAnalog(1000, 1), "Sender"));
-	CHECK_FALSE(engine->IsMapped(MakeAnalog(1100, 1), "Sender")); //a unit that the site doesn't have
-	CHECK_FALSE(engine->IsMapped(MakeBinary(11, true), "Sender"));
-	CHECK_FALSE(engine->IsMapped(MakeAnalog(10, 1), "Sender")); //the same index, but a different type
+	CHECK(engine.IsMapped(MakeBinary(10, true), "Sender"));
+	CHECK(engine.IsMapped(MakeAnalog(1000, 1), "Sender"));
+	CHECK_FALSE(engine.IsMapped(MakeAnalog(1100, 1), "Sender")); //a unit that the site doesn't have
+	CHECK_FALSE(engine.IsMapped(MakeBinary(11, true), "Sender"));
+	CHECK_FALSE(engine.IsMapped(MakeAnalog(10, 1), "Sender")); //the same index, but a different type
 
 	//Known behaviour: without BlockUnknownPoints, an unmapped event is still serialised, with the placeholders left in
-	msg = engine->Serialise(MakeAnalog(1100, 1), "Sender");
+	msg = engine.Serialise(MakeAnalog(1100, 1), "Sender");
 	CHECK(Str(msg.Value) == R"({"Id":"<POINT:Site>.<POINT:Device>.<POINT:Name>","Index":1100,"Value":1.000000,"Quality":1,"Time":"2023-11-14T22:13:20.123Z"})");
 }
 
@@ -570,14 +508,15 @@ TEST_CASE(SUITE("Route-By-Id: points with the same type and index split by Sourc
 	TranslationSettings s;
 	s.DefaultChannel = "battery-setpoints";
 	s.PointTranslationSource = SourceLookupMethod::SourcePort;
-	s.DefaultTemplate = R"({"Id":"<POINT:Id>","Val":<PAYLOAD>})";
+	s.Codecs["c"] = TemplateCodec(R"({"Id":"<POINT:Id>","Val":<PAYLOAD>})");
+	s.DefaultPayloadCodec = "c";
 	PointTranslationMap ptm;
 	AddPTMLayer(ptm, R"({"Analog": [
 		{"Index": 0, "Source": "ES00000001", "Id": "ES00000001.BatterySetPoint"},
 		{"Index": 0, "Source": "ES00000002", "Id": "ES00000002.BatterySetPoint"}
 	]})");
 	REQUIRE(ptm.size() == 2);
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Both);
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Both);
 
 	//a consumer: null key, topic battery-setpoints
 	for(const auto& [id, value] : {std::pair<std::string,int>{"ES00000001", 101}, {"ES00000002", 102}
@@ -586,7 +525,7 @@ TEST_CASE(SUITE("Route-By-Id: points with the same type and index split by Sourc
 		INFO(id);
 		const std::string msg = "{\"Id\":\""+id+".BatterySetPoint\",\"Val\":"+std::to_string(value)+"}";
 		bool matched = false;
-		auto event = engine->Deserialise("battery-setpoints", nullptr, 0, Bytes(msg), msg.size(), &matched);
+		auto event = engine.Deserialise("battery-setpoints", nullptr, 0, RawBytes(msg), msg.size(), &matched);
 		CHECK(matched);
 		REQUIRE(event);
 		CHECK(event->GetEventType() == EventType::Analog);
@@ -598,18 +537,18 @@ TEST_CASE(SUITE("Route-By-Id: points with the same type and index split by Sourc
 	//an id that isn't in the point map: there's a deserialiser, but no point, so no event
 	const std::string unknown = R"({"Id":"ES00000003.BatterySetPoint","Val":1})";
 	bool matched = false;
-	auto event = engine->Deserialise("battery-setpoints", nullptr, 0, Bytes(unknown), unknown.size(), &matched);
+	auto event = engine.Deserialise("battery-setpoints", nullptr, 0, RawBytes(unknown), unknown.size(), &matched);
 	CHECK(matched);
 	CHECK_FALSE(event);
 
 	//another topic has no deserialiser
 	const std::string known = R"({"Id":"ES00000001.BatterySetPoint","Val":1})";
-	event = engine->Deserialise("other-topic", nullptr, 0, Bytes(known), known.size(), &matched);
+	event = engine.Deserialise("other-topic", nullptr, 0, RawBytes(known), known.size(), &matched);
 	CHECK_FALSE(matched);
 	CHECK_FALSE(event);
 
 	//producing: the SourcePort of the event is part of the point's identity
-	auto msg = engine->Serialise(MakeAnalog(0, 101, "ES00000002"), "Whatever");
+	auto msg = engine.Serialise(MakeAnalog(0, 101, "ES00000002"), "Whatever");
 	CHECK(msg.Channel == "battery-setpoints");
 	CHECK(Str(msg.Value) == R"({"Id":"ES00000002.BatterySetPoint","Val":101.000000})");
 }
@@ -619,17 +558,192 @@ TEST_CASE(SUITE("Route-By-Id: a consumer for each id ignores the other's message
 	//As in opendatacon.sender.conf: no PointTranslationSource, and each consumer only has its own point
 	TranslationSettings s;
 	s.DefaultChannel = "battery-setpoints";
-	s.DefaultTemplate = R"({"Id":"<POINT:Id>","Val":<PAYLOAD>})";
+	s.Codecs["c"] = TemplateCodec(R"({"Id":"<POINT:Id>","Val":<PAYLOAD>})");
+	s.DefaultPayloadCodec = "c";
 	PointTranslationMap ptm;
 	AddPTMLayer(ptm, R"({"Analog": [ {"Index": 0, "Id": "ES00000001.BatterySetPoint"} ]})");
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Reverse);
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Reverse);
 
 	const std::string mine = R"({"Id":"ES00000001.BatterySetPoint","Val":101})";
-	auto event = engine->Deserialise("battery-setpoints", nullptr, 0, Bytes(mine), mine.size());
+	auto event = engine.Deserialise("battery-setpoints", nullptr, 0, RawBytes(mine), mine.size());
 	REQUIRE(event);
 	CHECK(event->GetIndex() == 0);
 	CHECK(event->GetPayload<EventType::Analog>() == 101.0);
 
 	const std::string theirs = R"({"Id":"ES00000002.BatterySetPoint","Val":102})";
-	CHECK_FALSE(engine->Deserialise("battery-setpoints", nullptr, 0, Bytes(theirs), theirs.size()));
+	CHECK_FALSE(engine.Deserialise("battery-setpoints", nullptr, 0, RawBytes(theirs), theirs.size()));
+}
+
+/*********************************************************************/
+/*  The examples in the guide                                        */
+/*********************************************************************/
+
+TEST_CASE(SUITE("guide: a consumer of controls from another system's schema"))
+{
+	TranslationSettings s;
+	s.DefaultChannel = "external-commands";
+	ParseTranslationSettings(ParseJSON(R"({
+		"Codecs" : { "commands" : {
+			"Type" : "JSON",
+			"Item" : {
+				"tag" : "<POINT:Tag>",
+				"device" : "<POINT:Device>",
+				"point" : "<POINT:Name>",
+				"command" : { "$Ref" : "command" },
+				"seconds" : { "$Field" : "<PAYLOAD:OnTimeMs>", "$As" : "Scale", "Factor" : 0.001 },
+				"setpoint" : "<PAYLOAD:Value>"
+			},
+			"Fragments" : { "command" : {
+				"$Field" : "<PAYLOAD:Code>", "$As" : "Map",
+				"Map" : { "LATCH_ON" : "CLOSE", "CLOSE_PULSE_ON" : "CLOSE", "LATCH_OFF" : "OPEN", "PULSE_ON" : "PULSE", "TRIP_PULSE_ON" : "TRIP" },
+				"MapRead" : { "CLOSE" : "LATCH_ON", "OPEN" : "LATCH_OFF", "PULSE" : "PULSE_ON", "TRIP" : "TRIP_PULSE_ON" }
+			} },
+			"PointIdentities" : [ ["Tag"], ["Device", "Name"] ]
+		} },
+		"DefaultPayloadCodec" : "commands"
+	})"), s);
+	auto ptm = ParsePTM(R"({
+		"ControlRelayOutputBlock" : [ { "Index" : 0, "Device" : "RTU1", "Name" : "Breaker", "Tag" : "BRK-01", "OnTimeMs" : 1000 } ],
+		"AnalogOutputDouble64" : [ { "Index" : 0, "Device" : "RTU1", "Name" : "PowerLimit", "Tag" : "PL-01" } ]
+	})");
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Reverse);
+	auto get = [&](const std::string& msg){ return engine.Deserialise("external-commands", nullptr, 0, RawBytes(msg), msg.size()); };
+
+	//no tag: found by the device and the name. The on time is the point's field, and the rest the type's default
+	auto event = get(R"({"device":"RTU1","point":"Breaker","command":"PULSE"})");
+	REQUIRE(event);
+	CHECK(event->GetEventType() == EventType::ControlRelayOutputBlock);
+	auto crob = event->GetPayload<EventType::ControlRelayOutputBlock>();
+	CHECK(crob.functionCode == ControlCode::PULSE_ON);
+	CHECK(crob.count == 1);
+	CHECK(crob.onTimeMS == 1000);
+	CHECK(crob.offTimeMS == 100);
+	CHECK(crob.status == CommandStatus::SUCCESS);
+
+	//a tag, and the time in the message
+	event = get(R"({"tag":"BRK-01","command":"CLOSE","seconds":2})");
+	REQUIRE(event);
+	crob = event->GetPayload<EventType::ControlRelayOutputBlock>();
+	CHECK(crob.functionCode == ControlCode::LATCH_ON);
+	CHECK(crob.onTimeMS == 2000);
+
+	//a setpoint
+	event = get(R"({"device":"RTU1","point":"PowerLimit","setpoint":5.5})");
+	REQUIRE(event);
+	CHECK(event->GetEventType() == EventType::AnalogOutputDouble64);
+	CHECK(event->GetPayload<EventType::AnalogOutputDouble64>() == AOD(5.5, CommandStatus::SUCCESS));
+	CHECK(event->GetQuality() == QualityFlags::ONLINE);
+
+	//a command that isn't in the map is an error, and so is a point that isn't there
+	CHECK_FALSE(get(R"({"device":"RTU1","point":"Breaker","command":"TOGGLE"})"));
+	CHECK_FALSE(get(R"({"device":"RTU9","point":"Breaker","command":"OPEN"})"));
+}
+
+TEST_CASE(SUITE("guide: a producer of telemetry and controls"))
+{
+	TranslationSettings s;
+	ParseTranslationSettings(ParseJSON(R"({
+		"DateTimeOptions" : { "Zone" : "UTC", "Format" : "%FT%TZ" },
+		"Codecs" : {
+			"telemetry" : {
+				"Type" : "JSON", "RequiredParams" : ["Site"],
+				"Envelope" : { "Site" : "<PARAM:Site>", "Count" : "<ITEMCOUNT>", "Points" : "<ITEMS>" },
+				"Item" : {
+					"Id" : "<POINT:Device>.<POINT:Name>", "Type" : "<EVENTTYPE>", "TypeId" : "<EVENTTYPE_ID>", "Time" : "<TIMESTAMP>", "EpochMs" : "<EPOCH_MS>",
+					"Online" : "<QUALITY:ONLINE>", "Quality" : { "$Field" : "<QUALITY>", "$As" : "Integer" },
+					"Unit" : { "$Field" : "<POINT:Unit>", "$IfAbsent" : "Null" }, "Value" : { "$Ref" : "value" }
+				},
+				"Fragments" : { "value" : { "$Switch" : "<EVENTTYPE>", "$Cases" : {
+					"Binary" : { "$Field" : "<PAYLOAD>", "$As" : "Number" },
+					"AnalogOutputDouble64" : { "Setpoint" : "<PAYLOAD:Value>", "Status" : "<PAYLOAD:Status>" } }, "$Default" : "<PAYLOAD>" } },
+				"Fields" : [
+					{ "$Field" : "<TIMESTAMP>", "$As" : "DateTime" },
+					{ "$Alias" : "EPOCH_MS", "$Field" : "<TIMESTAMP>", "$As" : "Integer" },
+					{ "$Alias" : "EVENTTYPE_ID", "$Field" : "<EVENTTYPE>", "$As" : "Integer" }
+				]
+			},
+			"controls" : { "Type" : "CBOR", "OnRangeError" : "Error",
+				"Item" : [ "<POINT:Device>", "<POINT:Name>",
+					{ "$Field" : "<PAYLOAD:Code>", "$As" : "Map", "Map" : { "LATCH_ON" : "CLOSE", "LATCH_OFF" : "OPEN", "PULSE_ON" : "PULSE" } },
+					{ "$Field" : "<PAYLOAD:OnTimeMs>", "$As" : "Scale", "Factor" : 0.001 }, "<TIMESTAMP>" ] },
+			"point-key" : { "Type" : "Template", "Template" : "<PARAM:Site>/<POINT:Device>/<POINT:Name>", "RequiredParams" : ["Site"] }
+		},
+		"DefaultPayloadCodec" : { "Codec" : "telemetry", "Params" : { "Site" : "SITE1" } },
+		"DefaultKeyCodec" : { "Codec" : "point-key", "Params" : { "Site" : "SITE1" } }
+	})"), s);
+	s.DefaultChannel = "site-telemetry";
+	auto ptm = ParsePTM(R"({
+		"Binary" : [ { "Index" : 0, "Device" : "RTU1", "Name" : "BreakerClosed" } ],
+		"Analog" : [ { "Index" : 0, "Device" : "RTU1", "Name" : "Voltage", "Unit" : "kV" }, { "Index" : 1, "Device" : "RTU1", "Name" : "Frequency" } ],
+		"AnalogOutputDouble64" : [ { "Index" : 0, "Device" : "RTU1", "Name" : "PowerLimit", "Unit" : "MW" } ],
+		"ControlRelayOutputBlock" : [ { "Index" : 0, "Device" : "RTU1", "Name" : "Breaker", "Topic" : "site-controls", "PayloadCodec" : "controls" } ]
+	})", [](const std::string& m, const Json::Value& e, PointTranslationEntry& pte){ if(m=="Topic"){pte.Channel=e[m].asString(); return true;} return false; });
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Forward);
+
+	auto msg = engine.Serialise(MakeAnalog(0, 11.02), "");
+	CHECK(msg.Channel == "site-telemetry");
+	CHECK(Str(msg.Key) == "SITE1/RTU1/Voltage");
+	auto json = ParseJSON(Str(msg.Value));
+	CHECK(json["Site"].asString() == "SITE1");
+	CHECK(json["Count"].asInt() == 1);
+	REQUIRE(json["Points"].size() == 1);
+	auto item = json["Points"][0];
+	CHECK(item["Id"].asString() == "RTU1.Voltage");
+	CHECK(item["Type"].asString() == "Analog");
+	CHECK(item["TypeId"].asInt() == 3);
+	CHECK(item["Time"].asString() == "2023-11-14T22:13:20.123Z");
+	CHECK(item["EpochMs"].asUInt64() == TS);
+	CHECK(item["Online"].asBool());
+	CHECK(item["Quality"].asInt() == 1);
+	CHECK(item["Unit"].asString() == "kV");
+	CHECK(item["Value"].asDouble() == 11.02);
+
+	//a point without a unit: null
+	json = ParseJSON(Str(engine.Serialise(MakeAnalog(1, 50.01), "").Value));
+	CHECK(json["Points"][0]["Unit"].isNull());
+	CHECK(json["Points"][0].isMember("Unit"));
+	//a binary is a number
+	json = ParseJSON(Str(engine.Serialise(MakeBinary(0, true), "").Value));
+	CHECK(json["Points"][0]["Value"].asInt() == 1);
+	CHECK(json["Points"][0]["TypeId"].asInt() == 1);
+	//a setpoint is its value and status
+	auto ao = std::make_shared<EventInfo>(EventType::AnalogOutputDouble64, 0, "SrcPort", QualityFlags::ONLINE, TS);
+	ao->SetPayload<EventType::AnalogOutputDouble64>(AOD(5.5, CommandStatus::SUCCESS));
+	json = ParseJSON(Str(engine.Serialise(ao, "").Value));
+	CHECK(json["Points"][0]["Value"]["Setpoint"].asDouble() == 5.5);
+	CHECK(json["Points"][0]["Value"]["Status"].asString() == "SUCCESS");
+	CHECK(json["Points"][0]["TypeId"].asInt() == 20);
+
+	//a control: a compact CBOR array, to its own topic
+	msg = engine.Serialise(MakeCROB(0, ControlCode::PULSE_ON, 1, 1000), "");
+	CHECK(msg.Channel == "site-controls");
+	CHECK(Str(msg.Key) == "SITE1/RTU1/Breaker");
+	//85 64 "RTU1" 67 "Breaker" 65 "PULSE" f9 3c00 (1.0 s) 1b 0000018bcfe5687b
+	CHECK(Hex(msg.Value) == "85" "6452545531" "67" "427265616b6572" "6550554c5345" "fa3f800000" "1b0000018bcfe5687b");
+	//a code that's not in the map: the control isn't sent
+	CHECK_THROWS(engine.Serialise(MakeCROB(0, ControlCode::TRIP_PULSE_ON, 1, 1000), ""));
+}
+
+/*********************************************************************/
+/*  ExampleConfig/Sim-Kafka-JSON                                      */
+/*********************************************************************/
+
+TEST_CASE(SUITE("Sim-Kafka-JSON: the default CBOR both ways, with a point map"))
+{
+	TranslationSettings s;
+	ParseTranslationSettings(ParseJSON(R"({"DefaultPayloadCodec": "builtin:default-cbor"})"), s);
+	s.DefaultChannel = "opendatacon";
+	auto ptm = ParsePTM(R"({"Binary": [{"Index": 0}, {"Index": 1}, {"Index": 5}, {"Index": 6}], "Analog": [{"Range": {"Start": 0, "Stop": 3}}]})");
+	TestEngine producer(s, ptm, TranslationEngine::Direction::Forward);
+	TestEngine consumer(s, ptm, TranslationEngine::Direction::Reverse);
+
+	for(auto event : {MakeBinary(5, true), MakeAnalog(2, 12.5)})
+	{
+		auto msg = producer.Serialise(event, "Sim");
+		CHECK(msg.Channel == "opendatacon");
+		bool matched = false;
+		auto got = consumer.Deserialise(msg.Channel, msg.Key.data(), msg.Key.size(), msg.Value.data(), msg.Value.size(), &matched);
+		CHECK(matched);
+		CheckSameEvent(got, event);
+	}
 }

@@ -62,6 +62,20 @@ void KafkaConsumerPort::Build()
 		pConf->ShareKafkaClient = false;
 	}
 
+	//events (from any codec, at any time) are published as they come
+	auto weak_self = weak_from_this();
+	pConf->pEngine->SetOutputs(nullptr,
+		[weak_self,this](EventsOut&& events)
+		{
+			if(auto self = weak_self.lock())
+				PublishEvents(std::move(events));
+		},
+		[weak_self,this](const std::string& err)
+		{
+			if(auto self = weak_self.lock())
+				Log.Error("{}: Failed to translate a kafka record to events: {}", Name, err);
+		});
+
 	//find all the topics we need to subscribe to
 	mTopics = pConf->pEngine->Channels();
 }
@@ -102,6 +116,38 @@ void KafkaConsumerPort::RebalanceCallback(kafka::clients::consumer::RebalanceEve
 {
 	Log.Debug("Partitions {}: {}", et == kafka::clients::consumer::RebalanceEventType::PartitionsAssigned ? "assigned" : "revoked", kafka::toString(tps));
 	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
+	//(the consumer is gone from the port when it's being closed)
+	auto pConsumer = std::atomic_load(&pKafkaConsumer);
+	if(!pConsumer)
+		return;
+	if(et == kafka::clients::consumer::RebalanceEventType::PartitionsRevoked)
+	{
+		//the new owner starts from the committed offsets, so commit what's been fed to the codecs (they finish it)
+		kafka::TopicPartitionOffsets offsets;
+		{
+			std::scoped_lock lck(FedMutex);
+			for(const auto& tp : tps)
+			{
+				auto it = FedOffsets.find(tp);
+				if(it != FedOffsets.end())
+				{
+					offsets[tp] = it->second;
+					FedOffsets.erase(it);
+				}
+			}
+		}
+		if(!offsets.empty())
+		{
+			try
+			{
+				pConsumer->commitSync(offsets);
+			}
+			catch(const std::exception& e)
+			{
+				Log.Error("{}: Failed to commit offsets of the revoked partitions: {}", Name, e.what());
+			}
+		}
+	}
 	if(pConf->ConsumerFastForwardOffset != 0
 	   && et == kafka::clients::consumer::RebalanceEventType::PartitionsAssigned)
 	{
@@ -111,11 +157,11 @@ void KafkaConsumerPort::RebalanceCallback(kafka::clients::consumer::RebalanceEve
 			//TODO: check what happens if the we seek past the end/beginning
 			std::map<kafka::TopicPartition,kafka::Offset> offsets;
 			if(pConf->ConsumerFastForwardOffset < 0)
-				offsets = pKafkaConsumer->endOffsets(tps);
+				offsets = pConsumer->endOffsets(tps);
 			else
-				offsets = pKafkaConsumer->beginningOffsets(tps);
+				offsets = pConsumer->beginningOffsets(tps);
 			for(const auto& [tp, offset] : offsets)
-				pKafkaConsumer->seek(tp, offset+pConf->ConsumerFastForwardOffset);
+				pConsumer->seek(tp, offset+pConf->ConsumerFastForwardOffset);
 		}
 		catch(const std::exception& e)
 		{
@@ -145,7 +191,7 @@ void KafkaConsumerPort::Subscribe()
 //only call this on the pStateSync strand
 void KafkaConsumerPort::PortUp()
 {
-	if(pPollTimer || pKafkaConsumer)
+	if(pPollTimer || std::atomic_load(&pKafkaConsumer))
 		return;
 
 	BuildConsumer();
@@ -158,18 +204,25 @@ void KafkaConsumerPort::PortUp()
 //only call this on the pStateSync strand
 void KafkaConsumerPort::PortDown()
 {
-	if(!pPollTimer || !pKafkaConsumer)
+	if(!pPollTimer || !std::atomic_load(&pKafkaConsumer))
 		return;
 
+	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
 	pPollTimer.reset();
-	pKafkaConsumer.reset();
+	auto pConsumer = std::atomic_exchange(&pKafkaConsumer, std::shared_ptr<KCC::KafkaConsumer>());
 	subscribed = false;
+	{
+		std::scoped_lock lck(FedMutex);
+		FedOffsets.clear();
+	}
+	//what's been fed to the codecs is finished and published before the consumer is closed (its offsets were committed when it was fed)
+	pConf->pEngine->Drain([pConsumer](bool){});
 }
 
 void KafkaConsumerPort::Poll(std::weak_ptr<asio::steady_timer> wTimer)
 {
 	//Polling timer chain
-	//	fires immediately if events returned, otherwise exponentially back off to MaxPollIntervalms
+	//	fires immediately if events returned, otherwise (nothing to read, or the codecs are behind) exponentially back off to MaxPollIntervalms
 
 	auto pTimer = wTimer.lock();
 	if(!pTimer)
@@ -178,13 +231,18 @@ void KafkaConsumerPort::Poll(std::weak_ptr<asio::steady_timer> wTimer)
 	if(!subscribed)
 		Subscribe();
 
-	std::vector<KCC::ConsumerRecord> Records;
+	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
+	//if the codecs are behind, don't poll: that's the same as there being nothing to poll, and backs off in the same way
+	const bool codecs_behind = RecordsInFlight >= pConf->MaxRecordsInFlight;
 
-	if(subscribed)
+	std::vector<KCC::ConsumerRecord> Records;
+	auto pConsumer = std::atomic_load(&pKafkaConsumer);
+
+	if(subscribed && pConsumer && !codecs_behind)
 	{
 		try
 		{
-			Records = pKafkaConsumer->poll(std::chrono::milliseconds::zero());
+			Records = pConsumer->poll(std::chrono::milliseconds::zero());
 		}
 		catch(const std::exception& e)
 		{
@@ -197,7 +255,6 @@ void KafkaConsumerPort::Poll(std::weak_ptr<asio::steady_timer> wTimer)
 	if(Records.size() == 0)
 	{
 		PollBackoff_ms *= 2;
-		auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
 		if(PollBackoff_ms > pConf->MaxPollIntervalms)
 			PollBackoff_ms = pConf->MaxPollIntervalms;
 	}
@@ -206,19 +263,33 @@ void KafkaConsumerPort::Poll(std::weak_ptr<asio::steady_timer> wTimer)
 		if(Log.ShouldLog(spdlog::level::trace))
 			Log.Trace("{}: Polled {} records from Kafka", Name, Records.size());
 
+		poll_delay = std::chrono::milliseconds(0);
+		PollBackoff_ms = 1;
+	}
+
+	//once the records are fed to the codecs they're the codecs' to finish, so their offsets are committed
+	kafka::TopicPartitionOffsets offsets;
+	RecordsInFlight += Records.size();
+	for(const auto& record : Records)
+	{
+		ProcessRecord(record);
+		offsets[kafka::TopicPartition(record.topic(), record.partition())] = record.offset() + 1;
+	}
+	if(!offsets.empty())
+	{
+		{
+			std::scoped_lock lck(FedMutex);
+			for(const auto& [tp, offset] : offsets)
+				FedOffsets[tp] = offset;
+		}
 		try
 		{
-			//TODO: provide callback with captured sequence number
-			//	the callback can retry the commit if the sequence number hasn't moved on
-			pKafkaConsumer->commitAsync();
+			pConsumer->commitAsync(offsets);
 		}
 		catch(const std::exception& e)
 		{
-			Log.Error("{}: Failed to async commit offsets for {} records: {}", Name, Records.size(), e.what());
+			Log.Error("{}: Failed to async commit offsets: {}", Name, e.what());
 		}
-
-		poll_delay = std::chrono::milliseconds(0);
-		PollBackoff_ms = 1;
 	}
 
 	pTimer->expires_from_now(poll_delay);
@@ -227,39 +298,38 @@ void KafkaConsumerPort::Poll(std::weak_ptr<asio::steady_timer> wTimer)
 			if(!err)
 				Poll(wTimer);
 		});
-
-	for(const auto& record : Records)
-		ProcessRecord(record);
 }
 
 void KafkaConsumerPort::ProcessRecord(const KCC::ConsumerRecord& record)
 {
 	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
 
-	//the engine looks up the deserialiser using the topic and key
-	bool matched = false;
-	auto events = pConf->pEngine->DeserialiseAll(
+	//the engine looks up the deserialiser using the topic and key, and the events go to PublishEvents()
+	auto weak_self = weak_from_this();
+	bool matched = pConf->pEngine->FeedPayload(
 		record.topic(),
 		static_cast<const uint8_t*>(record.key().data()), record.key().size(),
 		static_cast<const uint8_t*>(record.value().data()), record.value().size(),
-		&matched);
+		"",
+		[weak_self,this](bool)
+		{
+			if(auto self = weak_self.lock())
+				--RecordsInFlight;
+		});
 
 	if(!matched)
 		Log.Warn("{}: No deserialiser found for topic '{}' and key '{}'", Name, record.topic(), record.key().toString());
+}
 
-	if(events.empty())
-	{
-		Log.Error("{}: Failed to translate kafka record to EventInfo: '{}'", Name, record.toString());
-		return;
-	}
-
+void KafkaConsumerPort::PublishEvents(EventsOut&& events)
+{
 	//a record can hold many events: publish them in order
-	for(auto& event : events)
+	for(auto& item : events.Items)
 	{
 		//if the source port is not set, claim it
-		if(event->GetSourcePort().empty())
-			event->SetSource(Name);
+		if(item.Event->GetSourcePort().empty())
+			item.Event->SetSource(Name);
 
-		PublishEvent(event);
+		PublishEvent(item.Event);
 	}
 }

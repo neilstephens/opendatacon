@@ -20,51 +20,35 @@
 /*
  * Translation.h
  *
- *  Generic (de)serialisation of EventInfo to/from protocol payloads and keys.
+ *  Generic (de)serialisation of EventInfo to/from protocol messages and keys.
  *  Extracted from KafkaPort so other ports can reuse it.
+ *
+ *  Serialisers and deserialisers push their results to an output that's set when they're made, instead of
+ *  returning them: a stateful one (Lua) can hold inputs and emit later. Stateless codecs derive from the
+ *  Sync* helpers, whose Feed() posts the work (to a strand of the codec's own, or the io pool) and calls the output from there.
+ *  See Design/PayloadSerialisation/Plan.md and TranslationConfig_v2.md.
  */
 
 #ifndef ODC_TRANSLATION_H
 #define ODC_TRANSLATION_H
 
-#include <opendatacon/IOTypes.h>
+#include <opendatacon/asio.h>
+#include <opendatacon/FieldModel.h>
 #include <opendatacon/LogHelpers.h>
 #include <opendatacon/util.h>
 #include <cstdint>
 #include <functional>
+#include <atomic>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace odc
 {
-
-//How payloads are translated
-enum class EventTranslationMethod
-{
-	Lua,
-	Template,
-	CBOR
-};
-
-//How keys are translated
-enum class KeyTranslationMethod
-{
-	Literal,
-	Template,
-	CBOR,
-	Lua
-};
-
-//Which event attribute (if any) is used as the Source part of a point's TranslationID
-enum class SourceLookupMethod
-{
-	SenderName,
-	SourcePort,
-	None
-};
 
 //How to treat keys that are associated with more than one (de)serialiser
 //(the config values are STRICT, WARN and DYNAMIC, but not as enumerator names: STRICT is a macro in the Windows SDK)
@@ -86,26 +70,23 @@ enum class TranslationRole
 	Key
 };
 
-//Extra, per-point, name/value pairs. Available to serialisers as <POINT:name> placeholders
-using ExtraPointFields = std::unordered_map<std::string, std::string>;
-
+//Port level translation options. They're the defaults for every codec, which can override them.
 struct TranslationConfig
 {
-	std::string DateTimeFormat = "%Y-%m-%d %H:%M:%S.%e";
-	bool DateTimeIsUTC = false;
-	std::optional<DateTimeOptions> DateTimeOptionsOverride;
+	//RFC 3339 in UTC if the options are empty
+	DateTimeOptions DateTime;
 	DataToStringMethod OctetStringFormat = DataToStringMethod::Base64;
 	bool RegexEscapeTemplates = true;
+	//Whether the outputs of a stateless codec keep the order of its inputs: its inputs run on a strand of its own. If false they run on the io pool, in parallel.
+	//	A codec that holds state (Lua) always keeps the order, and ignores this.
+	bool PublishSequenceGuarantee = true;
+	OnRangeError RangeErrorPolicy = OnRangeError::Error;
+	//lists of <POINT:> fields that can identify a point (a codec can have its own). Empty: all of a codec's point fields.
+	std::vector<std::vector<std::string>> PointIdentities;
 	//the name of the log that the (de)serialisers will log to
 	std::string LogName = "opendatacon";
 
-	DateTimeOptions GetDateTimeOptions() const
-	{
-		if(DateTimeOptionsOverride)
-			return *DateTimeOptionsOverride;
-
-		return {DateTimeIsUTC ? "UTC" : "local",DateTimeFormat,DateTimeFormatStyle::Legacy};
-	}
+	ConvContext Conversion() const { return {OctetStringFormat, DateTime}; }
 };
 
 //What the key says about which point a message is for
@@ -114,35 +95,23 @@ struct PointIdentity
 	EventType Type = EventType::BeforeRange;
 	size_t Index = 0;
 	std::optional<std::string> SourcePort;
+	//the point's extra fields (so a part of a payload that a message doesn't have can come from them)
+	std::shared_ptr<const ExtraPointFields> Fields;
 };
 
-//Resolves a point from the values of the <POINT:name> placeholders captured from a payload.
-//	Built by the TranslationEngine from the points' extra fields: the tuple of values is the point's id.
+//Resolves a point from the values of the <POINT:name> fields captured from a message.
+//	Built by the TranslationEngine from the points' extra fields: a point's id is the tuple of values of a list of fields.
+//	There can be several lists, in priority order: the first list that the message has all the fields of finds the point.
 struct PointResolver
 {
-	//the field names, in the order that the deserialiser captures them (see IDeserialiser::PointFieldNames())
-	std::vector<std::string> Names;
-	std::unordered_map<std::string,PointIdentity> Index;
+	std::vector<std::vector<std::string>> Lists;
+	//one index for each list
+	std::vector<std::unordered_map<std::string,PointIdentity>> Indexes;
 
 	//length prefixed, so ("AB","C") and ("A","BC") are different
-	static std::string MakeKey(const std::vector<std::string>& values)
-	{
-		std::string key;
-		for(const auto& v : values)
-		{
-			key += std::to_string(v.size());
-			key += ':';
-			key += v;
-		}
-		return key;
-	}
-	std::optional<PointIdentity> Resolve(const std::vector<std::string>& values) const
-	{
-		auto it = Index.find(MakeKey(values));
-		if(it == Index.end())
-			return std::nullopt;
-		return it->second;
-	}
+	static std::string MakeKey(const std::vector<std::string>& values);
+	//get returns null for a field that the message hasn't got
+	std::optional<PointIdentity> Resolve(const std::function<const std::string*(const std::string&)>& get) const;
 };
 
 //Passed to deserialisers along with the payload
@@ -155,84 +124,222 @@ struct KeyContext
 	std::optional<PointIdentity> Hint;
 	//Set when the deserialiser has <POINT:name> fields that can identify the point (and there's no Hint).
 	//	The identity from the payload (eg. <INDEX>, <EVENTTYPE>) wins over what this resolves.
-	const PointResolver* Resolver = nullptr;
+	std::shared_ptr<const PointResolver> Resolver;
 };
+
+//Where a message goes (the engine fills these in; a translator only passes them on)
+struct Route
+{
+	std::string Channel;
+	std::vector<uint8_t> Key;
+};
+
+//What a serialiser is given. Passed by const&: a translator that keeps it (Lua, on its strand) copies what it needs.
+struct SerialiseContext
+{
+	std::shared_ptr<const EventInfo> Event;
+	std::string SenderName;
+	std::shared_ptr<const TypedPointFields> PointFields;
+	DynamicFields Dynamic;
+	std::string Variant;
+	//echoed in the message(s) that come from this context
+	std::shared_ptr<const Route> MessageRoute;
+	std::shared_ptr<void> Cookie;
+};
+
+struct MessageOut
+{
+	std::shared_ptr<const Route> MessageRoute;
+	std::shared_ptr<void> Cookie;
+	//if the translator made the key itself
+	std::optional<std::vector<uint8_t>> Key;
+	std::vector<uint8_t> Payload;
+	std::string Variant;
+};
+
+struct EventsOut
+{
+	//the <DYN:x> values in the envelope
+	DynamicFields Envelope;
+	struct Item
+	{
+		std::shared_ptr<EventInfo> Event;
+		DynamicFields Dynamic;
+	};
+	//in the order that they should be published
+	std::vector<Item> Items;
+};
+
+using MessageSink = std::function<void (MessageOut&&)>;
+using EventSink = std::function<void (EventsOut&&)>;
+//per-input failures (a message that can't be read, an event that can't be written)
+using ErrorSink = std::function<void (const std::string&)>;
+//Called when an input has been processed, whether or not it made any output. ok is false if it failed (the error output was called).
+using DoneCallback = std::function<void (bool ok)>;
 
 class ISerialiser
 {
 public:
 	virtual ~ISerialiser() = default;
-	virtual std::vector<uint8_t> Serialise(const std::shared_ptr<const EventInfo>& event, const std::string& SenderName, const ExtraPointFields& extra_fields) const = 0;
-	//Like Serialise(), but a serialiser that batches events can return nothing: the message is deferred (no message yet).
-	virtual std::optional<std::vector<uint8_t>> TrySerialise(const std::shared_ptr<const EventInfo>& event, const std::string& SenderName, const ExtraPointFields& extra_fields) const
-	{ return Serialise(event, SenderName, extra_fields); }
+	//before the first use
+	virtual void SetOutput(MessageSink sink, ErrorSink error) = 0;
+	//0..n messages may result, now or later
+	virtual void Feed(const SerialiseContext& context, DoneCallback done = nullptr) = 0;
+	//the port decides what goes in a message: items go in the envelope
+	virtual void FeedBatch(const std::vector<SerialiseContext>& items, const DynamicFields& envelope, const std::string& variant, DoneCallback done = nullptr) = 0;
+	//request: emit anything held back
+	virtual void Flush() {}
+	//Flushes, then calls done once everything that was fed before the call has been processed and its outputs called. Inputs that are fed later aren't waited for.
+	virtual void Drain(DoneCallback done) { if(done) done(true);}
+	//no output after this
+	virtual void Shutdown() {}
 	//Returns a description of the first element that makes the output depend on more than the
 	//	point identity (eg. <TIMESTAMP>), or an empty string if the output is static for any one point.
-	//	<SENDERNAME> and <SOURCEPORT> are static only if they are the point lookup source.
-	virtual std::string FindNonStaticElement(SourceLookupMethod /*lookup*/) const { return ""; }
+	virtual std::string Analyse(SourceLookupMethod /*lookup*/) const { return ""; }
+	//Makes the output now, for a key. Throws if the translator can't (a key has to be made now).
+	virtual std::vector<uint8_t> SerialiseNow(const SerialiseContext& /*context*/) const
+	{
+		throw TranslationError("This translator can't make a key");
+	}
+	//Converts the point's extra fields for this codec, when it's built
+	virtual std::shared_ptr<const TypedPointFields> TypePointFields(const ExtraPointFields& extra) const;
+	//The names of the variants that the codec has (not including the base layout)
+	virtual std::set<std::string> VariantNames() const { return {}; }
 };
 
 class IDeserialiser
 {
 public:
 	virtual ~IDeserialiser() = default;
-	virtual std::shared_ptr<EventInfo> Deserialise(const uint8_t* data, size_t size, const KeyContext& key) = 0;
-	//A payload may hold more than one event. They're in the order they should be published.
-	//	An empty result means the payload couldn't be deserialised.
-	virtual std::vector<std::shared_ptr<EventInfo>> DeserialiseAll(const uint8_t* data, size_t size, const KeyContext& key)
-	{
-		auto event = Deserialise(data, size, key);
-		if(!event)
-			return std::vector<std::shared_ptr<EventInfo> >();
-		return {std::move(event)};
-	}
-	//The unique names of the <POINT:name> placeholders that the deserialiser captures, in the order it passes
-	//	their values to KeyContext::Resolver. Together they form the id of a point (its extra field values).
-	virtual std::vector<std::string> PointFieldNames() const { return {}; }
+	virtual void SetOutput(EventSink sink, ErrorSink error) = 0;
+	//The payload is only valid for the call: a translator that keeps it copies it
+	virtual void Feed(const uint8_t* data, size_t size, const KeyContext& key, const std::string& variant = {}, DoneCallback done = nullptr) = 0;
+	virtual void Flush() {}
+	//As for ISerialiser
+	virtual void Drain(DoneCallback done) { if(done) done(true);}
+	virtual void Shutdown() {}
+	//The lists of <POINT:name> fields that can identify a point, in priority order.
+	virtual std::vector<std::vector<std::string>> PointIdentities() const { return {}; }
+	virtual std::set<std::string> VariantNames() const { return {}; }
+};
+
+//Where the inputs of a translator that doesn't hold state are run: on a strand of its own, so that the outputs are in the order of the inputs, or on the io pool, in parallel.
+//	It knows when the work that was posted is all done.
+class PostedWork: public std::enable_shared_from_this<PostedWork>
+{
+public:
+	void SetPublishSequenceGuarantee(bool guarantee);
+	//Runs work on the strand or the pool. Its argument is true if the translator has been shut down, when the work shouldn't do anything.
+	void Post(std::function<void (bool closed)> work);
+	void Close() { Closed = true; }
+	//Calls done once everything that was posted before the call is finished
+	void Drain(DoneCallback done);
+
+private:
+	void Complete();
+	void FireWaiters();
+	std::atomic<bool> Closed {false};
+	std::atomic<size_t> Pending {0};
+	bool Ordered = false;
+	std::once_flag StrandMade;
+	std::shared_ptr<strand_t> Strand; //made when it's first needed. None: the pool
+	std::mutex Mutex;
+	std::vector<DoneCallback> Waiters;
+};
+
+//Helper base for serialisers that don't hold state: implement the pure functions. Feed() posts the work (see PostedWork).
+class SyncSerialiser: public ISerialiser, public std::enable_shared_from_this<SyncSerialiser>
+{
+public:
+	void SetOutput(MessageSink sink, ErrorSink error) override;
+	void Feed(const SerialiseContext& context, DoneCallback done = nullptr) final;
+	void FeedBatch(const std::vector<SerialiseContext>& items, const DynamicFields& envelope, const std::string& variant, DoneCallback done = nullptr) final;
+	void Drain(DoneCallback done) override { Work->Drain(std::move(done)); }
+	void Shutdown() override { Work->Close(); }
+	void SetPublishSequenceGuarantee(bool guarantee) { Work->SetPublishSequenceGuarantee(guarantee); }
+	std::vector<uint8_t> SerialiseNow(const SerialiseContext& context) const override;
+
+protected:
+	//Return nothing for no message. Throw to fail the input.
+	virtual std::optional<std::vector<uint8_t>> Serialise(const SerialiseContext& context) const = 0;
+	//A codec without an envelope makes a message for each item
+	virtual std::vector<std::vector<uint8_t>> SerialiseBatch(const std::vector<SerialiseContext>& items, const DynamicFields& envelope, const std::string& variant) const;
+
+private:
+	void FeedNow(const SerialiseContext& context, const DoneCallback& done);
+	void FeedBatchNow(const std::vector<SerialiseContext>& items, const DynamicFields& envelope, const std::string& variant, const DoneCallback& done);
+	MessageSink Sink;
+	ErrorSink Error;
+	std::shared_ptr<PostedWork> Work = std::make_shared<PostedWork>();
+};
+
+//Helper base for deserialisers that don't hold state. Feed() posts the work (see PostedWork), with a copy of the input.
+class SyncDeserialiser: public IDeserialiser, public std::enable_shared_from_this<SyncDeserialiser>
+{
+public:
+	void SetOutput(EventSink sink, ErrorSink error) override;
+	void Feed(const uint8_t* data, size_t size, const KeyContext& key, const std::string& variant = {}, DoneCallback done = nullptr) final;
+	void Drain(DoneCallback done) override { Work->Drain(std::move(done)); }
+	void Shutdown() override { Work->Close(); }
+	void SetPublishSequenceGuarantee(bool guarantee) { Work->SetPublishSequenceGuarantee(guarantee); }
+
+protected:
+	//Throw to fail the message. An empty result means that there's nothing in it.
+	virtual EventsOut Deserialise(const uint8_t* data, size_t size, const KeyContext& key, const std::string& variant) const = 0;
+
+private:
+	void FeedNow(const uint8_t* data, size_t size, const KeyContext& key, const std::string& variant, const DoneCallback& done);
+	EventSink Sink;
+	ErrorSink Error;
+	std::shared_ptr<PostedWork> Work = std::make_shared<PostedWork>();
 };
 
 //A serialiser for a fixed key
-class LiteralSerialiser: public ISerialiser
+class LiteralSerialiser: public SyncSerialiser
 {
 public:
 	explicit LiteralSerialiser(std::vector<uint8_t> bytes): Bytes(std::move(bytes)) {}
-	std::vector<uint8_t> Serialise(const std::shared_ptr<const EventInfo>&, const std::string&, const ExtraPointFields&) const override
-	{ return Bytes; }
+protected:
+	std::optional<std::vector<uint8_t>> Serialise(const SerialiseContext&) const override { return Bytes; }
 private:
 	const std::vector<uint8_t> Bytes;
 };
 
-//Factory/registry for (de)serialisers by translation method.
-//	Template and CBOR are built in. Other methods can be registered by the module that implements them.
-//	Lua is implemented by the LuaWrappers library: if it hasn't been registered when Lua is first needed,
-//	the factory loads the LuaWrappers shared library (if there is one) and registers it.
+//What a codec is made with
+struct CodecEnv
+{
+	TranslationConfig Config;
+	TranslationRole Role = TranslationRole::Payload;
+	//the definition's Params, then the reference's, then the port's
+	CodecParams Params;
+	//for messages: where the definition came from
+	std::string Origin;
+};
+
+//Factory/registry for codec types, by name.
+//	Template, JSON, CBOR and Literal are built in. Other types can be registered by the module that implements them.
+//	Lua is implemented by the LuaWrappers library, and Protobuf by ODCProtobuf: if one hasn't been registered when it's first
+//	needed, the factory loads the shared library (if there is one) and registers it.
 class TranslationFactory
 {
 public:
-	struct Spec
-	{
-		//Template string, CBOR structure (JSON), or Lua code
-		std::string Content;
-		//Where the content came from (eg. a Lua file name), for error messages
-		std::string Origin;
-	};
-	using SerialiserCreator = std::function<std::shared_ptr<ISerialiser>(const Spec&, const TranslationConfig&, TranslationRole)>;
-	using DeserialiserCreator = std::function<std::shared_ptr<IDeserialiser>(const Spec&, const TranslationConfig&)>;
+	//the definition is the codec's JSON object (with its "Type")
+	using SerialiserCreator = std::function<std::shared_ptr<ISerialiser>(const Json::Value& definition, const CodecEnv&)>;
+	using DeserialiserCreator = std::function<std::shared_ptr<IDeserialiser>(const Json::Value& definition, const CodecEnv&)>;
 
-	static void Register(EventTranslationMethod method, SerialiserCreator serialiser, DeserialiserCreator deserialiser);
+	static void Register(const std::string& type, SerialiserCreator serialiser, DeserialiserCreator deserialiser);
 	//whether an implementation has been registered (doesn't try to load anything)
-	static bool IsRegistered(EventTranslationMethod method);
-	//whether an implementation is registered, or can be: tries to load the Lua implementation if needed
-	static bool IsAvailable(EventTranslationMethod method);
+	static bool IsRegistered(const std::string& type);
+	//whether an implementation is registered, or can be: tries to load the library that has it
+	static bool IsAvailable(const std::string& type);
 
-	//these throw std::runtime_error on failure (bad spec, or unregistered method)
-	static std::shared_ptr<ISerialiser> CreateSerialiser(EventTranslationMethod method, const Spec& spec, const TranslationConfig& config, TranslationRole role = TranslationRole::Payload);
-	static std::shared_ptr<IDeserialiser> CreateDeserialiser(EventTranslationMethod method, const Spec& spec, const TranslationConfig& config);
+	//these throw TranslationError on failure (bad definition, or unregistered type)
+	static std::shared_ptr<ISerialiser> CreateSerialiser(const Json::Value& definition, const CodecEnv& env);
+	static std::shared_ptr<IDeserialiser> CreateDeserialiser(const Json::Value& definition, const CodecEnv& env);
 };
 
-//The default payload template and CBOR structure
-std::string DefaultJSONwPlaceholders();
-std::string DefaultCBORStructure();
+//The codecs that are always there, as definitions: "builtin:default-template", "builtin:default-json" and "builtin:default-cbor"
+const Json::Value* BuiltInCodec(const std::string& name);
 
 } //namespace odc
 

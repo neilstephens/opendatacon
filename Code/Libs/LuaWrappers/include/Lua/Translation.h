@@ -20,27 +20,29 @@
 /*
  *  Translation.h
  *
- *  Lua implementation of the libODC translation methods
+ *  The Lua codec type of libODC translation, and conversions written in Lua.
  *
- *  A Lua script is used for a translation by defining some of these global functions:
+ *  A Lua script (a codec's Code or File) defines some of these global functions:
  *
- *    serialise(event, sender_name, extra_fields) -> string
- *        Serialise an event to a message payload.
- *        extra_fields is a table of the point's extra (<POINT:...>) name/value strings.
+ *    serialise(event, sender_name, extra_fields, dyn, variant) -> string | table of strings | nil
+ *        Serialise an event to a message payload. extra_fields has the point's <POINT:...> values (strings), dyn the values that the port gave
+ *        (<DYN:...>), and variant the layout that the port asks for. nil holds the event back: emit later with odc.emit().
  *
- *    deserialise(payload, key, hint) -> event | nil
- *        Deserialise a message payload to an event table, or nil if it can't be.
- *        key is the message key (a string), or nil if there wasn't one.
- *        hint is nil, or a table { EventType, Index, SourcePort } if the key identifies the point.
- *        If there's a hint, the key wins: the returned event's Index and SourcePort are replaced with
- *        the hint's, and the returned event must have the hint's EventType.
+ *    deserialise(payload, key, hint, dyn, variant) -> event | list of events | nil
+ *        Deserialise a message payload to an event table (or a list of them, all or nothing), or nil. key is the message key (a string),
+ *        or nil if there wasn't one. hint is nil, or { EventType, Index, SourcePort } if the key identifies the point (the key wins).
  *
- *    key(event, sender_name, extra_fields) -> string
- *        Generate the key for a point. The event only has the point's identity (no real payload,
- *        quality or timestamp), unless KeyClashDetection is DYNAMIC. The result must not depend on anything else.
+ *    key(event, sender_name, extra_fields) -> string | nil
+ *        The key for a point. Without KeyClashDetection DYNAMIC it can only depend on the point's identity.
  *
- *  Events are tables, as in the LuaPort. The odc table has FillTemplate() and CBOREncode() functions.
- *  Timer functions aren't supported in translation scripts.
+ *    flush()
+ *        Optional. Release anything that's held back (call odc.emit()).
+ *
+ *  odc.emit(payload [, key]) and odc.emit_events(events [, envelope_values]) can be called at any time, from a timer too. The script runs on its own strand.
+ *  Events are tables, as in the LuaPort. The odc table has FillTemplate() and CBOREncode().
+ *
+ *  A conversion: odc.register_conversion{ Name=, Compile=function(options), Write=function(state, v), Read=function(state, v) } in a script that
+ *  the main config's TranslationLibraries lists. It has to be pure: each thread has its own Lua state.
  */
 #ifndef LUA_TRANSLATION_H
 #define LUA_TRANSLATION_H

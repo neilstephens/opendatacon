@@ -53,6 +53,8 @@ private:
 	std::unique_ptr<odc::strand_t, odc::deleter> pStateSync = odc::asio_service::Get()->make_strand();
 
 protected:
+	//runs f on the strand that PortUp() and PortDown() are called on
+	template <typename F> void OnStateStrand(F&& f) { pStateSync->post(std::forward<F>(f)); }
 	std::atomic_bool enabled {false};
 	std::shared_ptr<KafkaClientCache> pKafkaClientCache = KafkaClientCache::Get();
 	std::unordered_map<std::string,std::unique_ptr<EventDB>> pDBs;

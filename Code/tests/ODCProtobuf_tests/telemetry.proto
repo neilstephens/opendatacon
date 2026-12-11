@@ -1,0 +1,38 @@
+syntax = "proto3";
+
+package acme.telemetry.v1;
+
+import "google/protobuf/timestamp.proto";
+
+enum Mode {
+	MODE_UNKNOWN = 0;
+	AUTO = 1;
+	MANUAL = 2;
+}
+
+message Point {
+	string site = 1;
+	string name = 2;
+}
+
+message Reading {
+	Point point = 1;
+	google.protobuf.Timestamp time = 2;
+	uint32 quality = 3;
+	optional uint64 seq = 4;
+	oneof value {
+		double analog_value = 5;
+		bool binary_value = 6;
+		string text_value = 8;
+	}
+	repeated string tags = 7;
+	sint32 delta = 9;
+	Mode mode = 10;
+	bytes raw = 11;
+	int32 count = 12;
+}
+
+message Batch {
+	uint64 batch_id = 1;
+	repeated Reading readings = 2;
+}

@@ -27,9 +27,11 @@
 #include "CAPI/C_Port.h"
 #include "CAPI/C_Transform.h"
 #include "CAPI/C_UI.h"
+#include "CAPI/C_Translation.h"
 #include "C_Internal.h"
 #include "CAPI/C_Version.h"
 #include <opendatacon/TranslationEngine.h>
+#include <shared_mutex>
 #include <opendatacon/util.h>
 #include <opendatacon/IOTypes.h>
 #include <whereami++.h>
@@ -510,42 +512,6 @@ extern "C" uint64_t odc_msSinceEpoch(void)
 	return odc::msSinceEpoch();
 }
 
-extern "C" int odc_msSinceEpochToDateTime(uint64_t ms, const char* format,
-	char* buf, size_t buflen)
-{
-	if(!buf || buflen == 0) return -1;
-	try
-	{
-		std::string result = format
-		      ? odc::since_epoch_to_datetime(ms, format)
-		      : odc::since_epoch_to_datetime(ms);
-		if(result.size() + 1 > buflen) return -1;
-		std::memcpy(buf, result.c_str(), result.size() + 1);
-		return 0;
-	}
-	catch(...)
-	{
-		return -1;
-	}
-}
-
-extern "C" int odc_DateTimeToMsSinceEpoch(const char* datetime, const char* format,
-	uint64_t* out_ms)
-{
-	if(!datetime || !out_ms) return -1;
-	try
-	{
-		*out_ms = format
-		      ? odc::datetime_to_since_epoch(datetime, format)
-		      : odc::datetime_to_since_epoch(datetime);
-		return 0;
-	}
-	catch(...)
-	{
-		return -1;
-	}
-}
-
 static odc::DateTimeOptions GetDateTimeOptions(const C_DateTimeOptions* options)
 {
 	odc::DateTimeOptions result;
@@ -574,7 +540,7 @@ static odc::DateTimeOptions GetDateTimeOptions(const C_DateTimeOptions* options)
 	return result;
 }
 
-extern "C" int odc_msSinceEpochToDateTimeEx(uint64_t ms, const C_DateTimeOptions* options, char* buf, size_t buflen)
+static int odc_msSinceEpochToDateTime(uint64_t ms, const C_DateTimeOptions* options, char* buf, size_t buflen)
 {
 	if(!buf || !buflen)
 		return -1;
@@ -594,7 +560,7 @@ extern "C" int odc_msSinceEpochToDateTimeEx(uint64_t ms, const C_DateTimeOptions
 	}
 }
 
-extern "C" int odc_DateTimeToMsSinceEpochEx(const char* datetime, const C_DateTimeOptions* options, uint64_t* out_ms)
+static int odc_DateTimeToMsSinceEpoch(const char* datetime, const C_DateTimeOptions* options, uint64_t* out_ms)
 {
 	if(!datetime || !out_ms)
 		return -1;
@@ -877,9 +843,21 @@ bool CAPIVersionCompatible(const std::string& lib_version)
 /* ------------------------------------------------------------------ */
 /*  Translation                                                       */
 /* ------------------------------------------------------------------ */
+namespace
+{
+//What the callbacks share with the engine: a callback isn't called once the engine is being destroyed
+struct TranslationCallbackState
+{
+	std::shared_mutex Mutex;
+	bool Closed = false;
+	C_TranslationCallbacks Callbacks{};
+};
+}
+
 struct C_TranslationEngine
 {
-	std::unique_ptr<const odc::TranslationEngine> pEngine;
+	std::shared_ptr<TranslationCallbackState> pState;
+	std::unique_ptr<odc::TranslationEngine> pEngine;
 	std::vector<std::string> Channels;
 };
 
@@ -889,7 +867,49 @@ static std::string& TranslationLastError()
 	return last_error;
 }
 
-extern "C" C_TranslationEngine* odc_TranslationCreate(const char* config_json, int direction)
+static C_DynamicValue DynamicToC(const std::pair<std::string,odc::Value>& d, std::vector<std::string>& strings)
+{
+	C_DynamicValue out{};
+	out.name = d.first.c_str();
+	std::visit([&](const auto& x)
+		{
+			using T = std::decay_t<decltype(x)>;
+			if constexpr (std::is_same_v<T,bool>)
+			{
+				out.type = C_DYNAMIC_BOOL;
+				out.value.boolean = x ? 1 : 0;
+			}
+			else if constexpr (std::is_same_v<T,int64_t>)
+			{
+				out.type = C_DYNAMIC_INT;
+				out.value.integer = x;
+			}
+			else if constexpr (std::is_same_v<T,uint64_t>)
+			{
+				out.type = C_DYNAMIC_UINT;
+				out.value.unsigned_integer = x;
+			}
+			else if constexpr (std::is_same_v<T,double> || std::is_same_v<T,float>)
+			{
+				out.type = C_DYNAMIC_DOUBLE;
+				out.value.real = static_cast<double>(x);
+			}
+			else if constexpr (std::is_same_v<T,std::monostate>)
+			{
+				out.type = C_DYNAMIC_TEXT;
+				out.value.text = "";
+			}
+			else
+			{
+				out.type = C_DYNAMIC_TEXT;
+				strings.push_back(odc::ValueToText(odc::Value(x), odc::ConvContext{}));
+				out.value.text = strings.back().c_str();
+			}
+		}, d.second);
+	return out;
+}
+
+extern "C" C_TranslationEngine* odc_TranslationCreate(const char* config_json, int direction, const struct C_TranslationCallbacks* callbacks)
 {
 	try
 	{
@@ -897,6 +917,8 @@ extern "C" C_TranslationEngine* odc_TranslationCreate(const char* config_json, i
 			throw std::invalid_argument("config_json is null");
 		if(direction < C_TRANSLATION_FORWARD || direction > C_TRANSLATION_BOTH)
 			throw std::invalid_argument("Invalid translation direction");
+		if(!callbacks || callbacks->struct_size < sizeof(C_TranslationCallbacks))
+			throw std::invalid_argument("callbacks is null, or too small");
 
 		Json::Value root;
 		Json::CharReaderBuilder builder;
@@ -924,9 +946,76 @@ extern "C" C_TranslationEngine* odc_TranslationCreate(const char* config_json, i
 		}
 
 		auto pHandle = std::make_unique<C_TranslationEngine>();
+		pHandle->pState = std::make_shared<TranslationCallbackState>();
+		pHandle->pState->Callbacks = *callbacks;
 		pHandle->pEngine = odc::TranslationEngine::Create(settings, ptm, static_cast<odc::TranslationEngine::Direction>(direction));
 		for(const auto& ch : pHandle->pEngine->Channels())
 			pHandle->Channels.push_back(ch);
+
+		//the callbacks hold the state, not the engine, so they're safe while it's being destroyed
+		std::weak_ptr<TranslationCallbackState> weak_state = pHandle->pState;
+		pHandle->pEngine->SetOutputs(
+			[weak_state](odc::TranslationEngine::Message&& msg)
+			{
+				auto state = weak_state.lock();
+				if(!state)
+					return;
+				std::shared_lock lock(state->Mutex);
+				if(state->Closed || !state->Callbacks.message)
+					return;
+				C_TranslationMessage out{};
+				out.channel = msg.Channel.c_str();
+				out.key = msg.Key.data();
+				out.key_size = msg.Key.size();
+				out.value = msg.Value.data();
+				out.value_size = msg.Value.size();
+				out.variant = msg.Variant.c_str();
+				out.cookie = msg.Cookie.get();
+				state->Callbacks.message(state->Callbacks.user, &out);
+			},
+			[weak_state](odc::EventsOut&& events)
+			{
+				auto state = weak_state.lock();
+				if(!state)
+					return;
+				std::shared_lock lock(state->Mutex);
+				if(state->Closed || !state->Callbacks.events)
+					return;
+				std::vector<C_EventInfo> cevents(events.Items.size());
+				for(size_t i = 0; i < events.Items.size(); ++i)
+				{
+					const auto& evt = *events.Items[i].Event;
+					auto& out = cevents[i];
+					std::memset(&out, 0, sizeof(out));
+					out.event_type = static_cast<uint8_t>(evt.GetEventType());
+					out.index = evt.GetIndex();
+					out.timestamp = evt.GetTimestamp();
+					out.quality = static_cast<uint16_t>(evt.GetQuality());
+					out.source_port = evt.GetSourcePort().c_str();
+					if(evt.HasPayload())
+						SerializePayload(evt, &out.payload);
+				}
+				std::vector<std::string> strings;
+				strings.reserve(events.Envelope.size());
+				std::vector<C_DynamicValue> dynamic;
+				for(const auto& d : events.Envelope)
+					dynamic.push_back(DynamicToC(d, strings));
+				C_TranslationEvents out{};
+				out.event_count = cevents.size();
+				out.events = cevents.data();
+				out.dynamic_count = dynamic.size();
+				out.dynamic = dynamic.data();
+				state->Callbacks.events(state->Callbacks.user, &out);
+			},
+			[weak_state](const std::string& err)
+			{
+				auto state = weak_state.lock();
+				if(!state)
+					return;
+				std::shared_lock lock(state->Mutex);
+				if(!state->Closed && state->Callbacks.error)
+					state->Callbacks.error(state->Callbacks.user, err.c_str());
+			});
 		return pHandle.release();
 	}
 	catch(const std::exception& e)
@@ -938,6 +1027,13 @@ extern "C" C_TranslationEngine* odc_TranslationCreate(const char* config_json, i
 
 extern "C" void odc_TranslationDestroy(C_TranslationEngine* engine)
 {
+	if(!engine)
+		return;
+	//wait for a callback that's running, and stop any more
+	{
+		std::unique_lock lock(engine->pState->Mutex);
+		engine->pState->Closed = true;
+	}
 	delete engine;
 }
 
@@ -956,107 +1052,72 @@ extern "C" int odc_TranslationIsMapped(C_TranslationEngine* engine, const struct
 	}
 }
 
-extern "C" void odc_TranslationFreeMessage(struct C_TranslationMessage* message);
-
-extern "C" int odc_TranslationSerialise(C_TranslationEngine* engine, const struct C_EventInfo* event, const char* sender_name, struct C_TranslationMessage* out_message)
+extern "C" int odc_TranslationFeed(C_TranslationEngine* engine, const struct C_EventInfo* event, const char* sender_name,
+	const struct C_DynamicValue* dynamic, size_t dynamic_count, const char* variant, void* cookie)
 {
-	if(!engine || !event || !out_message)
+	if(!engine || !event || (!dynamic && dynamic_count))
 	{
 		TranslationLastError() = "Null argument";
 		return 1;
 	}
-	std::memset(out_message, 0, sizeof(*out_message));
 	try
 	{
-		auto msg = engine->pEngine->Serialise(EventFromC(event), sender_name ? sender_name : "");
-		if(msg.Deferred)
-			return C_TRANSLATION_DEFERRED;
-
-		auto copy = [](const std::vector<uint8_t>& v)
-				{
-					auto p = static_cast<uint8_t*>(std::malloc(v.empty() ? 1 : v.size()));
-					if(!p)
-						throw std::bad_alloc();
-					if(!v.empty())
-						std::memcpy(p, v.data(), v.size());
-					return p;
-				};
-		out_message->channel = static_cast<char*>(std::malloc(msg.Channel.size()+1));
-		if(!out_message->channel)
-			throw std::bad_alloc();
-		std::memcpy(out_message->channel, msg.Channel.c_str(), msg.Channel.size()+1);
-		out_message->key = copy(msg.Key);
-		out_message->key_size = msg.Key.size();
-		out_message->value = copy(msg.Value);
-		out_message->value_size = msg.Value.size();
+		odc::DynamicFields dyn;
+		for(size_t i = 0; i < dynamic_count; ++i)
+		{
+			const auto& d = dynamic[i];
+			if(!d.name)
+				throw std::invalid_argument("A dynamic value has no name");
+			switch(d.type)
+			{
+				case C_DYNAMIC_BOOL: dyn.emplace_back(d.name, d.value.boolean != 0); break;
+				case C_DYNAMIC_INT: dyn.emplace_back(d.name, d.value.integer); break;
+				case C_DYNAMIC_UINT: dyn.emplace_back(d.name, d.value.unsigned_integer); break;
+				case C_DYNAMIC_DOUBLE: dyn.emplace_back(d.name, d.value.real); break;
+				case C_DYNAMIC_TEXT: dyn.emplace_back(d.name, std::string(d.value.text ? d.value.text : "")); break;
+				default: throw std::invalid_argument("A dynamic value has an unknown type");
+			}
+		}
+		//the cookie isn't ours to free
+		std::shared_ptr<void> pCookie(cookie, [](void*){});
+		engine->pEngine->Feed(EventFromC(event), sender_name ? sender_name : "", dyn, variant ? variant : "", cookie ? pCookie : nullptr);
 		return 0;
 	}
 	catch(const std::exception& e)
 	{
-		odc_TranslationFreeMessage(out_message);
 		TranslationLastError() = e.what();
 		return 1;
 	}
 }
 
-extern "C" void odc_TranslationFreeMessage(struct C_TranslationMessage* message)
+extern "C" int odc_TranslationFeedPayload(C_TranslationEngine* engine, const char* channel,
+	const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size, const char* variant)
 {
-	if(!message)
-		return;
-	std::free(message->channel);
-	std::free(message->key);
-	std::free(message->value);
-	std::memset(message, 0, sizeof(*message));
-}
-
-extern "C" int odc_TranslationDeserialise(C_TranslationEngine* engine, const char* channel,
-	const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size,
-	struct C_EventInfo* out_event, void** out_owner)
-{
-	if(!engine || !out_event || !out_owner || (!value && value_size))
+	if(!engine || (!value && value_size))
 	{
 		TranslationLastError() = "Null argument";
-		return C_TRANSLATION_FAILED;
+		return C_TRANSLATION_NO_MATCH;
 	}
-	*out_owner = nullptr;
 	try
 	{
-		bool matched = false;
-		auto event = engine->pEngine->Deserialise(channel ? channel : "", key, key_size, value, value_size, &matched);
-		if(!matched)
+		if(!engine->pEngine->FeedPayload(channel ? channel : "", key, key_size, value, value_size, variant ? variant : ""))
 		{
 			TranslationLastError() = "No deserialiser for the channel and key";
 			return C_TRANSLATION_NO_MATCH;
 		}
-		if(!event)
-		{
-			TranslationLastError() = "Failed to deserialise the message";
-			return C_TRANSLATION_FAILED;
-		}
-
-		auto pOwner = new std::shared_ptr<odc::EventInfo>(std::move(event));
-		const auto& evt = **pOwner;
-		out_event->event_type = static_cast<uint8_t>(evt.GetEventType());
-		out_event->index = evt.GetIndex();
-		out_event->timestamp = evt.GetTimestamp();
-		out_event->quality = static_cast<uint16_t>(evt.GetQuality());
-		out_event->source_port = evt.GetSourcePort().c_str();
-		std::memset(&out_event->payload, 0, sizeof(out_event->payload));
-		if(evt.HasPayload())
-			SerializePayload(evt, &out_event->payload);
-		*out_owner = pOwner;
 		return C_TRANSLATION_OK;
 	}
 	catch(const std::exception& e)
 	{
 		TranslationLastError() = e.what();
-		return C_TRANSLATION_FAILED;
+		return C_TRANSLATION_NO_MATCH;
 	}
 }
 
-extern "C" void odc_TranslationReleaseEvent(void* owner)
+extern "C" void odc_TranslationFlush(C_TranslationEngine* engine)
 {
-	delete static_cast<std::shared_ptr<odc::EventInfo>*>(owner);
+	if(engine)
+		engine->pEngine->Flush();
 }
 
 extern "C" size_t odc_TranslationChannelCount(C_TranslationEngine* engine)
@@ -1074,6 +1135,223 @@ extern "C" const char* odc_TranslationChannel(C_TranslationEngine* engine, size_
 extern "C" const char* odc_TranslationLastError(void)
 {
 	return TranslationLastError().c_str();
+}
+
+/* ------------------------------------------------------------------ */
+/*  Conversions from C                                                */
+/* ------------------------------------------------------------------ */
+
+namespace
+{
+//C_Value storage for a call
+struct CValue
+{
+	C_Value Value{};
+	std::string Text; //what Value points at, for an enumerated value
+};
+
+void ToCValue(const odc::Value& v, CValue& out)
+{
+	std::visit([&](const auto& x)
+		{
+			using T = std::decay_t<decltype(x)>;
+			if constexpr (std::is_same_v<T,std::monostate>)
+				out.Value.type = C_VALUE_NULL;
+			else if constexpr (std::is_same_v<T,bool>)
+			{
+				out.Value.type = C_VALUE_BOOL;
+				out.Value.value.boolean = x ? 1 : 0;
+			}
+			else if constexpr (std::is_same_v<T,int64_t>)
+			{
+				out.Value.type = C_VALUE_INT;
+				out.Value.value.integer = x;
+			}
+			else if constexpr (std::is_same_v<T,uint64_t>)
+			{
+				out.Value.type = C_VALUE_UINT;
+				out.Value.value.unsigned_integer = x;
+			}
+			else if constexpr (std::is_same_v<T,double>)
+			{
+				out.Value.type = C_VALUE_DOUBLE;
+				out.Value.value.real = x;
+			}
+			else if constexpr (std::is_same_v<T,float>)
+			{
+				out.Value.type = C_VALUE_DOUBLE;
+				out.Value.value.real = x;
+			}
+			else if constexpr (std::is_same_v<T,std::string>)
+			{
+				out.Value.type = C_VALUE_TEXT;
+				out.Value.value.bytes = {x.c_str(), x.size()};
+			}
+			else if constexpr (std::is_same_v<T,odc::Bytes>)
+			{
+				out.Value.type = C_VALUE_BYTES;
+				out.Value.value.bytes = {reinterpret_cast<const char*>(x.data()), x.size()};
+			}
+			else if constexpr (std::is_same_v<T,odc::TimeValue>)
+			{
+				out.Value.type = C_VALUE_TIME;
+				out.Value.value.unsigned_integer = x.Ms;
+			}
+			else
+			{
+				out.Text = odc::ValueToText(odc::Value(x), {});
+				out.Value.type = C_VALUE_TEXT;
+				out.Value.value.bytes = {out.Text.c_str(), out.Text.size()};
+			}
+		}, v);
+}
+
+bool FromCValue(const C_Value& in, odc::Value& out)
+{
+	switch(in.type)
+	{
+		case C_VALUE_NULL: out = std::monostate(); return true;
+		case C_VALUE_BOOL: out = in.value.boolean != 0; return true;
+		case C_VALUE_INT: out = in.value.integer; return true;
+		case C_VALUE_UINT: out = in.value.unsigned_integer; return true;
+		case C_VALUE_DOUBLE: out = in.value.real; return true;
+		case C_VALUE_TEXT:
+			out = std::string(in.value.bytes.data ? in.value.bytes.data : "", in.value.bytes.data ? in.value.bytes.size : 0);
+			return true;
+		case C_VALUE_BYTES:
+		{
+			auto p = reinterpret_cast<const uint8_t*>(in.value.bytes.data);
+			out = odc::Bytes(p, p + (p ? in.value.bytes.size : 0));
+			return true;
+		}
+		case C_VALUE_TIME: out = odc::TimeValue{in.value.unsigned_integer}; return true;
+	}
+	return false;
+}
+
+class CCompiledConversion: public odc::ICompiledConversion
+{
+public:
+	CCompiledConversion(const C_ConversionType& type, void* state): Type(type), State(state) {}
+	~CCompiledConversion() override
+	{
+		if(Type.free_state)
+			Type.free_state(State);
+	}
+	odc::ConvResult Write(const odc::Value& in, odc::Value& out) const override { return Call(Type.write, in, out); }
+	odc::ConvResult Read(const odc::Value& in, odc::Value& out) const override { return Call(Type.read, in, out); }
+
+private:
+	C_ConversionType Type;
+	void* State;
+
+	odc::ConvResult Call(int (*func)(void*, const C_Value*, const C_ConversionResult*), const odc::Value& in, odc::Value& out) const
+	{
+		if(!func)
+			return odc::ConvResult::Fail("This conversion can't be used in this direction");
+		struct Result
+		{
+			odc::Value Out;
+			bool Set = false;
+			std::string Error;
+		} result;
+		CValue input;
+		ToCValue(in, input);
+		C_ConversionResult c_result;
+		c_result.ctx = &result;
+		c_result.set_value = [](void* ctx, const C_Value* value)
+					   {
+						   auto& r = *static_cast<Result*>(ctx);
+						   r.Set = value && FromCValue(*value, r.Out);
+					   };
+		c_result.set_error = [](void* ctx, const char* message)
+					   {
+						   static_cast<Result*>(ctx)->Error = message ? message : "";
+					   };
+		const int rc = func(State, &input.Value, &c_result);
+		if(rc == 0)
+		{
+			if(!result.Set)
+				return odc::ConvResult::Fail("The conversion didn't give a value");
+			out = std::move(result.Out);
+			return {};
+		}
+		if(result.Error.empty())
+			result.Error = "The conversion failed";
+		return rc == 1 ? odc::ConvResult::Range(result.Error) : odc::ConvResult::Fail(result.Error);
+	}
+};
+}
+
+extern "C" int odc_RegisterConversion(const char* name, const C_ConversionType* type)
+{
+	if(!name || !type || type->struct_size < sizeof(C_ConversionType) || !type->compile || !type->write)
+	{
+		TranslationLastError() = "Invalid arguments to register_conversion()";
+		return -1;
+	}
+	const C_ConversionType copy = *type;
+	try
+	{
+		odc::ConversionRegistry::Register(odc::ConversionRegistry::FromFunctions(name,
+			[copy](const odc::ConversionSpec& spec, std::string& error) -> std::shared_ptr<const odc::ICompiledConversion>
+			{
+				std::string options = Json::writeString(Json::StreamWriterBuilder(), spec.Options);
+				char message[256] = "";
+				void* state = copy.compile(copy.user, options.c_str(), message, sizeof(message));
+				if(!state)
+				{
+					error = message[0] ? message : "The conversion can't be made";
+					return nullptr;
+				}
+				return std::make_shared<CCompiledConversion>(copy, state);
+			}));
+		return 0;
+	}
+	catch(const std::exception& e)
+	{
+		TranslationLastError() = e.what();
+		return -1;
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/*  TranslationLibraries                                              */
+/* ------------------------------------------------------------------ */
+
+namespace odc
+{
+
+void LoadTranslationLibraries(const Json::Value& list)
+{
+	if(!list.isArray())
+		throw std::runtime_error("TranslationLibraries has to be a list of library names and Lua scripts");
+	for(const auto& entry : list)
+	{
+		if(!entry.isString())
+			throw std::runtime_error("TranslationLibraries has to be a list of library names and Lua scripts");
+		const auto name = entry.asString();
+		const bool lua = name.size() > 4 && name.compare(name.size()-4, 4, ".lua") == 0;
+		const auto lib_name = lua ? std::string("LuaWrappers") : name;
+		auto lib = LoadModule(GetLibFileName(lib_name));
+		if(!lib)
+			throw std::runtime_error("TranslationLibraries: failed to load '" + lib_name + "'");
+		if(lua)
+		{
+			auto load = reinterpret_cast<void (*)(const char*)>(LoadSymbol(lib, "odc_load_conversion_script"));
+			if(!load)
+				throw std::runtime_error("TranslationLibraries: the Lua library can't load conversion scripts");
+			load(name.c_str());
+			continue;
+		}
+		if(auto init = reinterpret_cast<void (*)(C_ODC_HostAPI*)>(LoadSymbol(lib, "odc_library_init")))
+			init(&::g_host_api);
+		auto reg = reinterpret_cast<void (*)()>(LoadSymbol(lib, "odc_translation_init"));
+		if(!reg)
+			throw std::runtime_error("TranslationLibraries: '" + name + "' has no odc_translation_init()");
+		reg();
+	}
+}
 }
 
 /* ------------------------------------------------------------------ */
@@ -1107,17 +1385,15 @@ C_ODC_HostAPI g_host_api = {
 	odc_ControlCodeToString,
 	odc_ConnectStateToString,
 	odc_QualityFlagsToString,
-	//C API 1.1: translation. Only ever append new members.
+	//translation
 	odc_TranslationCreate,
 	odc_TranslationDestroy,
 	odc_TranslationIsMapped,
-	odc_TranslationSerialise,
-	odc_TranslationFreeMessage,
-	odc_TranslationDeserialise,
-	odc_TranslationReleaseEvent,
+	odc_TranslationFeed,
+	odc_TranslationFeedPayload,
+	odc_TranslationFlush,
 	odc_TranslationChannelCount,
 	odc_TranslationChannel,
 	odc_TranslationLastError,
-	odc_msSinceEpochToDateTimeEx,
-	odc_DateTimeToMsSinceEpochEx
+	odc_RegisterConversion
 };

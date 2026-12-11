@@ -504,7 +504,7 @@ Payload: envelope (`messageId`, `type`, `connectionPointId`, `batterymRID`, `cre
     saying "`%e` is the day of the month here: the fraction is part of `%S`/`%T` (and `%OS` writes none)". The old keys
     `DateTimeFormat`/`DateTimeIsUTC` are an error that points to the migration guide (D13).
   - **Default changes**: with nothing configured the default is RFC 3339 UTC (the `DateTimeOptions` default),
-    not local `%Y-%m-%d %H:%M:%S.%e`. So `builtin:default-json`'s `"DateTime"` member changes from
+    not local `%Y-%m-%d %H:%M:%S.%e`. So `builtin:default-template`'s `"DateTime"` member changes from
     `2023-11-14 22:13:20.123` (local time) to `2023-11-14T22:13:20.123+00:00`. **Decided: yes** (RFC 3339 in UTC is the default).
     Scope (translation only; other ports keep the legacy style) is also confirmed.
   - **Fractional digits: IMPLEMENTED 2026-12-07** (`ParseDate()` in `Code/Libs/ODC/DateTime.cpp`): the wall-clock value is parsed into a
@@ -980,3 +980,35 @@ preset is built and tested through the engine, but nothing here depends on a por
   (TSan job), handler-tracker pattern.
 - Breaking config change without adapter → migration guide + clear config errors naming the old key.
 - Scope creep into the MQTT port → kept as a separate plan.
+
+## Implementation status (all phases) and deviations from this plan
+
+All phases are implemented and uncommitted. Where the implementation differs from the text above, this section wins.
+
+**Done:** Phase 0b benchmark (`Code/tests/Translation_bench`, `Design/PayloadSerialisation/bench/`: baseline, results and analysis); the engine, codecs (Template, Literal, JSON, CBOR, Lua,
+Protobuf), layouts, conversions; KafkaPort, LuaWrappers and C API (2.0) migrated; `TranslationLibraries` and conversions from C and Lua; Protobuf (`Code/Libs/ODCProtobuf`, upb vendored in
+`Code/Libs/ODCProtobuf/upb`, option `PROTOBUFCODEC`) with Framing and the built-in Sparkplug B codecs; example configs converted; `Code/Libs/ODC/TranslationConfig.md` replaced by the new reference.
+
+**Deviations and judgement calls:**
+- **jsoncons** (v1.10.0) writes and reads JSON and CBOR; no hand-written encoders. CBOR floats are single precision when exact (no half), map keys are text (jsoncons can't write
+  others), lengths are definite (the layout is built as an `ojson` tree first). The `Float64` conversion no longer forces a double. JSON numbers print as `1.0` and `5.0`.
+- **Member order.** Config objects are read by jsoncpp, so the members of a layout object are in alphabetical order, and so are the members of messages. A `Map` object with several keys for one
+  value and no `MapRead` is a config error; a `Map` (and `MapRead`) can be a list of `[from, to]` pairs, where the first counts. `$Cases` stays an object (reading decides a case by value).
+- **Values carry tags** (`EnumValue`, `TimeValue`, `float`), so conversions run on runtime types; `ConversionSpec` has only Options, Policy and Context.
+- **Sinks** are called once per message. `DoneCallback` is `std::function<void(bool ok)>`. The Lua key script has a mutex; the payload script runs on a strand, and its destructor waits for timers.
+- **Feed is a post.** The stateless codecs (everything except Lua) run their inputs on a strand of their own (the outputs keep the order of the inputs), or on the io pool if
+  `PublishSequenceGuarantee` is false (a port or codec option, default true; Lua ignores it). Inputs are copied. `Drain(done)` on translators and the engine flushes and waits for what was fed; ports call it when they stop.
+  Keys stay synchronous (`SerialiseNow`).
+- **Kafka consumer** commits a batch's offsets as soon as it has been fed to the codecs (and the fed offsets of partitions that are revoked), and drains on disable. Polling backs off (the same exponential back-off as
+  for an empty poll) while `MaxRecordsInFlight` (default 10,000) fed records are unfinished. The producer drains too before it drops its producer. Measurements: `Design/PayloadSerialisation/bench/e2e/README.md`.
+- **Engine:** points without their own codec share the port's resolved one. A variant that the key codec has is used for the key too. In `DYNAMIC` mode the fallback deserialiser finds
+  the point by its `<POINT:>` fields (a `FallbackResolver`). Template deserialisation has to match the whole message (the 1.12 code ignored trailing text after a final number).
+- **Built-in codecs:** `builtin:default-template`, `builtin:default-json`, `builtin:default-cbor`, `builtin:sparkplug_b` and `builtin:sparkplug_b-topic`.
+- **C API 2.0:** one datetime pair (`ms_since_epoch_to_datetime`, `datetime_to_ms_since_epoch`, taking `C_DateTimeOptions`) and no standalone `odc_*` functions; `register_conversion`;
+  libraries export `odc_translation_init()`. Version 1.x libraries don't load.
+- **Protobuf:** the layout is checked against the descriptor when the codec is made for names and nesting (including fragments, switches and oneofs), not for the types: a value that doesn't
+  fit its field is an error for that event. A oneof is written by its name (`"value" : {...}`) or by naming the member, and read both ways. Map fields aren't supported. Fields without
+  presence are always there when reading (their default, if not set). `Framing`: `ConfluentSchemaRegistry` (a fixed schema id; message indexes zigzag varints, `[0]` is one byte) and `LengthPrefix` (a varint).
+- **Sparkplug:** there's no MQTT port, so it's tested through the engine only. A death message needs a port that calls `FeedBatch` with the `death` variant and no events (not tested).
+- **Performance:** see `Design/PayloadSerialisation/bench/README.md`. The serialiser is about 10% (template) to 5x (CBOR with point fields) slower than before in absolute terms (about 0.2 to 1.4 us an event),
+  memory per point is about double, and build time for 60,000 points is 0.4 s.

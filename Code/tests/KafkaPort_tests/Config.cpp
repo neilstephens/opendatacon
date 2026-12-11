@@ -85,22 +85,25 @@ bool TryBuild(const std::string& PortType, const std::string& conf_str, const st
 }
 }
 
-TEST_CASE(SUITE("Existing style config builds"))
+TEST_CASE(SUITE("A config with codecs builds"))
 {
 	const std::string conf = R"({
 		"DefaultTopic": "mytopic",
-		"DefaultKey": "mykey",
-		"DefaultTemplate": "<INDEX>,<EVENTTYPE>,<PAYLOAD>",
-		"DefaultCBORStructure": "[\"EVENTTYPE_RAW\",\"INDEX\",\"PAYLOAD\"]",
+		"Codecs": {
+			"text": {"Type": "Template", "Template": "<INDEX>,<EVENTTYPE>,<PAYLOAD>"},
+			"compact": {"Type": "CBOR", "Item": ["<EVENTTYPE>", "<INDEX>", "<PAYLOAD>"], "Fields": [{"$Field": "<EVENTTYPE>", "$As": "Integer"}]},
+			"structured": {"Type": "JSON", "Item": {"i": "<INDEX>", "v": "<PAYLOAD>"}}
+		},
+		"DefaultPayloadCodec": "text",
+		"DefaultKeyCodec": {"Type": "Literal", "Value": "mykey"},
 		"OctetStringFormat": "Hex",
-		"DateTimeFormat": "%Y-%m-%d",
-		"DateTimeIsUTC": true,
+		"DateTimeOptions": {"Zone": "UTC", "Format": "%Y-%m-%d"},
 		"PointTranslationSource": "SenderName",
 		"BlockUnknownPoints": true,
 		"PointTranslationMap": {
 			"Analog": [
-				{"Index": 1, "Topic": "other", "Key": "k1", "Template": "x<PAYLOAD>", "Description": "a point"},
-				{"Range": {"Start": 5, "Stop": 9}, "Source": "Snd", "CBORStructure": ["INDEX","PAYLOAD"]}
+				{"Index": 1, "Topic": "other", "KeyCodec": {"Type": "Literal", "Value": "k1"}, "PayloadCodec": "structured", "Description": "a point"},
+				{"Range": {"Start": 5, "Stop": 9}, "Source": "Snd", "PayloadCodec": "compact"}
 			]
 		}
 	})";
@@ -114,21 +117,48 @@ TEST_CASE(SUITE("No config builds"))
 	CHECK(TryBuild("KafkaConsumer", "{}"));
 }
 
+TEST_CASE(SUITE("Config errors stop the port building"))
+{
+	//a codec that doesn't exist, a type that doesn't exist, and a codec that's missing a parameter
+	CHECK_FALSE(TryBuild("KafkaProducer", R"({"DefaultPayloadCodec": "nothing"})"));
+	CHECK_FALSE(TryBuild("KafkaConsumer", R"({"DefaultPayloadCodec": "nothing"})"));
+	CHECK_FALSE(TryBuild("KafkaProducer", R"({"DefaultPayloadCodec": {"Type": "Fax"}})"));
+	CHECK_FALSE(TryBuild("KafkaProducer", R"({"Codecs": {"c": {"Type": "Template", "Template": "<PARAM:Site>", "RequiredParams": ["Site"]}}, "DefaultPayloadCodec": "c"})"));
+	CHECK(TryBuild("KafkaProducer", R"({"Codecs": {"c": {"Type": "Template", "Template": "<PARAM:Site>", "RequiredParams": ["Site"]}}, "DefaultPayloadCodec": {"Codec": "c", "Params": {"Site": "S1"}}})"));
+	//a point with a codec that doesn't exist
+	CHECK_FALSE(TryBuild("KafkaProducer", R"({"PointTranslationMap": {"Analog": [{"Index": 1, "PayloadCodec": "nothing"}]}})"));
+	//a bad layout
+	CHECK_FALSE(TryBuild("KafkaProducer", R"({"Codecs": {"c": {"Type": "JSON", "Item": {"a": {"$Bad": 1}}}}, "DefaultPayloadCodec": "c"})"));
+}
+
+TEST_CASE(SUITE("The retired options are ignored"))
+{
+	//with no compatibility mode, and no detection, a port with only the old options is the default port
+	const std::string old = R"({
+		"TranslationMethod": "Template", "DefaultTemplate": "x", "KeyTranslationMethod": "Template", "DefaultKeyTemplate": "<INDEX>",
+		"DateTimeFormat": "%Y", "DateTimeIsUTC": true, "DefaultCBORStructure": "[\"INDEX\"]",
+		"PointTranslationMap": {"Analog": [{"Index": 1, "Template": "y", "Key": "k"}]}
+	})";
+	CHECK(TryBuild("KafkaProducer", old));
+	CHECK(TryBuild("KafkaConsumer", old));
+}
+
 TEST_CASE(SUITE("Key templates"))
 {
 	const std::string conf = R"({
-		"TranslationMethod": "Template",
-		"DefaultTemplate": "<PAYLOAD>",
-		"KeyTranslationMethod": "Template",
-		"DefaultKeyTemplate": "site/<EVENTTYPE>/<INDEX>",
+		"Codecs": {
+			"value": {"Type": "Template", "Template": "<PAYLOAD>"},
+			"key": {"Type": "Template", "Template": "site/<EVENTTYPE>/<INDEX>"}
+		},
+		"DefaultPayloadCodec": "value",
+		"DefaultKeyCodec": "key",
 		"PointTranslationMap": { "Analog": [ {"Range": {"Start": 0, "Stop": 20}} ] }
 	})";
 	CHECK(TryBuild("KafkaProducer", conf));
 	CHECK(TryBuild("KafkaConsumer", conf));
 
 	const std::string cbor_conf = R"({
-		"KeyTranslationMethod": "CBOR",
-		"DefaultKeyCBORStructure": "[\"EVENTTYPE_RAW\",\"INDEX\"]",
+		"DefaultKeyCodec": {"Type": "CBOR", "Item": ["<EVENTTYPE>", "<INDEX>"]},
 		"PointTranslationMap": { "Analog": [ {"Range": {"Start": 0, "Stop": 20}} ] }
 	})";
 	CHECK(TryBuild("KafkaProducer", cbor_conf));
@@ -138,8 +168,7 @@ TEST_CASE(SUITE("Key templates"))
 TEST_CASE(SUITE("Non-static keys need DYNAMIC"))
 {
 	std::string conf = R"({
-		"KeyTranslationMethod": "Template",
-		"DefaultKeyTemplate": "site/<INDEX>/<TIMESTAMP>",
+		"DefaultKeyCodec": {"Type": "Template", "Template": "site/<INDEX>/<TIMESTAMP>"},
 		"KeyClashDetection": "WARN",
 		"PointTranslationMap": { "Analog": [ {"Index": 1} ] }
 	})";
@@ -155,9 +184,9 @@ TEST_CASE(SUITE("Non-static keys need DYNAMIC"))
 TEST_CASE(SUITE("Key clashes"))
 {
 	std::string conf = R"({
-		"DefaultKey": "shared",
+		"DefaultKeyCodec": {"Type": "Literal", "Value": "shared"},
 		"KeyClashDetection": "WARN",
-		"PointTranslationMap": { "Analog": [ {"Index": 1}, {"Index": 2, "Template": "different <PAYLOAD>"} ] }
+		"PointTranslationMap": { "Analog": [ {"Index": 1}, {"Index": 2, "PayloadCodec": {"Type": "Template", "Template": "different <PAYLOAD>"}} ] }
 	})";
 	CHECK(TryBuild("KafkaConsumer", conf));
 	//the producer doesn't care
@@ -171,13 +200,15 @@ TEST_CASE(SUITE("Key clashes"))
 //	A later layer only updates the points that are already in the map, unless OverridesCreateNewPTMEntries,
 //	and MustOverridePTMEntries drops the points that no later layer updated.
 //	Whether a point is in the map is seen here through a key clash: a consumer with KeyClashDetection STRICT
-//	won't build if two points share a topic and key but have different templates.
+//	won't build if two points share a topic and key but have different codecs.
 TEST_CASE(SUITE("Point map layers: MustOverridePTMEntries and OverridesCreateNewPTMEntries"))
 {
-	//point 1 uses the default template, point 2 has its own: they clash
+	const std::string different = R"({"Type": "Template", "Template": "different <PAYLOAD>"})";
+	const std::string other = R"({"Type": "Template", "Template": "other <PAYLOAD>"})";
+	//point 1 uses the default codec, point 2 has its own: they clash
 	const std::string file = R"({
 		"KeyClashDetection": "STRICT",
-		"PointTranslationMap": { "Analog": [ {"Index": 1}, {"Index": 2, "Template": "different <PAYLOAD>"} ] }
+		"PointTranslationMap": { "Analog": [ {"Index": 1}, {"Index": 2, "PayloadCodec": )" + different + R"(} ] }
 	})";
 	CHECK_FALSE(TryBuild("KafkaConsumer", "{}", file));
 
@@ -191,17 +222,17 @@ TEST_CASE(SUITE("Point map layers: MustOverridePTMEntries and OverridesCreateNew
 	CHECK(TryBuild("KafkaConsumer", update_point1, R"({
 		"MustOverridePTMEntries": true,
 		"KeyClashDetection": "STRICT",
-		"PointTranslationMap": { "Analog": [ {"Index": 1}, {"Index": 2, "Template": "different <PAYLOAD>"} ] }
+		"PointTranslationMap": { "Analog": [ {"Index": 1}, {"Index": 2, "PayloadCodec": )" + different + R"(} ] }
 	})"));
 
-	//A file with just point 1. An override layer adds point 3 with a template that clashes with point 1's
+	//A file with just point 1. An override layer adds point 3 with a codec that clashes with point 1's
 	const std::string file1 = R"({
 		"KeyClashDetection": "STRICT",
 		"PointTranslationMap": { "Analog": [ {"Index": 1} ] }
 	})";
-	const auto add_point3 = [](const std::string& options)
+	const auto add_point3 = [&](const std::string& options)
 					{
-						return "{"+options+R"("PointTranslationMap": { "Analog": [ {"Index": 1}, {"Index": 3, "Template": "other <PAYLOAD>"} ] } })";
+						return "{"+options+R"("PointTranslationMap": { "Analog": [ {"Index": 1}, {"Index": 3, "PayloadCodec": )" + other + R"(} ] } })";
 					};
 	//An override of a point that isn't in the map doesn't create it, so there's nothing to clash with
 	CHECK(TryBuild("KafkaConsumer", add_point3(""), file1));
@@ -218,7 +249,7 @@ TEST_CASE(SUITE("Point map layers through Inherits"))
 	const auto base_file = std::filesystem::temp_directory_path() / "odc_kafka_config_test_inherited.conf";
 	std::ofstream(base_file) << R"({
 		"KeyClashDetection": "STRICT",
-		"PointTranslationMap": { "Analog": [ {"Index": 1}, {"Index": 2, "Template": "different <PAYLOAD>"} ] }
+		"PointTranslationMap": { "Analog": [ {"Index": 1}, {"Index": 2, "PayloadCodec": {"Type": "Template", "Template": "different <PAYLOAD>"}} ] }
 	})";
 	const std::string inherits = "\"Inherits\": [\""+base_file.generic_string()+"\"]";
 	const std::string update_point1 = R"("PointTranslationMap": { "Analog": [ {"Index": 1, "Colour": "red"} ] })";
@@ -240,29 +271,57 @@ TEST_CASE(SUITE("Point map layers through Inherits"))
 	std::filesystem::remove(base_file);
 }
 
+//The codecs are layered too, by name: a shared file defines them, and a port picks them (or replaces one)
+TEST_CASE(SUITE("Codecs layer through Inherits"))
+{
+	const auto codecs_file = std::filesystem::temp_directory_path() / "odc_kafka_config_test_codecs.conf";
+	std::ofstream(codecs_file) << R"({
+		"Codecs": {
+			"telemetry": {"Type": "JSON", "RequiredParams": ["Site"], "Item": {"site": "<PARAM:Site>", "i": "<INDEX>", "v": "<PAYLOAD>"}},
+			"key": {"Type": "Template", "Template": "<PARAM:Site>/<INDEX>", "RequiredParams": ["Site"]}
+		}
+	})";
+	const std::string inherits = "\"Inherits\": [\""+codecs_file.generic_string()+"\"]";
+	const std::string use = R"("DefaultPayloadCodec": {"Codec": "telemetry", "Params": {"Site": "S1"}}, "DefaultKeyCodec": {"Codec": "key", "Params": {"Site": "S1"}},)";
+	const std::string points = R"("PointTranslationMap": {"Analog": [{"Index": 1}, {"Index": 2}]})";
+
+	//the codecs are in the shared file, and the port (here its ConfOverrides) uses them
+	CHECK(TryBuild("KafkaProducer", "{"+inherits+", "+use+points+"}"));
+	CHECK(TryBuild("KafkaConsumer", "{"+inherits+", "+use+points+"}"));
+	//a file and its overrides: the file inherits the codecs, and the overrides pick them
+	CHECK(TryBuild("KafkaProducer", "{"+use+points+"}", "{"+inherits+"}"));
+	//without the file, there are no such codecs
+	CHECK_FALSE(TryBuild("KafkaProducer", "{"+use+points+"}"));
+	//a later layer replaces a codec of the same name, and only that one
+	CHECK(TryBuild("KafkaProducer", R"({"Codecs": {"telemetry": {"Type": "Template", "Template": "<INDEX>"}}, )"+use+points+"}", "{"+inherits+"}"));
+	CHECK_FALSE(TryBuild("KafkaProducer", R"({"Codecs": {"key": {"Type": "Nonsense"}}, )"+use+points+"}", "{"+inherits+"}"));
+	//a codec that needs a parameter that wasn't given
+	CHECK_FALSE(TryBuild("KafkaProducer", "{\"DefaultPayloadCodec\": \"telemetry\"}", "{"+inherits+"}"));
+
+	std::filesystem::remove(codecs_file);
+}
+
 TEST_CASE(SUITE("Lua translation"))
 {
 	//The Lua translation is loaded when needed from the LuaWrappers library, which is optional
-	const bool lua_available = odc::TranslationFactory::IsAvailable(odc::EventTranslationMethod::Lua);
+	const bool lua_available = odc::TranslationFactory::IsAvailable("Lua");
 	if(!lua_available)
 		WARN("The LuaWrappers library isn't available, so Lua translation is expected to fail");
 
 	const std::string conf = R"({
-		"TranslationMethod": "Lua",
-		"DefaultLua": "function serialise(event) return 'x' end function deserialise(payload) return nil end",
-		"KeyTranslationMethod": "Lua",
-		"DefaultKeyLua": "function key(event) return 'k'..event.Index end",
+		"DefaultPayloadCodec": {"Type": "Lua", "Code": "function serialise(event) return 'x' end function deserialise(payload) return nil end"},
+		"DefaultKeyCodec": {"Type": "Lua", "Code": "function key(event) return 'k'..event.Index end"},
 		"PointTranslationMap": { "Analog": [ {"Range": {"Start": 0, "Stop": 5}} ] }
 	})";
 	CHECK(TryBuild("KafkaProducer", conf) == lua_available);
 	CHECK(TryBuild("KafkaConsumer", conf) == lua_available);
 
 	//no code
-	CHECK_FALSE(TryBuild("KafkaProducer", R"({"TranslationMethod": "Lua"})"));
+	CHECK_FALSE(TryBuild("KafkaProducer", R"({"DefaultPayloadCodec": {"Type": "Lua"}})"));
 	//a missing function
-	CHECK_FALSE(TryBuild("KafkaProducer", R"({"TranslationMethod": "Lua", "DefaultLua": "function deserialise() end"})"));
+	CHECK_FALSE(TryBuild("KafkaProducer", R"({"DefaultPayloadCodec": {"Type": "Lua", "Code": "function deserialise() end"}})"));
 	//(a consumer only builds deserialisers for the points it has)
-	CHECK(TryBuild("KafkaConsumer", R"({"TranslationMethod": "Lua", "DefaultLua": "function deserialise() end", "PointTranslationMap": {"Analog": [{"Index": 1}]}})") == lua_available);
+	CHECK(TryBuild("KafkaConsumer", R"({"DefaultPayloadCodec": {"Type": "Lua", "Code": "function deserialise() end"}, "PointTranslationMap": {"Analog": [{"Index": 1}]}})") == lua_available);
 	//bad syntax
-	CHECK_FALSE(TryBuild("KafkaProducer", R"({"TranslationMethod": "Lua", "DefaultLua": "function ("})"));
+	CHECK_FALSE(TryBuild("KafkaProducer", R"({"DefaultPayloadCodec": {"Type": "Lua", "Code": "function ("}})"));
 }

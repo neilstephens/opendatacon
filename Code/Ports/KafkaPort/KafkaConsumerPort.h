@@ -29,6 +29,9 @@
 
 #include "KafkaPort.h"
 #include <kafka/KafkaConsumer.h>
+#include <opendatacon/TranslationEngine.h>
+#include <atomic>
+#include <mutex>
 
 using namespace odc;
 namespace KCC = kafka::clients::consumer;
@@ -57,7 +60,7 @@ protected:
 private:
 	std::shared_ptr<KCC::KafkaConsumer> pKafkaConsumer = nullptr;
 	std::set<kafka::Topic> mTopics;
-	bool subscribed = false;
+	std::atomic<bool> subscribed {false};
 	size_t PollBackoff_ms = 1;
 	std::shared_ptr<asio::steady_timer> pPollTimer = nullptr;
 	void BuildConsumer();
@@ -65,6 +68,12 @@ private:
 	void Subscribe();
 	void Poll(std::weak_ptr<asio::steady_timer> wTimer);
 	void ProcessRecord(const KCC::ConsumerRecord& record);
+	void PublishEvents(EventsOut&& events);
+	//records that have been fed to the codecs and not yet finished: polling backs off when there are too many
+	std::atomic<size_t> RecordsInFlight {0};
+	//the next offset to read for each partition, from the records that have been fed to the codecs (committed when partitions are revoked)
+	std::mutex FedMutex;
+	kafka::TopicPartitionOffsets FedOffsets;
 };
 
 #endif // KAFKACONSUMERPORT_H

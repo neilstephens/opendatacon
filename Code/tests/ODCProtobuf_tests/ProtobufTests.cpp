@@ -1,0 +1,284 @@
+/*
+ * ProtobufTests.cpp
+ *
+ *  Tests for the Protobuf codec. The expected bytes were made by Google's Python protobuf (see generate.sh), not by the code under test.
+ */
+
+#include "TranslationTestHelpers.h"
+#include "fixtures.h"
+#include <catch.hpp>
+
+extern "C" void RegisterProtobufCodec();
+
+using namespace odc;
+using namespace odctest;
+
+#define SUITE(name) "ProtobufTestSuite - " name
+
+namespace
+{
+const std::string DIR = ODC_PROTOBUF_TEST_DIR;
+
+std::string Bytes_(const unsigned char* data, size_t size)
+{
+	return std::string(reinterpret_cast<const char*>(data), size);
+}
+#define FIXTURE(name) Bytes_(name ## _bytes, sizeof(name ## _bytes))
+
+Json::Value Codec(const std::string& body, const std::string& message = "acme.telemetry.v1.Reading")
+{
+	return ParseJSON(R"({"Type": "Protobuf", "DescriptorSet": ")" + DIR + R"(/telemetry.desc", "Message": ")" + message + R"(", )" + body + "}");
+}
+
+//The reading that generate.sh makes
+const char* READING_ITEM = R"("Item": {
+	"point": {"site": "<POINT:Site>", "name": "<POINT:Name>"},
+	"time": "<TIMESTAMP>",
+	"quality": "<QUALITY>",
+	"seq": "<DYN:seq>",
+	"analog_value": "<PAYLOAD>",
+	"tags": ["a", "bc"],
+	"delta": -3,
+	"mode": "AUTO",
+	"raw": {"$Field": "<POINT:Raw>", "$As": "Bytes"},
+	"count": -7
+})";
+
+std::vector<uint8_t> FromHex(const std::string& hex)
+{
+	std::vector<uint8_t> out;
+	for(size_t i = 0; i + 1 < hex.size(); i += 2)
+		out.push_back(static_cast<uint8_t>(std::stoi(hex.substr(i, 2), nullptr, 16)));
+	return out;
+}
+
+struct Registered
+{
+	Registered() { RegisterProtobufCodec(); }
+} registered;
+}
+
+TEST_CASE(SUITE("A reading is the bytes that Google's library makes"))
+{
+	SerialiserHarness ser(Codec(READING_ITEM).toStyledString());
+	const auto bytes = ser.Serialise(MakeAnalog(3, 230.5), "", {
+		{"Site", "S1"}, {"Name", "Voltage"}, {"Raw", "ab"}
+	}, {
+		{"seq", Value(int64_t(5))}
+	});
+	CHECK(Hex(RawBytes(bytes) ? std::vector<uint8_t>(bytes.begin(), bytes.end()) : std::vector<uint8_t>()) == Hex(std::vector<uint8_t>(reading_bytes, reading_bytes + sizeof(reading_bytes))));
+}
+
+TEST_CASE(SUITE("A message is read, with the point found from its fields"))
+{
+	TranslationSettings s;
+	s.Codecs["pb"] = Codec(std::string(READING_ITEM) + R"(, "PointIdentities": [["Site", "Name"]])");
+	s.DefaultPayloadCodec = "pb";
+	s.DefaultChannel = "c";
+	auto ptm = ParsePTM(R"({"Analog": [{"Index": 3, "Site": "S1", "Name": "Voltage", "Raw": "ab"}]})");
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Both);
+
+	const auto message = FIXTURE(reading);
+	bool matched = false;
+	auto event = engine.Deserialise("c", nullptr, 0, RawBytes(message), message.size(), &matched);
+	INFO((engine.Errors.empty() ? std::string("no error") : engine.Errors.front()));
+	REQUIRE(event);
+	CHECK(matched);
+	CHECK(event->GetIndex() == 3);
+	CHECK(event->GetEventType() == EventType::Analog);
+	CHECK(event->GetPayload<EventType::Analog>() == 230.5);
+	CHECK(event->GetTimestamp() == TS);
+	CHECK(event->GetQuality() == QualityFlags::ONLINE);
+
+	//and back to the same bytes
+	auto out = engine.Serialise(MakeAnalog(3, 230.5), "", "", {
+		{"seq", Value(int64_t(5))}
+	});
+	CHECK(Str(out.Value) == message);
+}
+
+TEST_CASE(SUITE("Presence: an optional field that isn't set isn't written, and one that is set to zero is"))
+{
+	SerialiserHarness ser(Codec(R"("Item": {"seq": "<DYN:seq>", "quality": "<QUALITY>"})").toStyledString());
+	//quality 1 = field 3 (0x18 0x01); no seq
+	CHECK(Hex(ser.SerialiseBytes(MakeAnalog(1, 1))) == "1801");
+	//seq 0 is written (0x20 0x00): it has presence
+	CHECK(Hex(ser.SerialiseBytes(MakeAnalog(1, 1), "", {}, {
+		{"seq", Value(int64_t(0))}
+	})) == "18012000");
+}
+
+TEST_CASE(SUITE("A batch: an envelope with the events as its repeated field"))
+{
+	SerialiserHarness ser(Codec(R"("Envelope": {"batch_id": "<DYN:id>", "readings": "<ITEMS>"},
+		"Item": {"quality": "<QUALITY>", "seq": "<DYN:seq>", "analog_value": "<PAYLOAD>"})",
+		"acme.telemetry.v1.Batch").toStyledString());
+	std::vector<SerialiseContext> items;
+	items.push_back(ser.Context(MakeAnalog(1, 1.5)));
+	items.push_back(ser.Context(MakeAnalog(2, 2.5), "", {}, {
+		{"seq", Value(int64_t(0))}
+	}));
+	ser.Out.clear();
+	ser.FeedBatch(items, {
+		{"id", Value(int64_t(9))}
+	});
+	REQUIRE(ser.Out.size() == 1);
+	CHECK(Hex(ser.Out[0].Payload) == Hex(std::vector<uint8_t>(batch_bytes, batch_bytes + sizeof(batch_bytes))));
+}
+
+TEST_CASE(SUITE("Framing"))
+{
+	const std::string layout = R"("Item": {"quality": "<QUALITY>"})";
+	//the Confluent header: magic byte, the schema id (big endian) and the message indexes ([0] is a single byte)
+	{
+		SerialiserHarness ser(Codec(layout + R"(, "Framing": {"Type": "ConfluentSchemaRegistry", "SchemaId": 42})").toStyledString());
+		CHECK(Hex(ser.SerialiseBytes(MakeAnalog(1, 1))) == "00" "0000002a" "00" "1801");
+	}
+	{
+		SerialiserHarness ser(Codec(layout + R"(, "Framing": {"Type": "ConfluentSchemaRegistry", "SchemaId": 258, "MessageIndexes": [1, 2]})").toStyledString());
+		//the count (2) and the indexes, zigzag varints: 04 02 04
+		CHECK(Hex(ser.SerialiseBytes(MakeAnalog(1, 1))) == "00" "00000102" "04" "02" "04" "1801");
+	}
+	{
+		SerialiserHarness ser(Codec(layout + R"(, "Framing": {"Type": "LengthPrefix"})").toStyledString());
+		CHECK(Hex(ser.SerialiseBytes(MakeAnalog(1, 1))) == "02" "1801");
+	}
+	CHECK_THROWS_WITH(SerialiserHarness(Codec(layout + R"(, "Framing": {"Type": "ConfluentSchemaRegistry"})").toStyledString()), Catch::Contains("SchemaId"));
+	CHECK_THROWS_WITH(SerialiserHarness(Codec(layout + R"(, "Framing": {"Type": "Other"})").toStyledString()), Catch::Contains("Other"));
+}
+
+TEST_CASE(SUITE("Reading a framed message checks the header"))
+{
+	DeserialiserHarness des(Codec(R"("Item": {"quality": "<QUALITY>", "analog_value": "<PAYLOAD>"}, "Framing": {"Type": "ConfluentSchemaRegistry", "SchemaId": 42})").toStyledString());
+	KeyContext key;
+	PointIdentity id;
+	id.Type = EventType::Analog;
+	id.Index = 1;
+	key.Hint = id;
+	CHECK_NOTHROW(des.Deserialise(FromHex("00" "0000002a" "00" "1801" "29" "000000000000f83f"), key));
+	CHECK_THROWS_WITH(des.Deserialise(FromHex("01" "0000002a" "00" "1801"), key), Catch::Contains("magic"));
+	CHECK_THROWS_WITH(des.Deserialise(FromHex("00" "00000007" "00" "1801"), key), Catch::Contains("schema id"));
+	CHECK_THROWS_WITH(des.Deserialise(FromHex("00" "0000002a" "02" "02" "1801"), key), Catch::Contains("indexes"));
+	CHECK_THROWS(des.Deserialise(FromHex("00" "0000"), key));
+}
+
+TEST_CASE(SUITE("Config errors are found when the codec is made"))
+{
+	auto make = [](const std::string& body, const std::string& message = "acme.telemetry.v1.Reading"){ return SerialiserHarness(Codec(body, message).toStyledString()); };
+	CHECK_THROWS_WITH(make(R"("Item": {"nope": "<INDEX>"})"), Catch::Contains("no field 'nope'"));
+	CHECK_THROWS_WITH(make(R"("Item": {"point": {"colour": "<INDEX>"}})"), Catch::Contains("Point has no field 'colour'"));
+	CHECK_THROWS_WITH(make(R"("Item": {"quality": {"x": 1}})"), Catch::Contains("not a message field"));
+	CHECK_THROWS_WITH(make(R"("Item": {"point": ["a"]})"), Catch::Contains("isn't a repeated field"));
+	CHECK_THROWS_WITH(make(R"("Item": {"quality": "<QUALITY>"})", "acme.telemetry.v1.Nothing"), Catch::Contains("no message called"));
+	CHECK_THROWS_WITH(make(R"("Fragments": {})"), Catch::Contains("Item"));
+	CHECK_THROWS_WITH(SerialiserHarness(R"({"Type": "Protobuf", "Message": "x", "Item": {}})"), Catch::Contains("DescriptorSet"));
+	CHECK_THROWS_WITH(SerialiserHarness(R"({"Type": "Protobuf", "DescriptorSet": "/no/such/file.desc", "Message": "x", "Item": {}})"), Catch::Contains("Can't read"));
+	CHECK_THROWS_WITH(SerialiserHarness(R"({"Type": "Protobuf", "DescriptorSet": ")" + DIR + R"(/telemetry.proto", "Message": "x", "Item": {}})"), Catch::Contains("descriptor"));
+	//a field in a fragment, a case or a default is checked too
+	CHECK_THROWS_WITH(make(R"("Item": {"point": {"$Ref": "p"}}, "Fragments": {"p": {"zzz": 1}})"), Catch::Contains("zzz"));
+	CHECK_THROWS_WITH(make(R"("Item": {"$Switch": "<EVENTTYPE>", "$Cases": {"Analog": {"bad": 1}}})"), Catch::Contains("bad"));
+}
+
+TEST_CASE(SUITE("A value that doesn't fit the field is an error for that event"))
+{
+	SerialiserHarness ser(Codec(R"("Item": {"count": "<INDEX>", "quality": "<INDEX>"})").toStyledString());
+	CHECK(Hex(ser.SerialiseBytes(MakeAnalog(3, 1))) == "1803" "6003");
+	CHECK_THROWS_WITH(ser.Serialise(MakeAnalog(3000000000ULL, 1)), Catch::Contains("32 bit"));
+	//an enum by name, and a name that isn't one
+	SerialiserHarness modes(Codec(R"("Item": {"mode": "<POINT:Mode>"})").toStyledString());
+	CHECK(Hex(modes.SerialiseBytes(MakeAnalog(1, 1), "", {
+		{"Mode", "MANUAL"}
+	})) == "5002");
+	CHECK_THROWS_WITH(modes.Serialise(MakeAnalog(1, 1), "", {
+		{"Mode", "FAST"}
+	}), Catch::Contains("FAST"));
+}
+
+TEST_CASE(SUITE("A message that isn't protobuf is an error"))
+{
+	DeserialiserHarness des(Codec(R"("Item": {"quality": "<QUALITY>"})").toStyledString());
+	CHECK_THROWS(des.Deserialise(FromHex("ffffff"), KeyContext()));
+}
+
+/*********************************************************************/
+/*  Sparkplug B: the built-in codecs                                  */
+/*********************************************************************/
+
+namespace
+{
+TranslationSettings SparkplugSettings()
+{
+	TranslationSettings s;
+	ParseTranslationSettings(ParseJSON(R"({
+		"DefaultPayloadCodec": "builtin:sparkplug_b",
+		"DefaultKeyCodec": {"Codec": "builtin:sparkplug_b-topic", "Params": {"Group": "Plant1", "Node": "odc-01"}}
+	})"), s);
+	s.DefaultChannel = "spBv1.0";
+	return s;
+}
+const char* SPB_POINTS = R"({"Analog": [{"Index": 0, "Device": "RTU7", "Name": "Pump/Speed", "Alias": "10", "DataType": "Double", "DataTypeId": "10"}]})";
+}
+
+TEST_CASE(SUITE("Sparkplug B: birth and data messages for a point"))
+{
+	TestEngine engine(SparkplugSettings(), ParsePTM(SPB_POINTS), TranslationEngine::Direction::Forward);
+	REQUIRE(engine.Engine->PayloadVariants({"", 0, EventType::Analog}) == std::set<std::string>{"birth", "data", "death"});
+	const auto contains = [](const std::vector<uint8_t>& message, const unsigned char* part, size_t size)
+				    {
+					    return std::search(message.begin(), message.end(), part, part + size) != message.end();
+				    };
+
+	auto birth = engine.Serialise(MakeAnalog(0, 230.5), "", "birth", {
+		{"seq", Value(int64_t(0))}
+	});
+	CHECK(Str(birth.Key) == "spBv1.0/Plant1/DBIRTH/odc-01/RTU7");
+	CHECK(birth.Variant == "birth");
+	CHECK(contains(birth.Value, spb_birth_metric_bytes, sizeof(spb_birth_metric_bytes)));
+
+	auto data = engine.Serialise(MakeAnalog(0, 230.5), "", "data", {
+		{"seq", Value(int64_t(1))}
+	});
+	CHECK(Str(data.Key) == "spBv1.0/Plant1/DDATA/odc-01/RTU7");
+	CHECK(contains(data.Value, spb_data_metric_bytes, sizeof(spb_data_metric_bytes)));
+	CHECK(data.Value.size() < birth.Value.size());
+}
+
+TEST_CASE(SUITE("Sparkplug B: a data message from another implementation is read, with the point found by its alias"))
+{
+	//a consumer doesn't know the topics in advance (devices come and go), so the default deserialiser finds the point by its alias
+	auto settings = SparkplugSettings();
+	settings.ClashDetection = KeyClashDetection::Dynamic;
+	TestEngine engine(settings, ParsePTM(SPB_POINTS), TranslationEngine::Direction::Reverse);
+	const auto message = FIXTURE(spb_ndata);
+	bool matched = false;
+	auto event = engine.Deserialise("spBv1.0", reinterpret_cast<const uint8_t*>("spBv1.0/Plant1/DDATA/odc-01/RTU7"), 32, RawBytes(message), message.size(), &matched);
+	INFO((engine.Errors.empty() ? std::string("no error") : engine.Errors.front()));
+	REQUIRE(event);
+	CHECK(event->GetEventType() == EventType::Analog);
+	CHECK(event->GetIndex() == 0);
+	CHECK(event->GetPayload<EventType::Analog>() == 230.5);
+	CHECK(event->GetTimestamp() == TS);
+	CHECK(event->GetQuality() == QualityFlags::ONLINE);
+}
+
+TEST_CASE(SUITE("Sparkplug B: an Int32 is its bits, in the unsigned field"))
+{
+	auto s = SparkplugSettings();
+	TestEngine engine(s, ParsePTM(R"({"Counter": [{"Index": 5, "Device": "RTU7", "Name": "Count", "DataType": "Int32", "DataTypeId": "3"}]})"), TranslationEngine::Direction::Forward);
+	auto event = std::make_shared<EventInfo>(EventType::Counter, 5, "SrcPort", QualityFlags::ONLINE, TS);
+	event->SetPayload<EventType::Counter>(uint32_t(42));
+	auto birth = engine.Serialise(event, "", "birth", {
+		{"seq", Value(int64_t(0))}
+	});
+	//the metric has "name" 'Count', datatype 3 and int_value 42 (field 10 = 0x50)
+	const std::string text = Str(birth.Value);
+	CHECK(text.find("Count") != std::string::npos);
+	CHECK(text.find(std::string("\x50\x2a", 2)) != std::string::npos);
+}
+
+TEST_CASE(SUITE("Sparkplug B: a death message has no events, only its envelope"))
+{
+	TestEngine engine(SparkplugSettings(), ParsePTM(SPB_POINTS), TranslationEngine::Direction::Forward);
+	auto serialiser = engine.Engine->PayloadVariants({"", 0, EventType::Analog});
+	REQUIRE(serialiser.count("death") == 1);
+}
