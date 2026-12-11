@@ -22,6 +22,8 @@
  *
  *  The Protobuf codec: the layouts of the structured codecs, written as protobuf messages that are described by a descriptor set.
  *  The schema is read at run time by upb, so there is no generated code.
+ *
+ *  Author: Neil Stephens
  */
 
 #include "SparkplugBDescriptor.h"

@@ -19,6 +19,8 @@
  */
 /*
  * Translation.cpp
+ *
+ *  Author: Neil Stephens
  */
 
 #include "Codecs.h"

@@ -18,6 +18,11 @@
  *	limitations under the License.
  */
 /*
+ * LuaTranslation.cpp
+ *
+ *  Author: Neil Stephens
+ */
+/*
  *  LuaTranslation.cpp
  */
 

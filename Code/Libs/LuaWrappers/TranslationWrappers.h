@@ -18,6 +18,11 @@
  *	limitations under the License.
  */
 /*
+ * TranslationWrappers.h
+ *
+ *  Author: Neil Stephens
+ */
+/*
  *  TranslationWrappers.h
  *
  *  Both functions take the same trailing arguments, and raise a Lua error (rather than returning nil)

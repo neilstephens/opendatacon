@@ -23,6 +23,8 @@
  *  A layout is the shape of a message. It's compiled from the codec's JSON when the codec is made, then walked
  *  for each event (to write a message) or each message (to read events). The structured codecs (JSON, CBOR,
  *  Protobuf) share it: they only differ in how the data tree that a layout makes is encoded and decoded.
+ *
+ *  Author: Neil Stephens
  */
 
 #ifndef ODC_LAYOUT_H

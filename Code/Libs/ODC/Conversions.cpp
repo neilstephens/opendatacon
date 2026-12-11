@@ -21,6 +21,8 @@
  * Conversions.cpp
  *
  *  The global registry of named conversions, and the built-in ones.
+ *
+ *  Author: Neil Stephens
  */
 
 #include <opendatacon/FieldModel.h>

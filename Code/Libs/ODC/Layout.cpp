@@ -21,6 +21,8 @@
  * Layout.cpp
  *
  *  Compiling, writing and reading layouts, and making events from what was read.
+ *
+ *  Author: Neil Stephens
  */
 
 #include <opendatacon/Layout.h>

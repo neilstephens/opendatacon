@@ -19,6 +19,8 @@
  */
 /*
  * FieldModel.cpp
+ *
+ *  Author: Neil Stephens
  */
 
 #include <opendatacon/FieldModel.h>
