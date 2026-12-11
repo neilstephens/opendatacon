@@ -40,6 +40,7 @@
 
 DNP3MasterPort::~DNP3MasterPort()
 {
+	pCommandBatcher.reset();
 	if(pMaster)
 	{
 		pMaster->Shutdown();
@@ -99,6 +100,9 @@ void DNP3MasterPort::Disable()
 	if(!enabled)
 		return;
 	enabled = false;
+
+	if(pCommandBatcher)
+		pCommandBatcher->Cancel();
 
 	pCommsRideThroughTimer->StopHeartBeat();
 	pCommsRideThroughTimer->Resume();
@@ -604,6 +608,79 @@ void DNP3MasterPort::Build()
 		pMaster->AddClassScan(opendnp3::ClassField(opendnp3::PointClass::Class2), opendnp3::TimeDuration::Milliseconds(pConf->pPointConf->EventClass2ScanRatems),ISOEHandle);
 	if(pConf->pPointConf->EventClass3ScanRatems > 0)
 		pMaster->AddClassScan(opendnp3::ClassField(opendnp3::PointClass::Class3), opendnp3::TimeDuration::Milliseconds(pConf->pPointConf->EventClass3ScanRatems),ISOEHandle);
+
+	if(pConf->pPointConf->MaxCommandBatchPeriodms > 0 && pConf->pPointConf->MaxCommandBatchCount > 0)
+	{
+		CheckCommandBatchLimits();
+		pCommandBatcher = std::make_shared<BatchCommandBuilder>(pMaster,
+			pConf->pPointConf->MaxCommandBatchPeriodms,
+			pConf->pPointConf->MaxCommandBatchCount,
+			pConf->pPointConf->CommandBatchResponseWeight);
+	}
+}
+
+// Warn if a full command batch is likely to be rejected or truncated
+void DNP3MasterPort::CheckCommandBatchLimits()
+{
+	auto pConf = static_cast<DNP3PortConf*>(this->pConf.get());
+	const auto batchCount = pConf->pPointConf->MaxCommandBatchCount;
+
+	// A batch is a single type, so the largest configured type sets the limit
+	size_t objSize = 0;
+	std::string objType;
+	auto consider = [&](size_t size, const char* type)
+			    {
+				    if(size > objSize)
+				    {
+					    objSize = size;
+					    objType = type;
+				    }
+			    };
+	if(!pConf->pPointConf->ControlIndexes.empty())
+		consider(CommandObjectSize<opendnp3::ControlRelayOutputBlock>::value, "CROB");
+	for(auto index : pConf->pPointConf->AnalogControlIndexes)
+	{
+		auto it = pConf->pPointConf->AnalogControlTypes.find(index);
+		auto type = (it == pConf->pPointConf->AnalogControlTypes.end()) ? EventType::BeforeRange : it->second;
+		switch(type)
+		{
+			case EventType::AnalogOutputInt16:
+				consider(CommandObjectSize<opendnp3::AnalogOutputInt16>::value, "AnalogOutputInt16");
+				break;
+			case EventType::AnalogOutputInt32:
+				consider(CommandObjectSize<opendnp3::AnalogOutputInt32>::value, "AnalogOutputInt32");
+				break;
+			case EventType::AnalogOutputFloat32:
+				consider(CommandObjectSize<opendnp3::AnalogOutputFloat32>::value, "AnalogOutputFloat32");
+				break;
+			default: //passed through as received, so could be any type
+				consider(CommandObjectSize<opendnp3::AnalogOutputDouble64>::value, "AnalogOutputDouble64");
+				break;
+		}
+	}
+	if(objSize == 0)
+	{
+		Log.Warn("{}: Command batching is enabled, but no controls are configured.", Name);
+		return;
+	}
+
+	const auto maxPerFrag = MaxCommandsPerFragment(pConf->pPointConf->MaxTxFragSize, objSize);
+	if(batchCount > maxPerFrag)
+		Log.Warn("{}: MaxCommandBatchCount ({}) exceeds the {} {} commands that fit in a fragment of MaxTxFragSize ({}). Large batches will fail.",
+			Name, batchCount, maxPerFrag, objType, pConf->pPointConf->MaxTxFragSize);
+
+	if(batchCount > pConf->pPointConf->MaxControlsPerRequest)
+		Log.Warn("{}: MaxCommandBatchCount ({}) exceeds MaxControlsPerRequest ({}). The outstation may reject excess controls with TOO_MANY_OPS. Set MaxControlsPerRequest to the outstation's limit.",
+			Name, batchCount, pConf->pPointConf->MaxControlsPerRequest);
+}
+
+template<typename T>
+void DNP3MasterPort::DoDirectOperate(const T& command, uint16_t index, const opendnp3::CommandResultCallbackT& DNP3Callback, const SharedStatusCallback_t& pStatusCallback)
+{
+	if(pCommandBatcher)
+		pCommandBatcher->DirectOperate(command, index, [pStatusCallback](CommandStatus status){ (*pStatusCallback)(status); });
+	else
+		pMaster->DirectOperate(command, index, DNP3Callback);
 }
 
 // Called by OpenDNP3 Thread Pool
@@ -766,7 +843,7 @@ void DNP3MasterPort::Event(std::shared_ptr<const EventInfo> event, const std::st
 
 				auto lCommand = FromODC<opendnp3::ControlRelayOutputBlock>(event);
 				DoOverrideControlCode(lCommand);
-				this->pMaster->DirectOperate(lCommand, index, DNP3Callback);
+				DoDirectOperate(lCommand, index, DNP3Callback, pStatusCallback);
 				return;
 			}
 			Log.Warn("{}: CROB Control sent to invalid DNP3 index: {}", Name, index);
@@ -794,16 +871,16 @@ void DNP3MasterPort::Event(std::shared_ptr<const EventInfo> event, const std::st
 					switch(new_event_type)
 					{
 						case EventType::AnalogOutputInt16:
-							this->pMaster->DirectOperate(FromODC<EventType::AnalogOutputInt16>(newevent), index, DNP3Callback);
+							DoDirectOperate(FromODC<EventType::AnalogOutputInt16>(newevent), index, DNP3Callback, pStatusCallback);
 							break;
 						case EventType::AnalogOutputInt32:
-							this->pMaster->DirectOperate(FromODC<EventType::AnalogOutputInt32>(newevent), index, DNP3Callback);
+							DoDirectOperate(FromODC<EventType::AnalogOutputInt32>(newevent), index, DNP3Callback, pStatusCallback);
 							break;
 						case EventType::AnalogOutputFloat32:
-							this->pMaster->DirectOperate(FromODC<EventType::AnalogOutputFloat32>(newevent), index, DNP3Callback);
+							DoDirectOperate(FromODC<EventType::AnalogOutputFloat32>(newevent), index, DNP3Callback, pStatusCallback);
 							break;
 						case EventType::AnalogOutputDouble64:
-							this->pMaster->DirectOperate(FromODC<EventType::AnalogOutputDouble64>(newevent), index, DNP3Callback);
+							DoDirectOperate(FromODC<EventType::AnalogOutputDouble64>(newevent), index, DNP3Callback, pStatusCallback);
 							break;
 						default:
 							(*pStatusCallback)(CommandStatus::NOT_SUPPORTED);

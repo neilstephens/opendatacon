@@ -108,6 +108,9 @@ DNP3PointConf::DNP3PointConf(const std::string& FileName, const Json::Value& Con
 	EventClass3ScanRatems(1000),
 	OverrideControlCode(std::pair<opendnp3::OperationType, opendnp3::TripCloseCode>(opendnp3::OperationType::Undefined, opendnp3::TripCloseCode::NUL)),
 	DoAssignClassOnStartup(false),
+	MaxCommandBatchCount(0),
+	MaxCommandBatchPeriodms(0),
+	CommandBatchResponseWeight(0.1),
 	// Outstation configuration
 	MaxControlsPerRequest(16),
 	MaxTxFragSize(2048),
@@ -278,6 +281,18 @@ void DNP3PointConf::ProcessElements(const Json::Value& JSONRoot)
 	}
 
 	// Master Station configuration
+	if (JSONRoot.isMember("MaxCommandBatchCount"))
+		MaxCommandBatchCount = JSONRoot["MaxCommandBatchCount"].asUInt();
+	if (JSONRoot.isMember("MaxCommandBatchPeriodms"))
+		MaxCommandBatchPeriodms = JSONRoot["MaxCommandBatchPeriodms"].asUInt();
+	if (JSONRoot.isMember("CommandBatchResponseWeight"))
+	{
+		double val = JSONRoot["CommandBatchResponseWeight"].asDouble();
+		if(val < 0.0 || val > 1.0)
+			Log.Error("CommandBatchResponseWeight should be between 0.0 and 1.0, got {}", val);
+		else
+			CommandBatchResponseWeight = val;
+	}
 	if (JSONRoot.isMember("MasterResponseTimeoutms"))
 		MasterResponseTimeoutms = JSONRoot["MasterResponseTimeoutms"].asUInt();
 	if (JSONRoot.isMember("MasterRespondTimeSync"))

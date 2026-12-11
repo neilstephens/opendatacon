@@ -680,6 +680,9 @@ A DNP3 port is configured by setting the "Type" of a port to either "DNP3Master"
 | DoAssignClassOnStartup | boolean | If true, the master performs an AssignClass task on startup. | No | false
 | OverrideControlCode | opendnp3 ControlCode | Overrides the control code sent by an upstream master station. | No | Undefined
 | CommsPoint | JSON object | JSON object containing the point index and fail value | No | empty
+| MaxCommandBatchCount | number | Maximum number of commands sent in one direct operate request. Batching is enabled when this and MaxCommandBatchPeriodms are both non-zero. Saves round trips when commands arrive in bursts on high latency links. A batch only holds one command type and one command per point, so a type change or a repeated point sends the batch early. A warning is logged at startup if this is more than fit in MaxTxFragSize, or more than MaxControlsPerRequest (set that to the outstation's limit). | No | 0 |
+| MaxCommandBatchPeriodms | number | Maximum time commands are held to batch them. The actual hold time adapts to the command arrival rate, so isolated commands aren't delayed. | No | 0 |
+| CommandBatchResponseWeight | number (0.0 - 1.0) | Smoothing weight for the arrival rate used to adapt the batch period. Higher reacts faster. | No | 0.1 |
 
 
 ##### DNP3 Outstation

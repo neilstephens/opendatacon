@@ -1,5 +1,12 @@
 # opendatacon version 1.12.0
 
+## Unreleased
+  * DNP3MasterPort: optional command batching — bursts of controls are sent as a single direct operate request
+    * Saves round trips on high latency links (e.g. loading a schedule over cellular)
+    * Batch period adapts to command rate, like the outstation update batching
+    * Configured with `MaxCommandBatchCount`, `MaxCommandBatchPeriodms` and `CommandBatchResponseWeight` (off by default)
+    * Warns at startup if the batch size could exceed the fragment size or `MaxControlsPerRequest`
+
 ## 1.12.0
   * New ICCPPort for IEC 60870-6 TASE.2
     * Client, server and peer roles

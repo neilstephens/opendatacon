@@ -126,6 +126,9 @@ public:
 
 	std::pair<opendnp3::OperationType,opendnp3::TripCloseCode> OverrideControlCode;
 	bool DoAssignClassOnStartup;
+	size_t MaxCommandBatchCount;
+	size_t MaxCommandBatchPeriodms;
+	double CommandBatchResponseWeight;
 
 	// Outstation configuration
 	uint8_t MaxControlsPerRequest;

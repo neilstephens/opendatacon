@@ -24,6 +24,7 @@
 #include "../ThreadPool.h"
 #include "opendatacon/IOTypes.h"
 #include "json/json.h"
+#include <atomic>
 #include <catch.hpp>
 #include <cmath>
 #include <cstddef>
@@ -45,7 +46,7 @@ constexpr size_t demand_stale_time = 1000;
 
 constexpr const char* AnaOutTypes[] = {"AnalogOutputInt16", "AnalogOutputInt32", "AnalogOutputFloat32", "AnalogOutputDouble64"};
 
-std::pair<std::shared_ptr<DataPort>,std::shared_ptr<DataPort>> MakePorts(const module_ptr portlib, const std::string& OutstationServerType = "PERSISTENT", const std::string& MasterServerType = "PERSISTENT", bool RideThroughDemandPause = true, size_t IntegrityScanRatems = 0, size_t FreezeScanRatems = 0)
+std::pair<std::shared_ptr<DataPort>,std::shared_ptr<DataPort>> MakePorts(const module_ptr portlib, const std::string& OutstationServerType = "PERSISTENT", const std::string& MasterServerType = "PERSISTENT", bool RideThroughDemandPause = true, size_t IntegrityScanRatems = 0, size_t FreezeScanRatems = 0, const Json::Value& ExtraConf = Json::objectValue)
 {
 	//make a config
 	Json::Value conf = Json::objectValue;
@@ -88,6 +89,9 @@ std::pair<std::shared_ptr<DataPort>,std::shared_ptr<DataPort>> MakePorts(const m
 	conf["CommsPoint"]["RideThroughTimems"] = Json::UInt(comms_ride_time_ms);
 	conf["CommsPoint"]["RideThroughDemandPause"] = RideThroughDemandPause;
 	conf["CommsPoint"]["StaleTimems"] = Json::UInt(demand_stale_time);
+
+	for(const auto& key : ExtraConf.getMemberNames())
+		conf[key] = ExtraConf[key];
 
 	//make an outstation port
 	conf["ServerType"] = OutstationServerType;
@@ -592,6 +596,66 @@ TEST_CASE(SUITE("BinaryControls"))
 		MPUT->Disable();
 	}
 	//Unload the library
+	UnLoadModule(portlib);
+	TestTearDown();
+}
+
+TEST_CASE(SUITE("BinaryControls - batched"))
+{
+	TestSetup();
+	auto portlib = LoadModule(GetLibFileName("DNP3Port"));
+	REQUIRE(portlib);
+	{
+		Json::Value batch_conf;
+		batch_conf["MaxCommandBatchCount"] = 16;
+		batch_conf["MaxCommandBatchPeriodms"] = 100;
+		auto [OPUT, MPUT] = MakePorts(portlib, "PERSISTENT", "PERSISTENT", true, 0, 0, batch_conf);
+		ThreadPool thread_pool(1);
+		OPUT->Enable();
+		MPUT->Enable();
+		CHECK(WaitForLink(MPUT,"Port enabled - link down","Port enabled - link up (unreset)"));
+
+		auto num_success = std::make_shared<std::atomic_size_t>(0);
+		auto num_results = std::make_shared<std::atomic_size_t>(0);
+		auto cb = std::make_shared<std::function<void (CommandStatus status)>>([num_success,num_results](CommandStatus status)
+			{
+				if(status == CommandStatus::SUCCESS)
+					(*num_success)++;
+				(*num_results)++;
+			});
+
+		//send a burst, including some repeats of the same point
+		std::vector<typename EventTypePayload<odc::EventType::ControlRelayOutputBlock>::type> values(num_indexes);
+		size_t num_sent = 0;
+		for(size_t repeat = 0; repeat < 2; ++repeat)
+		{
+			for(size_t idx = 0; idx < num_indexes; ++idx)
+			{
+				if(repeat && idx%3)
+					continue;
+				values[idx].count = rand()%256;
+				auto event = std::make_shared<odc::EventInfo>(odc::EventType::ControlRelayOutputBlock, idx);
+				event->SetPayload<odc::EventType::ControlRelayOutputBlock>(EventTypePayload<odc::EventType::ControlRelayOutputBlock>::type(values[idx]));
+				MPUT->Event(event, "Test", cb);
+				num_sent++;
+			}
+		}
+		CheckPointDB<odc::EventType::ControlRelayOutputBlock>(OPUT, values);
+
+		size_t count = 0;
+		while(*num_results < num_sent && count++ < test_timeout_ms)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		CHECK(*num_results == num_sent);
+		CHECK(*num_success == num_sent);
+
+		//batching should take far fewer requests than commands
+		auto num_requests = MPUT->GetStatistics()["transport"]["numTransportTx"].asUInt();
+		CAPTURE(num_requests, num_sent);
+		CHECK(num_requests < num_sent/2);
+
+		OPUT->Disable();
+		MPUT->Disable();
+	}
 	UnLoadModule(portlib);
 	TestTearDown();
 }

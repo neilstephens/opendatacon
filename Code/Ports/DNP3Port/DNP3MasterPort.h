@@ -29,6 +29,7 @@
 #include "DNP3Port.h"
 #include "DNP3PortConf.h"
 #include "CommsRideThroughTimer.h"
+#include "BatchCommandBuilder.h"
 #include "Log.h"
 #include <opendnp3/master/ISOEHandler.h>
 #include <opendnp3/master/IMasterApplication.h>
@@ -132,6 +133,7 @@ private:
 	std::shared_ptr<asio::steady_timer> pFreezeTimer;
 
 	std::shared_ptr<CommsRideThroughTimer> pCommsRideThroughTimer;
+	std::shared_ptr<BatchCommandBuilder> pCommandBatcher;
 
 	void UpdateCommsPoint(bool isFailed);
 	void RePublishEvents();
@@ -147,6 +149,9 @@ private:
 	void StopPeriodicEnableUnsol();
 	void StartPeriodicFreeze();
 	void StopPeriodicFreeze();
+	void CheckCommandBatchLimits();
+	template<typename T>
+	void DoDirectOperate(const T& command, uint16_t index, const opendnp3::CommandResultCallbackT& DNP3Callback, const SharedStatusCallback_t& pStatusCallback);
 	template<typename T>
 	inline void DoOverrideControlCode(T& arCommand){}
 	void PortUp();
