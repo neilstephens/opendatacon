@@ -123,6 +123,7 @@ set(CONSOLEUI OFF CACHE BOOL "Build the console user interface")
 # other options off-by-default that you can enable
 option(WERROR "Set all warnings to errors" OFF)
 option(COVERAGE "Builds the libraries with coverage info for gcov" OFF)
+option(TRANSLATION_BENCH "Build the Translation_bench benchmark (needs TESTS; not cross platform, not part of FULL)" OFF)
 
 if(FULL)
 	set(TESTS ON CACHE BOOL "Build tests" FORCE)
