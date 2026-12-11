@@ -1,0 +1,142 @@
+--- a/php-upb.h	2026-12-12 10:13:12.647302103 +1100
++++ b/php-upb.h	2026-12-12 10:13:12.650442583 +1100
+@@ -1,3 +1,4 @@
++// *INDENT-OFF*
+ /* Amalgamated source file */
+ 
+ /*
+@@ -16219,7 +16220,8 @@
+ static int32_t upb_Atomic_LoadMsc32(int32_t volatile* addr) {
+   // Compare exchange with an unlikely value reduces the risk of a spurious
+   // (but harmless) store
+-  return _InterlockedCompareExchange(addr, 0xDEADC0DE, 0xDEADC0DE);
++  return (int32_t)_InterlockedCompareExchange((long volatile*)addr, (long)0xDEADC0DE,
++                                        (long)0xDEADC0DE);
+ }
+ 
+ #pragma intrinsic(_InterlockedCompareExchange)
+@@ -16227,7 +16229,8 @@
+                                              int32_t* expected,
+                                              int32_t desired) {
+   int32_t expect_val = *expected;
+-  int32_t actual_val = _InterlockedCompareExchange(addr, desired, expect_val);
++  int32_t actual_val = (int32_t)_InterlockedCompareExchange((long volatile*)addr, (long)desired,
++                                          (long)expect_val);
+   if (expect_val != actual_val) {
+     *expected = actual_val;
+     return false;
+@@ -16242,8 +16245,9 @@
+ static uintptr_t upb_Atomic_LoadMsc64(uint64_t volatile* addr) {
+   // Compare exchange with an unlikely value reduces the risk of a spurious
+   // (but harmless) store
+-  return _InterlockedCompareExchange64(addr, 0xDEADC0DEBAADF00D,
+-                                       0xDEADC0DEBAADF00D);
++  return (uintptr_t)_InterlockedCompareExchange64((__int64 volatile*)addr,
++                                                (__int64)0xDEADC0DEBAADF00D,
++                                                (__int64)0xDEADC0DEBAADF00D);
+ }
+ 
+ #pragma intrinsic(_InterlockedCompareExchange64)
+@@ -16252,7 +16256,9 @@
+                                              uint64_t desired) {
+   uint64_t expect_val = *expected;
+   uint64_t actual_val =
+-      _InterlockedCompareExchange64(addr, desired, expect_val);
++      (uint64_t)_InterlockedCompareExchange64((__int64 volatile*)addr,
++                                               (__int64)desired,
++                                               (__int64)expect_val);
+   if (expect_val != actual_val) {
+     *expected = actual_val;
+     return false;
+@@ -16314,9 +16320,9 @@
+ UPB_INLINE void _upb_Atomic_StoreP(void volatile* addr, uint64_t val,
+                                    size_t size) {
+   if (size == sizeof(int32_t)) {
+-    (void)_InterlockedExchange((int32_t volatile*)addr, (int32_t)val);
++    (void)_InterlockedExchange((long volatile*)addr, (long)val);
+   } else {
+-    (void)_InterlockedExchange64((uint64_t volatile*)addr, val);
++    (void)_InterlockedExchange64((__int64 volatile*)addr, (__int64)val);
+   }
+ }
+ 
+@@ -16337,9 +16343,9 @@
+ UPB_INLINE int64_t _upb_Atomic_ExchangeP(void volatile* addr, uint64_t val,
+                                          size_t size) {
+   if (size == sizeof(int32_t)) {
+-    return (int64_t)_InterlockedExchange((int32_t volatile*)addr, (int32_t)val);
++    return (int64_t)_InterlockedExchange((long volatile*)addr, (long)val);
+   } else {
+-    return (int64_t)_InterlockedExchange64((uint64_t volatile*)addr, val);
++    return (int64_t)_InterlockedExchange64((__int64 volatile*)addr, (__int64)val);
+   }
+ }
+ 
+@@ -16374,7 +16380,7 @@
+ #else  // 32 bit pointers
+ #pragma intrinsic(_InterlockedExchange)
+ #define upb_Atomic_Store(addr, val, order) \
+-  (void)_InterlockedExchange((uint32_t volatile*)addr, (uint32_t)val)
++  (void)_InterlockedExchange((long volatile*)addr, (long)val)
+ 
+ // If _Generic is available, use it to avoid emitting 'uintptr_t' differs in
+ // levels of indirection from 'void *'
+@@ -16384,7 +16390,7 @@
+       UPB_ATOMIC(uintptr_t)*: (uintptr_t)upb_Atomic_LoadMsc32(               \
+                (uint32_t volatile*)(addr)),                                  \
+       UPB_ATOMIC(int32_t)*: upb_Atomic_LoadMsc32((int32_t volatile*)(addr)), \
+-      default: (void*)upb_Atomic_LoadMsc32((uint32_t volatile*)(addr)))
++      default: (void*)upb_Atomic_LoadMsc32((int32_t volatile*)(addr)))
+ 
+ #define upb_Atomic_Exchange(addr, val, order)                                  \
+   _Generic(addr,                                                               \
+@@ -16394,21 +16400,21 @@
+                                            (uint32_t)val))
+ #else
+ #define upb_Atomic_Load(addr, order) \
+-  (void*)upb_Atomic_LoadMsc32((uint32_t volatile*)(addr))
++  (void*)upb_Atomic_LoadMsc32((int32_t volatile*)(addr))
+ 
+ #define upb_Atomic_Exchange(addr, val, order) \
+-  (void*)_InterlockedExchange((uint32_t volatile*)addr, (uint32_t)val)
++  (void*)_InterlockedExchange((long volatile*)addr, (long)val)
+ #endif
+ 
+ #define upb_Atomic_CompareExchangeStrong(addr, expected, desired,      \
+                                          success_order, failure_order) \
+-  upb_Atomic_CompareExchangeMscP32((uint32_t volatile*)addr,           \
+-                                   (uint32_t*)expected, (uint32_t)desired)
++  upb_Atomic_CompareExchangeMscP32((int32_t volatile*)addr,            \
++                                   (int32_t*)expected, (int32_t)desired)
+ 
+ #define upb_Atomic_CompareExchangeWeak(addr, expected, desired, success_order, \
+                                        failure_order)                          \
+-  upb_Atomic_CompareExchangeMscP32((uint32_t volatile*)addr,                   \
+-                                   (uint32_t*)expected, (uint32_t)desired)
++  upb_Atomic_CompareExchangeMscP32((int32_t volatile*)addr,                    \
++                                   (int32_t*)expected, (int32_t)desired)
+ #endif
+ 
+ #pragma intrinsic(_InterlockedExchangeAdd)
+@@ -16427,12 +16433,12 @@
+ #else
+ #define upb_Atomic_Add(addr, val, order)                                \
+   sizeof(*addr) == sizeof(int32_t)                                      \
+-      ? _InterlockedExchangeAdd((uint32_t volatile*)addr, (int32_t)val) \
+-      : _InterlockedExchangeAdd64((uint64_t volatile*)addr, (int64_t)val)
++      ? _InterlockedExchangeAdd((long volatile*)addr, (long)val) \
++      : _InterlockedExchangeAdd64((__int64 volatile*)addr, (__int64)val)
+ #define upb_Atomic_Sub(addr, val, order)                                 \
+   sizeof(*addr) == sizeof(int32_t)                                       \
+-      ? _InterlockedExchangeAdd((uint32_t volatile*)addr, -(int32_t)val) \
+-      : _InterlockedExchangeAdd64((uint64_t volatile*)addr, -(int64_t)val)
++      ? _InterlockedExchangeAdd((long volatile*)addr, -(long)val) \
++      : _InterlockedExchangeAdd64((__int64 volatile*)addr, -(__int64)val)
+ #endif
+ 
+ #else  // No atomics
+@@ -19434,3 +19440,4 @@
+ #undef _UPB_STRINGIFY
+ #undef _UPB_STRINGIFY2
+ #undef UPB_CONSTRUCTOR
++// *INDENT-ON*
