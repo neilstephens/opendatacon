@@ -18,6 +18,11 @@
  *	limitations under the License.
  */
 /*
+ * Translation.h
+ *
+ *  Author: Neil Stephens
+ */
+/*
  *  Translation.h
  *
  *  The Lua codec type of libODC translation, and conversions written in Lua.

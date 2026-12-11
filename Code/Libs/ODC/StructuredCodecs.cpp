@@ -22,6 +22,8 @@
  *
  *  The JSON and CBOR codecs. A layout makes a tree of data, which is encoded as JSON or CBOR, and a message is
  *  decoded to a tree and matched against the layout (see Layout.h).
+ *
+ *  Author: Neil Stephens
  */
 
 #include "Codecs.h"

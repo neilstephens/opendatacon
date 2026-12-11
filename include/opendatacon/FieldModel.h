@@ -24,6 +24,8 @@
  *  that name them (<INDEX>, <PAYLOAD:part>, <POINT:name>, ...), conversions between types (named, and global
  *  like codec types), and the parts of composite payloads and of quality flags.
  *  See Design/PayloadSerialisation/TranslationConfig_v2.md.
+ *
+ *  Author: Neil Stephens
  */
 
 #ifndef ODC_FIELDMODEL_H

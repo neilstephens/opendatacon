@@ -17,6 +17,11 @@
  *	See the License for the specific language governing permissions and
  *	limitations under the License.
  */
+/*
+ * C_API_tests.cpp
+ *
+ *  Author: Neil Stephens
+ */
 
 #include <catch.hpp>
 

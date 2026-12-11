@@ -22,6 +22,8 @@
  *
  *  Conversions written in Lua: a script calls odc.register_conversion{Name=, Compile=, Write=, Read=}.
  *  A conversion is pure: each thread that runs one has its own Lua state, loaded from the script when it's first needed.
+ *
+ *  Author: Neil Stephens
  */
 
 #include <Lua/Wrappers.h>

@@ -32,6 +32,8 @@
  *
  *  Keys are static by default: a point's key is generated once from its identity, cached, and hashed for the
  *  reverse lookup. KeyClashDetection::Dynamic relaxes this.
+ *
+ *  Author: Neil Stephens
  */
 
 #ifndef ODC_TRANSLATIONENGINE_H
