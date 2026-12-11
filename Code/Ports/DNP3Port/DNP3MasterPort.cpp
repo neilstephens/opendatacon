@@ -819,7 +819,10 @@ void DNP3MasterPort::Event(std::shared_ptr<const EventInfo> event, const std::st
 					  switch (response.summary)
 					  {
 						  case opendnp3::TaskCompletion::SUCCESS:
-							  status = CommandStatus::SUCCESS;
+							  response.ForeachItem([&](const opendnp3::CommandPointResult& point)
+								  {
+									  status = static_cast<odc::CommandStatus>(point.status);
+								  });
 							  break;
 						  case opendnp3::TaskCompletion::FAILURE_RESPONSE_TIMEOUT:
 							  status = CommandStatus::TIMEOUT;
