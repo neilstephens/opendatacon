@@ -201,7 +201,7 @@ func goTimeStr(options *DateTimeOptionsConfig) (string, error) {
 
 	now := C.odc_ms_since_epoch()
 	var buf [256]C.char
-	if C.odc_ms_since_epoch_to_datetime_ex(now, zone, format, style, ambiguous,
+	if C.odc_ms_since_epoch_to_datetime(now, zone, format, style, ambiguous,
 		&buf[0], C.size_t(len(buf))) != 0 {
 		return "", fmt.Errorf("host extended datetime formatting failed")
 	}

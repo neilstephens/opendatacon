@@ -62,7 +62,7 @@ struct mock_port_state
 
 const char* odc_c_api_version(void)
 {
-	return "1.0";
+	return "2.0";
 }
 
 const char* odc_module_version(void)

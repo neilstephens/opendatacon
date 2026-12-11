@@ -945,7 +945,7 @@ A port config that reuses it:
 { "Inherits": ["shared-datetime.json"] }
 ```
 
-Per-port options are used for `GetCurrentState()` timestamps in DNP3, JSON, ICCP and SimPort, and GoModbusServer state snapshots; FileTransfer filename and persisted file-modification timestamps; and Kafka translation timestamps. If a port config also defines `DateTimeOptions`, that port's object takes precedence over the inherited object. Existing translation `DateTimeFormat`/`DateTimeIsUTC` and FileTransfer `Filename.Date.Format` behavior remains available when no applicable `DateTimeOptions` is configured. If no options are configured, legacy behavior is unchanged. There is no dataconcentrator-wide datetime default.
+Per-port options are used for `GetCurrentState()` timestamps in DNP3, JSON, ICCP and SimPort, and GoModbusServer state snapshots; FileTransfer filename and persisted file-modification timestamps; and Kafka translation timestamps. If a port config also defines `DateTimeOptions`, that port's object takes precedence over the inherited object. FileTransfer `Filename.Date.Format` behavior remains available when no applicable `DateTimeOptions` is configured. Translation (Kafka) timestamps are RFC 3339 in UTC unless `DateTimeOptions` says otherwise. If no options are configured, legacy behavior is unchanged. There is no dataconcentrator-wide datetime default.
 
 Log timestamps are configured separately with each sink's `UTC`/`LOCAL` selector (`LogUTC` and `ConsoleUTC` for the built-in file and console sinks); defaults remain host-local time. Log `Format` remains a spdlog pattern, not a `DateTimeOptions.Format` pattern.
 
@@ -959,7 +959,7 @@ local ms = odc.msSinceEpoch(text, {zone = "Australia/Sydney"})
 local utc = odc.msSinceEpochToDateTime(ms, nil, true)
 ```
 
-Lua returns `nil` on errors. The C API `ms_since_epoch_to_datetime_ex` and `datetime_to_ms_since_epoch_ex` return 0 on success and -1 on failure. Initialize options with `C_DATETIME_OPTIONS_INIT`; NULL options select the defaults.
+Lua returns `nil` on errors. The C API `ms_since_epoch_to_datetime` and `datetime_to_ms_since_epoch` return 0 on success and -1 on failure. Initialize options with `C_DATETIME_OPTIONS_INIT`; NULL options select the defaults.
 
 ## C++ API
 

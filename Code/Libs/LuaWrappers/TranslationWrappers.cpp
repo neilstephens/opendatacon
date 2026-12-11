@@ -23,8 +23,9 @@
 
 #include "TranslationWrappers.h"
 #include "IOTypeWrappers.h"
-#include <opendatacon/TemplateTranslation.h>
-#include <opendatacon/CBORTranslation.h>
+#include <opendatacon/Translation.h>
+#include <memory>
+#include <sstream>
 #include <string>
 
 namespace
@@ -71,17 +72,31 @@ bool Translate(lua_State* const L, Kind kind, std::string& err)
 		const char* sender = luaL_optstring(L, 3, "");
 		auto extra = ExtraFieldsFromLua(L, 4);
 
+		Json::Value def(Json::objectValue);
 		if(kind == Kind::Template)
 		{
-			auto str = odc::TemplateSerialiser::Fill(std::string(spec, spec_len), event, sender, extra, pConf->GetDateTimeOptions(), pConf->OctetStringFormat);
-			lua_pushlstring(L, str.data(), str.size());
+			def["Type"] = "Template";
+			def["Template"] = std::string(spec, spec_len);
 		}
 		else
 		{
-			odc::CBORSerialiser ser(std::string(spec, spec_len), *pConf);
-			auto bytes = ser.Serialise(event, sender, extra);
-			lua_pushlstring(L, reinterpret_cast<const char*>(bytes.data()), bytes.size());
+			def["Type"] = "CBOR";
+			Json::CharReaderBuilder builder;
+			std::string errs;
+			std::istringstream ss(std::string(spec, spec_len));
+			if(!Json::parseFromStream(builder, ss, &def["Item"], &errs))
+				throw odc::TranslationError("The CBOR layout isn't valid JSON: " + errs);
 		}
+		odc::CodecEnv env;
+		env.Config = *pConf;
+		env.Origin = "odc translation wrapper";
+		auto pSer = odc::TranslationFactory::CreateSerialiser(def, env);
+		odc::SerialiseContext ctx;
+		ctx.Event = event;
+		ctx.SenderName = sender;
+		ctx.PointFields = pSer->TypePointFields(extra);
+		auto bytes = pSer->SerialiseNow(ctx);
+		lua_pushlstring(L, reinterpret_cast<const char*>(bytes.data()), bytes.size());
 		return true;
 	}
 	catch(const std::exception& e)

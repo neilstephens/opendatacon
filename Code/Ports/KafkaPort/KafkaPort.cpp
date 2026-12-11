@@ -148,6 +148,8 @@ void KafkaPort::ProcessElements(const Json::Value& JSONRoot)
 	{
 		pConf->SharedKafkaClientKey = JSONRoot["SharedKafkaClientKey"].asString();
 	}
+	if(JSONRoot.isMember("MaxRecordsInFlight"))
+		pConf->MaxRecordsInFlight = JSONRoot["MaxRecordsInFlight"].asUInt();
 	if(JSONRoot.isMember("MaxPollIntervalms"))
 	{
 		pConf->MaxPollIntervalms = JSONRoot["MaxPollIntervalms"].asUInt();

@@ -23,9 +23,12 @@
  *  Point mapping + (de)serialisation for ports that translate EventInfo to/from keyed protocol messages.
  *
  *  A message has a channel (eg. Kafka topic, MQTT topic), a key, and a value (payload).
- *    - Forward (ODC -> protocol): the point (source,index,type) determines the channel, key and payload serialiser.
+ *    - Forward (ODC -> protocol): the point (source,index,type) determines the channel, key and payload codec.
  *    - Reverse (protocol -> ODC): the (channel,key) selects the deserialiser. The key may also say which point
  *      the message is for (see KeyContext::Hint), otherwise the payload does.
+ *
+ *  Results go to the outputs that are set with SetOutputs(), which may be called at any time, from any thread
+ *  (a Lua codec can emit when a timer fires).
  *
  *  Keys are static by default: a point's key is generated once from its identity, cached, and hashed for the
  *  reverse lookup. KeyClashDetection::Dynamic relaxes this.
@@ -46,24 +49,19 @@ namespace odc
 //Port level translation options (and defaults for points that don't override them)
 struct TranslationSettings
 {
-	EventTranslationMethod TranslationMethod = EventTranslationMethod::Template;
-	KeyTranslationMethod KeyMethod = KeyTranslationMethod::Literal;
 	TranslationConfig Config;
 	SourceLookupMethod PointTranslationSource = SourceLookupMethod::None;
 	KeyClashDetection ClashDetection = KeyClashDetection::Warn;
 
 	std::string DefaultChannel = "";
 
-	std::string DefaultTemplate = DefaultJSONwPlaceholders();
-	std::string DefaultCBORStructure = odc::DefaultCBORStructure();
-	std::string DefaultLua = "";
-	std::string DefaultLuaFile = "";
-
-	OctetStringBuffer DefaultKey;
-	std::string DefaultKeyTemplate = "";
-	std::string DefaultKeyCBORStructure = "";
-	std::string DefaultKeyLua = "";
-	std::string DefaultKeyLuaFile = "";
+	//The codec definitions, by name. Layers of config add to them: a definition replaces one of the same name.
+	std::map<std::string,Json::Value> Codecs;
+	//A codec reference: a name, {"Codec" : name, "Params" : {...}}, or an inline definition. Null for the default.
+	Json::Value DefaultPayloadCodec;
+	Json::Value DefaultKeyCodec;
+	//Parameters (<PARAM:>) that the port's code gives. A name that the config gives too is an error.
+	CodecParams PortParams;
 };
 
 using SourceID = std::string;
@@ -75,25 +73,17 @@ struct PointTranslationEntry
 {
 	bool override = false;
 	std::optional<std::string> Channel;
-	std::optional<OctetStringBuffer> Key;
-	std::optional<std::string> Template;
-	std::optional<std::string> CBORStructure;
-	std::optional<std::string> Lua;
-	std::optional<std::string> LuaFile;
-	std::optional<std::string> KeyTemplate;
-	std::optional<std::string> KeyCBORStructure;
-	std::optional<std::string> KeyLua;
-	std::optional<std::string> KeyLuaFile;
+	//codec references (null if the point uses the default)
+	Json::Value PayloadCodec;
+	Json::Value KeyCodec;
 	ExtraPointFields ExtraFields;
 };
 using PointTranslationMap = std::map<TranslationID, PointTranslationEntry>;
 
 //Parse the port level options out of a JSON config. Recognised members:
-//	TranslationMethod, KeyTranslationMethod, KeyClashDetection, PointTranslationSource,
-//	DefaultTemplate, DefaultCBORStructure, DefaultLua, DefaultLuaFile,
-//	DefaultKey, DefaultKeyTemplate, DefaultKeyCBORStructure, DefaultKeyLua, DefaultKeyLuaFile,
-//	OctetStringFormat, DateTimeFormat, DateTimeIsUTC, RegexEscapeTemplates
-//Throws if a CBOR structure is invalid.
+//	Codecs, DefaultPayloadCodec, DefaultKeyCodec, KeyClashDetection, PointTranslationSource, PointIdentities,
+//	OctetStringFormat, DateTimeOptions, RegexEscapeTemplates, OnRangeError
+//Throws TranslationError if one is invalid.
 void ParseTranslationSettings(const Json::Value& JSONRoot, TranslationSettings& settings);
 
 //Called for each member of a PointTranslationMap entry that the generic parser doesn't recognise.
@@ -101,8 +91,7 @@ void ParseTranslationSettings(const Json::Value& JSONRoot, TranslationSettings& 
 using PointMemberHandler = std::function<bool (const std::string& member, const Json::Value& entry, PointTranslationEntry& pte)>;
 
 //Parse the "PointTranslationMap" JSON member into ptm (merging with whatever is already there).
-//	Entries are objects with "Index" or "Range", optionally "Source", and any of:
-//	Template, CBORStructure, Lua, LuaFile, Key, KeyTemplate, KeyCBORStructure, KeyLua, KeyLuaFile
+//	Entries are objects with "Index" or "Range", optionally "Source", PayloadCodec and KeyCodec
 void ParsePointTranslationMap(const Json::Value& JSON_PTM, PointTranslationMap& ptm, bool overriding, bool OverridesCreateNewPTMEntries, const std::string& LogName, const PointMemberHandler& handler = nullptr);
 
 class TranslationEngine
@@ -111,8 +100,8 @@ public:
 	enum class Direction: uint8_t { Forward = 1, Reverse = 2, Both = 3 };
 
 	//Resolves all keys and builds all (de)serialisers.
-	//	Throws std::runtime_error on configuration errors
-	static std::unique_ptr<const TranslationEngine> Create(const TranslationSettings& settings, const PointTranslationMap& ptm, Direction direction);
+	//	Throws TranslationError on configuration errors
+	static std::unique_ptr<TranslationEngine> Create(const TranslationSettings& settings, const PointTranslationMap& ptm, Direction direction);
 	~TranslationEngine();
 
 	struct Message
@@ -120,28 +109,50 @@ public:
 		std::string Channel;
 		std::vector<uint8_t> Key;
 		std::vector<uint8_t> Value;
-		//the serialiser kept the event for a later message: there's nothing to send (yet)
-		bool Deferred = false;
+		std::string Variant;
+		//what the input to Feed() had
+		std::shared_ptr<void> Cookie;
 	};
+	using MessageHandler = std::function<void (Message&&)>;
+	using EventHandler = std::function<void (EventsOut&&)>;
+	//An input failed: its message couldn't be read, or its event couldn't be written
+	using ErrorHandler = std::function<void (const std::string&)>;
+
+	//Set before feeding anything. The handlers can be called at any time, from any thread.
+	void SetOutputs(MessageHandler messages, EventHandler events, ErrorHandler errors);
 
 	//Forward
 	bool IsMapped(const std::shared_ptr<const EventInfo>& event, const std::string& SenderName) const;
-	Message Serialise(const std::shared_ptr<const EventInfo>& event, const std::string& SenderName) const;
+	//0..n messages may result, now or later. done is called when the event has been processed, whether or not there's a message.
+	void Feed(const std::shared_ptr<const EventInfo>& event, const std::string& SenderName, const DynamicFields& dynamic = {}, const std::string& variant = {},
+		std::shared_ptr<void> cookie = nullptr, DoneCallback done = nullptr);
+	//The events go in one message (the codec needs an envelope), which goes where the first event's point goes
+	void FeedBatch(const std::vector<std::shared_ptr<const EventInfo>>& events, const std::string& SenderName, const DynamicFields& envelope, const std::string& variant,
+		std::shared_ptr<void> cookie = nullptr, DoneCallback done = nullptr);
+	//Asks translators that hold events back to emit them
+	void Flush();
+	//Flushes, then calls done once everything that was fed before the call has been processed and its outputs called (from any thread).
+	//	Use it when a port stops. Inputs fed after the call aren't waited for.
+	void Drain(DoneCallback done);
 
 	//Reverse
-	//	returns nullptr if there's no deserialiser or it failed. *matched says which.
-	std::shared_ptr<EventInfo> Deserialise(const std::string& Channel, const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size, bool* matched = nullptr) const;
-	//	A payload can hold many events: returns them in order, empty if there's no deserialiser or it failed.
-	//	(Deserialise() returns just the first.) A key hint can only describe one point, so it's ignored for payloads with more.
-	std::vector<std::shared_ptr<EventInfo>> DeserialiseAll(const std::string& Channel, const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size, bool* matched = nullptr) const;
+	//	Returns false if there's no deserialiser for the channel and key (and done is called). Otherwise the events (or an error) go to the outputs.
+	//	A key hint can only describe one point, so it's ignored for a payload with more than one event.
+	bool FeedPayload(const std::string& Channel, const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size,
+		const std::string& variant = {}, DoneCallback done = nullptr);
 
 	//All the channels the engine knows about (the default, and any per-point ones)
 	const std::set<std::string>& Channels() const;
 
+	//The variants that the codecs of a point have (not including the base layout), for a port to check what it needs.
+	//	A point that isn't mapped has the default codecs.
+	std::set<std::string> PayloadVariants(const TranslationID& tid) const;
+	std::set<std::string> KeyVariants(const TranslationID& tid) const;
+
 private:
 	struct Impl;
-	std::unique_ptr<Impl> pImpl;
-	explicit TranslationEngine(std::unique_ptr<Impl> impl);
+	std::shared_ptr<Impl> pImpl;
+	explicit TranslationEngine(std::shared_ptr<Impl> impl);
 };
 
 } //namespace odc

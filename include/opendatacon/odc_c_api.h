@@ -15,9 +15,10 @@ extern "C" {
      - minor is bumped for backward compatible additions (eg. new C_ODC_HostAPI members,
        which are only ever appended to the end of the struct)
      - major is bumped when something is removed, reordered or changes signature
-   1.1: translation functions added to C_ODC_HostAPI
-   1.2: datetime options added to C_ODC_HostAPI */
-#define ODC_C_API_VERSION "1.2"
+   2.0: the datetime functions take C_DateTimeOptions instead of a format string. The translation functions have callbacks
+        for their results (and a variant for each message): translation_create() takes the callbacks, and translation_feed(),
+        translation_feed_payload() and translation_flush() replace the serialise and deserialise functions */
+#define ODC_C_API_VERSION "2.0"
 /* ------------------------------------------------------------------ */
 /*  Version detection                                                 */
 /*  If a shared library exports this symbol, the loader treats it     */
@@ -260,7 +261,7 @@ typedef int64_t (*C_RepeatingCallbackFunc_t)(void* handle);
 
 /* ------------------------------------------------------------------- */
 /*  Translation: (de)serialisation of events to/from keyed messages    */
-/*  (added in C API 1.1)                                               */
+/*  (added in C API 1.1, with callbacks for the results from 2.0)      */
 /* ------------------------------------------------------------------- */
 
 /* Opaque translation engine. Created by translation_create(). */
@@ -274,28 +275,72 @@ enum C_TranslationDirection
 	C_TRANSLATION_BOTH    = 3
 };
 
-/* translation_deserialise() results */
+/* translation_feed_payload() results */
 enum C_TranslationResult
 {
-	C_TRANSLATION_OK       = 0,
-	C_TRANSLATION_NO_MATCH = 1, /* no deserialiser for the channel/key */
-	C_TRANSLATION_FAILED   = 2  /* a deserialiser was found, but it couldn't make an event */
+	C_TRANSLATION_OK       = 0, /* the events (or an error) go to the callbacks */
+	C_TRANSLATION_NO_MATCH = 1  /* no deserialiser for the channel/key */
 };
 
-/* translation_serialise() results other than 0 (success) and 1 (failure) */
-enum C_TranslationSerialiseResult
+/* A value that the port gives with each event, for the <DYN:name> placeholders (and that comes back
+   with events that have them in their message) */
+enum C_DynamicValueType
 {
-	C_TRANSLATION_DEFERRED = 2 /* no message: the serialiser kept the event for a later one. Nothing to free */
+	C_DYNAMIC_BOOL   = 1,
+	C_DYNAMIC_INT    = 2,
+	C_DYNAMIC_UINT   = 3,
+	C_DYNAMIC_DOUBLE = 4,
+	C_DYNAMIC_TEXT   = 5
+};
+struct C_DynamicValue
+{
+	const char* name;
+	int type; /* a C_DynamicValueType */
+	union
+	{
+		int boolean;
+		int64_t integer;
+		uint64_t unsigned_integer;
+		double real;
+		const char* text;
+	} value;
 };
 
-/* A serialised message. Release with translation_free_message(). */
+/* A message that a serialiser made. Everything in it is only good for the call to the callback. */
 struct C_TranslationMessage
 {
-	char* channel; /* eg. topic. NUL terminated */
-	uint8_t* key;
+	const char* channel; /* eg. topic. NUL terminated */
+	const uint8_t* key;
 	size_t key_size;
-	uint8_t* value;
+	const uint8_t* value;
 	size_t value_size;
+	const char* variant; /* NUL terminated, empty for the base layout */
+	/* the cookie that was given to translation_feed() for the event this is from (NULL if it came later, from a script, say) */
+	void* cookie;
+};
+
+/* The events from a message. Only good for the call to the callback. */
+struct C_TranslationEvents
+{
+	size_t event_count;
+	/* the events, in the order to publish them. An event's source_port and any octet string are borrowed. */
+	const struct C_EventInfo* events;
+	/* the <DYN:> values that the message had at the envelope level */
+	size_t dynamic_count;
+	const struct C_DynamicValue* dynamic;
+};
+
+/* Where the results of an engine go. They can be called at any time, from any thread, and at the same time:
+   a script can emit when a timer fires. translation_destroy() makes sure that none is called after it returns
+   (so don't call it from a callback). Any of the callbacks can be NULL if the engine's direction doesn't need it. */
+struct C_TranslationCallbacks
+{
+	size_t struct_size; /* sizeof(struct C_TranslationCallbacks) */
+	void* user;
+	void (*message)(void* user, const struct C_TranslationMessage* message);
+	void (*events)(void* user, const struct C_TranslationEvents* events);
+	/* an input failed: its message couldn't be read, or its event couldn't be written */
+	void (*error)(void* user, const char* error);
 };
 
 enum C_DateTimeFormatStyle
@@ -323,8 +368,57 @@ struct C_DateTimeOptions
 
 #define C_DATETIME_OPTIONS_INIT { sizeof(struct C_DateTimeOptions), NULL, NULL, C_DATETIME_CHRONO, C_DATETIME_REJECT }
 
-int odc_msSinceEpochToDateTimeEx(uint64_t ms, const struct C_DateTimeOptions* options, char* buf, size_t buflen);
-int odc_DateTimeToMsSinceEpochEx(const char* datetime, const struct C_DateTimeOptions* options, uint64_t* out_ms);
+/* A conversion that a library adds, for a field's "$As" (see the translation guide). It's global, and a name that's taken is an error.
+   A conversion has to be pure, because its callbacks can be called from any thread at the same time. */
+enum C_ValueType
+{
+	C_VALUE_NULL   = 0,
+	C_VALUE_BOOL   = 1,
+	C_VALUE_INT    = 2,
+	C_VALUE_UINT   = 3,
+	C_VALUE_DOUBLE = 4,
+	C_VALUE_TEXT   = 5, /* the text of an event type, quality or other enumerated value too */
+	C_VALUE_BYTES  = 6,
+	C_VALUE_TIME   = 7 /* ms since the epoch, in unsigned_integer */
+};
+struct C_Value
+{
+	int type; /* a C_ValueType */
+	union
+	{
+		int boolean;
+		int64_t integer;
+		uint64_t unsigned_integer;
+		double real;
+		struct
+		{
+			const char* data; /* text is NUL terminated too */
+			size_t size;
+		} bytes;
+	} value;
+};
+
+/* Where write() and read() put what they make. A conversion calls set_value() at most once, or set_error() and returns non-zero. */
+struct C_ConversionResult
+{
+	void* ctx;
+	void (*set_value)(void* ctx, const struct C_Value* value); /* text and bytes are copied */
+	void (*set_error)(void* ctx, const char* message);
+};
+
+struct C_ConversionType
+{
+	size_t struct_size; /* sizeof(struct C_ConversionType) */
+	void* user;
+	/* Called when a config uses the conversion. options_json has the other members of the field ("Factor", ...), as an object.
+	   Returns the state for write() and read(), or NULL after writing the reason to error. */
+	void* (*compile)(void* user, const char* options_json, char* error, size_t error_size);
+	void (*free_state)(void* state);
+	/* event to message, and message to event (NULL if it can't be read).
+	   Return 0 for success, 1 for a value that's out of range (the field's OnRangeError says what happens), or another number for a failure. */
+	int (*write)(void* state, const struct C_Value* in, const struct C_ConversionResult* result);
+	int (*read)(void* state, const struct C_Value* in, const struct C_ConversionResult* result);
+};
 
 struct C_ODC_HostAPI
 {
@@ -367,13 +461,11 @@ struct C_ODC_HostAPI
 	/* Current time as milliseconds since the Unix epoch. */
 	uint64_t (*ms_since_epoch)(void);
 
-	/* Convert ms-since-epoch to a datetime string (see odc_msSinceEpochToDateTime). */
-	int (*ms_since_epoch_to_datetime)(uint64_t ms, const char* format,
-		char* buf, size_t buflen);
+	/* Convert ms-since-epoch to a datetime string. */
+	int (*ms_since_epoch_to_datetime)(uint64_t ms, const struct C_DateTimeOptions* options, char* buf, size_t buflen);
 
 	/* Parse a datetime string to ms-since-epoch. */
-	int (*datetime_to_ms_since_epoch)(const char* datetime, const char* format,
-		uint64_t* out_ms);
+	int (*datetime_to_ms_since_epoch)(const char* datetime, const struct C_DateTimeOptions* options, uint64_t* out_ms);
 
 	/* Binary → hex string. */
 	size_t (*string2hex)(const uint8_t* data, size_t len,
@@ -408,51 +500,46 @@ struct C_ODC_HostAPI
 	const char* (*connect_state_to_string)(uint8_t state);
 	int (*quality_flags_to_string)(uint16_t flags, char* buf, size_t buflen);
 
-	/* ---- Translation (C API 1.1) ----
+	/* ---- Translation (C API 1.1, callbacks from 2.0) ----
 	   An engine maps events to/from messages with a channel, key and value. It holds the
-	   point map, and builds the serialisers and deserialisers (Template, CBOR, and Lua when
-	   a Lua-enabled module has made it available). */
+	   point map, and builds the codecs (Template, JSON, CBOR, Protobuf and Lua when the module that
+	   has it is available). The results go to the callbacks that the engine is created with. */
 
 	/* Create an engine. config_json is a JSON object with the same translation options and
-	   "PointTranslationMap" as the KafkaPort (TranslationMethod, DefaultTemplate, DefaultCBORStructure,
-	   DefaultKey, KeyTranslationMethod, DefaultKeyTemplate, KeyClashDetection, OctetStringFormat,
-	   DateTimeFormat, PointTranslationSource, etc.), plus "DefaultChannel".
+	   "PointTranslationMap" as the KafkaPort (Codecs, DefaultPayloadCodec, DefaultKeyCodec,
+	   KeyClashDetection, OctetStringFormat, DateTimeOptions, PointTranslationSource, etc.), plus "DefaultChannel".
 	   A point map entry's channel is its "Channel" member.
 	   direction: a C_TranslationDirection.
 	   Returns NULL on error: see translation_last_error(). */
-	C_TranslationEngine* (*translation_create)(const char* config_json, int direction);
+	C_TranslationEngine* (*translation_create)(const char* config_json, int direction, const struct C_TranslationCallbacks* callbacks);
 
-	/* Destroy an engine created by translation_create(). */
+	/* Destroy an engine created by translation_create(). No callback is called after it returns. */
 	void (*translation_destroy)(C_TranslationEngine* engine);
 
 	/* Returns non-zero if the event's point is in the engine's point map (forward engines). */
 	int (*translation_is_mapped)(C_TranslationEngine* engine,
 		const struct C_EventInfo* event, const char* sender_name);
 
-	/* Serialise an event to a message (forward engines). Returns 0 on success,
-	   C_TRANSLATION_DEFERRED if the serialiser batches events and has no message yet,
-	   otherwise non-zero: see translation_last_error().
-	   Release the message with translation_free_message(). */
-	int (*translation_serialise)(C_TranslationEngine* engine,
+	/* Feed an event to a forward engine. 0..n messages go to the message callback, now or later.
+	   dynamic: values for <DYN:> placeholders (can be NULL). variant: which layout (NULL or "" for the base).
+	   cookie comes back in the messages from this event. Returns 0 if the event was taken, otherwise
+	   non-zero: see translation_last_error() */
+	int (*translation_feed)(C_TranslationEngine* engine,
 		const struct C_EventInfo* event, const char* sender_name,
-		struct C_TranslationMessage* out_message);
+		const struct C_DynamicValue* dynamic, size_t dynamic_count,
+		const char* variant, void* cookie);
 
-	/* Release the memory in a message from translation_serialise(). */
-	void (*translation_free_message)(struct C_TranslationMessage* message);
-
-	/* Deserialise a message to an event (reverse engines). Returns a C_TranslationResult.
-	   If the message holds more than one event, only the first is returned.
-	   On C_TRANSLATION_OK, *out_event is filled in and *out_owner must be released with
-	   translation_release_event(). *out_event's source_port and any octet string payload are
-	   borrowed from the owner, so are valid until then. */
-	int (*translation_deserialise)(C_TranslationEngine* engine,
+	/* Feed a message to a reverse engine. The events go to the events callback (an error to the error callback),
+	   now or later. If the message holds more than one event, a key's point is ignored.
+	   Returns a C_TranslationResult. */
+	int (*translation_feed_payload)(C_TranslationEngine* engine,
 		const char* channel,
 		const uint8_t* key, size_t key_size,
 		const uint8_t* value, size_t value_size,
-		struct C_EventInfo* out_event, void** out_owner);
+		const char* variant);
 
-	/* Release what translation_deserialise() returned in out_owner. */
-	void (*translation_release_event)(void* owner);
+	/* Ask the codecs that hold events back to emit them */
+	void (*translation_flush)(C_TranslationEngine* engine);
 
 	/* The channels (eg. topics to subscribe to) the engine knows about: the default and any per-point.
 	   The strings are owned by the engine. */
@@ -462,8 +549,8 @@ struct C_ODC_HostAPI
 	/* A description of the last translation error on the calling thread. Never NULL. */
 	const char* (*translation_last_error)(void);
 
-	int (*ms_since_epoch_to_datetime_ex)(uint64_t ms, const struct C_DateTimeOptions* options, char* buf, size_t buflen);
-	int (*datetime_to_ms_since_epoch_ex)(const char* datetime, const struct C_DateTimeOptions* options, uint64_t* out_ms);
+	/* Add a conversion. Returns 0, or -1 if the name is taken (see translation_last_error()). Call it from odc_translation_init(). */
+	int (*register_conversion)(const char* name, const struct C_ConversionType* type);
 };
 
 /* ------------------------------------------------------------------ */
@@ -474,6 +561,10 @@ struct C_ODC_HostAPI
    before any odc_port_create() calls.  Provides the host API vtable so
    the library has zero link-time symbol dependencies on the host. */
 void odc_library_init(struct C_ODC_HostAPI* odc_host_api);
+
+/* Optional, for a library that is named in the main config's "TranslationLibraries". Called after odc_library_init() (which can be
+   absent), before any port is built, so that the library can add conversions. */
+void odc_translation_init(void);
 
 /* Create a port instance. Returns an opaque handle that is the C
    code's own per-instance state. The C++ side uses this same pointer

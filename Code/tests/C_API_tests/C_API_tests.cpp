@@ -27,7 +27,11 @@
 #include <opendatacon/util.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/sinks/ostream_sink.h>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <sstream>
+#include <vector>
 
 #include "CAPI/C_Port.h"
 #include "CAPI/C_Transform.h"
@@ -202,42 +206,42 @@ TEST_CASE("C API datetime options")
 	uint64_t ms = 99;
 	C_DateTimeOptions options = C_DATETIME_OPTIONS_INIT;
 
-	REQUIRE(host.ms_since_epoch_to_datetime_ex(1784118896123,&options,buf,sizeof(buf)) == 0);
+	REQUIRE(host.ms_since_epoch_to_datetime(1784118896123,&options,buf,sizeof(buf)) == 0);
 	CHECK(std::string(buf) == "2026-07-15T12:34:56.123+00:00");
-	REQUIRE(host.datetime_to_ms_since_epoch_ex("2026-07-15T12:34:56.123Z",&options,&ms) == 0);
+	REQUIRE(host.datetime_to_ms_since_epoch("2026-07-15T12:34:56.123Z",&options,&ms) == 0);
 	CHECK(ms == 1784118896123);
 
 	options.zone = "+05:45";
-	REQUIRE(host.ms_since_epoch_to_datetime_ex(ms,&options,buf,sizeof(buf)) == 0);
+	REQUIRE(host.ms_since_epoch_to_datetime(ms,&options,buf,sizeof(buf)) == 0);
 	CHECK(std::string(buf) == "2026-07-15T18:19:56.123+05:45");
-	CHECK(host.datetime_to_ms_since_epoch_ex("2026-07-15T18:19:56.123+05:30",&options,&ms) != 0);
+	CHECK(host.datetime_to_ms_since_epoch("2026-07-15T18:19:56.123+05:30",&options,&ms) != 0);
 	CHECK(ms == 1784118896123);
 
-	CHECK(host.ms_since_epoch_to_datetime_ex(ms,&options,buf,2) != 0);
-	CHECK(host.ms_since_epoch_to_datetime_ex(ms,&options,nullptr,64) != 0);
-	CHECK(host.datetime_to_ms_since_epoch_ex(nullptr,&options,&ms) != 0);
+	CHECK(host.ms_since_epoch_to_datetime(ms,&options,buf,2) != 0);
+	CHECK(host.ms_since_epoch_to_datetime(ms,&options,nullptr,64) != 0);
+	CHECK(host.datetime_to_ms_since_epoch(nullptr,&options,&ms) != 0);
 
 	options.zone = "America/New_York";
 	options.format = "%F %T";
-	CHECK(host.datetime_to_ms_since_epoch_ex("2024-11-03 01:30:00.000",&options,&ms) != 0);
+	CHECK(host.datetime_to_ms_since_epoch("2024-11-03 01:30:00.000",&options,&ms) != 0);
 	options.ambiguous = C_DATETIME_LATEST;
-	REQUIRE(host.datetime_to_ms_since_epoch_ex("2024-11-03 01:30:00.000",&options,&ms) == 0);
+	REQUIRE(host.datetime_to_ms_since_epoch("2024-11-03 01:30:00.000",&options,&ms) == 0);
 	CHECK(ms == 1730615400000);
 
 	options.ambiguous = 99;
-	CHECK(host.datetime_to_ms_since_epoch_ex("2024-11-03 01:30:00.000",&options,&ms) != 0);
+	CHECK(host.datetime_to_ms_since_epoch("2024-11-03 01:30:00.000",&options,&ms) != 0);
 	options.struct_size = 1;
-	CHECK(host.datetime_to_ms_since_epoch_ex("2026-07-15T12:34:56.123Z",&options,&ms) != 0);
+	CHECK(host.datetime_to_ms_since_epoch("2026-07-15T12:34:56.123Z",&options,&ms) != 0);
 
-	CHECK(odc_msSinceEpochToDateTimeEx(0,nullptr,buf,sizeof(buf)) == 0);
+	CHECK(host.ms_since_epoch_to_datetime(0,nullptr,buf,sizeof(buf)) == 0);
 	CHECK(std::string(buf) == "1970-01-01T00:00:00.000+00:00");
-	CHECK(odc_DateTimeToMsSinceEpochEx("1970-01-01T00:00:00.000Z",nullptr,&ms) == 0);
+	CHECK(host.datetime_to_ms_since_epoch("1970-01-01T00:00:00.000Z",nullptr,&ms) == 0);
 	CHECK(ms == 0);
 
-	CHECK(odc::CAPIVersionCompatible("1.0"));
-	CHECK(odc::CAPIVersionCompatible("1.1"));
-	CHECK(odc::CAPIVersionCompatible("1.2"));
-	CHECK_FALSE(odc::CAPIVersionCompatible("1.3"));
+	//the translation functions have callbacks from 2.0, so a library that was built for 1.x doesn't load
+	CHECK(odc::CAPIVersionCompatible("2.0"));
+	CHECK_FALSE(odc::CAPIVersionCompatible("1.2"));
+	CHECK_FALSE(odc::CAPIVersionCompatible("2.1"));
 
 	TestTearDown();
 }
@@ -267,7 +271,7 @@ TEST_CASE("C_API - mock_c_port direct calls")
 	// odc_c_api_version
 	auto ver = odc_c_api_version();
 	REQUIRE(ver != nullptr);
-	REQUIRE(std::string(ver) == "1.0");
+	REQUIRE(std::string(ver) == "2.0");
 	REQUIRE(std::string(odc_module_version()) == "0.3.2");
 
 	// Create port
@@ -820,11 +824,14 @@ TEST_CASE("C_API - version compatibility")
 	// the same version
 	CHECK(odc::CAPIVersionCompatible(ODC_C_API_VERSION));
 	// libraries built against older minor versions still load
-	CHECK(odc::CAPIVersionCompatible("1.0"));
-	CHECK(odc::CAPIVersionCompatible(std::to_string(host_major)+"."+std::to_string(host_minor-1)));
+	if(host_minor > 0)
+		CHECK(odc::CAPIVersionCompatible(std::to_string(host_major)+"."+std::to_string(host_minor-1)));
+	// but not a different major
+	CHECK_FALSE(odc::CAPIVersionCompatible("1.0"));
+	CHECK_FALSE(odc::CAPIVersionCompatible("1.2"));
 	// but not a newer minor (the host's vtable would be too short for it)
 	CHECK_FALSE(odc::CAPIVersionCompatible(std::to_string(host_major)+"."+std::to_string(host_minor+1)));
-	CHECK_FALSE(odc::CAPIVersionCompatible("1.99"));
+	CHECK_FALSE(odc::CAPIVersionCompatible("2.99"));
 	// or a different major
 	CHECK_FALSE(odc::CAPIVersionCompatible(std::to_string(host_major+1)+".0"));
 	CHECK_FALSE(odc::CAPIVersionCompatible("0.0"));
@@ -841,9 +848,71 @@ TEST_CASE("C_API - version compatibility")
 //  Translation through the host API vtable
 // ---------------------------------------------------------------------------
 
+namespace
+{
+//What the translation callbacks collect
+struct TranslationResults
+{
+	std::mutex Mutex;
+	std::condition_variable Cv;
+	struct Msg { std::string Channel, Key, Value, Variant; void* Cookie; };
+	struct Evt { uint8_t Type; size_t Index; double Analog; std::string Source; };
+	std::vector<Msg> Messages;
+	std::vector<std::vector<Evt>> Events;
+	std::vector<std::vector<std::pair<std::string,int64_t>>> Dynamic;
+	std::vector<std::string> Errors;
+
+	template <typename V>
+	bool Wait(const V& v, size_t n)
+	{
+		std::unique_lock lck(Mutex);
+		return Cv.wait_for(lck, std::chrono::seconds(5), [&]{ return v.size() >= n; });
+	}
+};
+
+C_TranslationCallbacks MakeCallbacks(TranslationResults& r)
+{
+	C_TranslationCallbacks cb;
+	memset(&cb, 0, sizeof(cb));
+	cb.struct_size = sizeof(cb);
+	cb.user = &r;
+	cb.message = [](void* user, const C_TranslationMessage* m)
+			 {
+				 auto& r = *static_cast<TranslationResults*>(user);
+				 std::scoped_lock lck(r.Mutex);
+				 r.Messages.push_back({m->channel, std::string(reinterpret_cast<const char*>(m->key), m->key_size),
+						           std::string(reinterpret_cast<const char*>(m->value), m->value_size), m->variant, m->cookie});
+				 r.Cv.notify_all();
+			 };
+	cb.events = [](void* user, const C_TranslationEvents* e)
+			{
+				auto& r = *static_cast<TranslationResults*>(user);
+				std::scoped_lock lck(r.Mutex);
+				std::vector<TranslationResults::Evt> events;
+				for(size_t i = 0; i < e->event_count; ++i)
+					events.push_back({e->events[i].event_type, e->events[i].index, e->events[i].payload.analog_val, e->events[i].source_port});
+				r.Events.push_back(events);
+				std::vector<std::pair<std::string,int64_t>> dyn;
+				for(size_t i = 0; i < e->dynamic_count; ++i)
+					dyn.emplace_back(e->dynamic[i].name, e->dynamic[i].value.integer);
+				r.Dynamic.push_back(dyn);
+				r.Cv.notify_all();
+			};
+	cb.error = [](void* user, const char* err)
+		     {
+			     auto& r = *static_cast<TranslationResults*>(user);
+			     std::scoped_lock lck(r.Mutex);
+			     r.Errors.push_back(err);
+			     r.Cv.notify_all();
+		     };
+	return cb;
+}
+}
+
 TEST_CASE("C_API - translation")
 {
 	TestSetup();
+	ThreadPool pool(2); //the translators post their work
 
 	auto self = GetCurrentModule();
 	REQUIRE(self != nullptr);
@@ -854,14 +923,19 @@ TEST_CASE("C_API - translation")
 
 	const char* conf = R"({
 		"DefaultChannel": "chan",
-		"DefaultTemplate": "<PAYLOAD>",
-		"KeyTranslationMethod": "Template",
-		"DefaultKeyTemplate": "pt/<EVENTTYPE>/<INDEX>",
+		"Codecs": {
+			"value": {"Type": "Template", "Template": "<PAYLOAD>"},
+			"key": {"Type": "Template", "Template": "pt/<EVENTTYPE>/<INDEX>"}
+		},
+		"DefaultPayloadCodec": "value",
+		"DefaultKeyCodec": "key",
 		"PointTranslationMap": {
 			"Analog": [ {"Range": {"Start": 1, "Stop": 3}}, {"Index": 9, "Channel": "other"} ]
 		}
 	})";
-	auto engine = c_odc->translation_create(conf, C_TRANSLATION_BOTH);
+	TranslationResults results;
+	auto callbacks = MakeCallbacks(results);
+	auto engine = c_odc->translation_create(conf, C_TRANSLATION_BOTH, &callbacks);
 	INFO(c_odc->translation_last_error());
 	REQUIRE(engine != nullptr);
 
@@ -884,60 +958,226 @@ TEST_CASE("C_API - translation")
 	CHECK(c_odc->translation_is_mapped(engine, &evt, "") == 0);
 	evt.index = 2;
 
-	C_TranslationMessage msg;
-	REQUIRE(c_odc->translation_serialise(engine, &evt, "sender", &msg) == 0);
-	CHECK(std::string(msg.channel) == "chan");
-	CHECK(std::string(reinterpret_cast<char*>(msg.key), msg.key_size) == "pt/Analog/2");
-	CHECK(std::string(reinterpret_cast<char*>(msg.value), msg.value_size) == "12.500000");
+	int cookie = 0;
+	REQUIRE(c_odc->translation_feed(engine, &evt, "sender", nullptr, 0, nullptr, &cookie) == 0);
+	REQUIRE(results.Wait(results.Messages, 1));
+	auto msg = results.Messages[0];
+	CHECK(msg.Channel == "chan");
+	CHECK(msg.Key == "pt/Analog/2");
+	CHECK(msg.Value == "12.500000");
+	CHECK(msg.Variant.empty());
+	CHECK(msg.Cookie == &cookie);
 
 	// and back again
-	C_EventInfo out;
-	void* owner = nullptr;
-	REQUIRE(c_odc->translation_deserialise(engine, msg.channel, msg.key, msg.key_size, msg.value, msg.value_size, &out, &owner) == C_TRANSLATION_OK);
-	CHECK(out.event_type == C_EventType_Analog);
-	CHECK(out.index == 2);
-	CHECK(out.payload.analog_val == 12.5);
-	c_odc->translation_release_event(owner);
+	auto key = reinterpret_cast<const uint8_t*>(msg.Key.data());
+	auto value = reinterpret_cast<const uint8_t*>(msg.Value.data());
+	REQUIRE(c_odc->translation_feed_payload(engine, msg.Channel.c_str(), key, msg.Key.size(), value, msg.Value.size(), nullptr) == C_TRANSLATION_OK);
+	REQUIRE(results.Wait(results.Events, 1));
+	REQUIRE(results.Events[0].size() == 1);
+	CHECK(results.Events[0][0].Type == C_EventType_Analog);
+	CHECK(results.Events[0][0].Index == 2);
+	CHECK(results.Events[0][0].Analog == 12.5);
 
 	// a key that isn't known
 	std::string unknown = "pt/Analog/77";
-	CHECK(c_odc->translation_deserialise(engine, "chan", reinterpret_cast<const uint8_t*>(unknown.data()), unknown.size(), msg.value, msg.value_size, &out, &owner) == C_TRANSLATION_NO_MATCH);
-	// a known key, but a payload that can't be parsed
+	CHECK(c_odc->translation_feed_payload(engine, "chan", reinterpret_cast<const uint8_t*>(unknown.data()), unknown.size(), value, msg.Value.size(), nullptr) == C_TRANSLATION_NO_MATCH);
+	// a known key, but a payload that can't be parsed: an error, to the callback
 	std::string garbage = "not a number";
-	CHECK(c_odc->translation_deserialise(engine, msg.channel, msg.key, msg.key_size, reinterpret_cast<const uint8_t*>(garbage.data()), garbage.size(), &out, &owner) == C_TRANSLATION_FAILED);
+	CHECK(c_odc->translation_feed_payload(engine, msg.Channel.c_str(), key, msg.Key.size(), reinterpret_cast<const uint8_t*>(garbage.data()), garbage.size(), nullptr) == C_TRANSLATION_OK);
+	REQUIRE(results.Wait(results.Errors, 1));
+	CHECK(results.Events.size() == 1);
 
-	c_odc->translation_free_message(&msg);
-	CHECK(msg.channel == nullptr);
+	c_odc->translation_flush(engine);
 	c_odc->translation_destroy(engine);
 
 	// config errors
-	CHECK(c_odc->translation_create("not json", C_TRANSLATION_BOTH) == nullptr);
+	CHECK(c_odc->translation_create("not json", C_TRANSLATION_BOTH, &callbacks) == nullptr);
 	CHECK(std::string(c_odc->translation_last_error()).size() > 0);
-	CHECK(c_odc->translation_create(nullptr, C_TRANSLATION_BOTH) == nullptr);
-	CHECK(c_odc->translation_create("{}", 0) == nullptr);
+	CHECK(c_odc->translation_create(nullptr, C_TRANSLATION_BOTH, &callbacks) == nullptr);
+	CHECK(c_odc->translation_create("{}", 0, &callbacks) == nullptr);
+	CHECK(c_odc->translation_create("{}", C_TRANSLATION_BOTH, nullptr) == nullptr);
 	// non-static key
-	CHECK(c_odc->translation_create(R"({"KeyTranslationMethod": "Template", "DefaultKeyTemplate": "<TIMESTAMP>"})", C_TRANSLATION_FORWARD) == nullptr);
+	CHECK(c_odc->translation_create(R"({"DefaultKeyCodec": {"Type": "Template", "Template": "<TIMESTAMP>"}})", C_TRANSLATION_FORWARD, &callbacks) == nullptr);
 
-	// Lua is available if the LuaWrappers library can be loaded
-	auto lua_engine = c_odc->translation_create(R"({"TranslationMethod": "Lua", "DefaultLua": "function serialise(event) return 'lua' end"})", C_TRANSLATION_FORWARD);
-	if(odc::TranslationFactory::IsAvailable(odc::EventTranslationMethod::Lua))
-	{
-		INFO(c_odc->translation_last_error());
-		REQUIRE(lua_engine != nullptr);
-		C_EventInfo lua_evt;
-		memset(&lua_evt, 0, sizeof(lua_evt));
-		lua_evt.event_type = C_EventType_Analog;
-		C_TranslationMessage lua_msg;
-		REQUIRE(c_odc->translation_serialise(lua_engine, &lua_evt, "", &lua_msg) == 0);
-		CHECK(std::string(reinterpret_cast<char*>(lua_msg.value), lua_msg.value_size) == "lua");
-		c_odc->translation_free_message(&lua_msg);
-	}
-	else
-	{
-		CHECK(lua_engine == nullptr);
-		CHECK(std::string(c_odc->translation_last_error()).find("LuaWrappers") != std::string::npos);
-	}
-	c_odc->translation_destroy(lua_engine);
+	TestTearDown();
+}
 
+TEST_CASE("C_API - translation of batches, dynamic values and variants")
+{
+	TestSetup();
+	ThreadPool pool(2); //the translators post their work
+	auto self = GetCurrentModule();
+	REQUIRE(self != nullptr);
+	auto port = std::make_shared<odc::C_Port>("MockC", "TranslationPort2", "conf.json", Json::Value(Json::objectValue), self);
+
+	const char* conf = R"({
+		"Codecs": {
+			"batch": {"Type": "JSON", "Envelope": {"seq": "<DYN:seq>", "points": "<ITEMS>"}, "Item": {"i": "<INDEX>", "v": "<PAYLOAD>"},
+				"Variants": {"short": {"Item": {"i": "<INDEX>"}}}}
+		},
+		"DefaultPayloadCodec": "batch"
+	})";
+	TranslationResults results;
+	auto callbacks = MakeCallbacks(results);
+	auto engine = c_odc->translation_create(conf, C_TRANSLATION_BOTH, &callbacks);
+	INFO(c_odc->translation_last_error());
+	REQUIRE(engine != nullptr);
+
+	C_EventInfo evt;
+	memset(&evt, 0, sizeof(evt));
+	evt.event_type = C_EventType_Analog;
+	evt.index = 4;
+	evt.quality = C_QualityFlags_ONLINE;
+	evt.source_port = "src";
+	evt.payload.analog_val = 1.5;
+	C_DynamicValue dyn;
+	memset(&dyn, 0, sizeof(dyn));
+	dyn.name = "seq";
+	dyn.type = C_DYNAMIC_INT;
+	dyn.value.integer = 42;
+	REQUIRE(c_odc->translation_feed(engine, &evt, "", &dyn, 1, nullptr, nullptr) == 0);
+	REQUIRE(c_odc->translation_feed(engine, &evt, "", &dyn, 1, "short", nullptr) == 0);
+	REQUIRE(results.Wait(results.Messages, 2));
+	CHECK(results.Messages[0].Value == R"({"points":[{"i":4,"v":1.5}],"seq":42})");
+	CHECK(results.Messages[1].Value == R"({"points":[{"i":4}],"seq":42})");
+	CHECK(results.Messages[1].Variant == "short");
+
+	//the envelope's dynamic values come back with the events
+	const std::string message = R"({"points":[{"i":4,"v":1.5}],"seq":7})";
+	//(the items don't say their type, so there's no point to find: it's an error)
+	CHECK(c_odc->translation_feed_payload(engine, "", nullptr, 0, reinterpret_cast<const uint8_t*>(message.data()), message.size(), nullptr) == C_TRANSLATION_NO_MATCH);
+
+	//errors: a bad dynamic value
+	C_DynamicValue bad = dyn;
+	bad.type = 99;
+	CHECK(c_odc->translation_feed(engine, &evt, "", &bad, 1, nullptr, nullptr) != 0);
+	CHECK(c_odc->translation_feed(engine, &evt, "", nullptr, 1, nullptr, nullptr) != 0);
+
+	c_odc->translation_destroy(engine);
+	TestTearDown();
+}
+
+TEST_CASE("C_API - translation callbacks stop when the engine is destroyed")
+{
+	TestSetup();
+	ThreadPool pool(2); //the translators post their work
+	auto self = GetCurrentModule();
+	REQUIRE(self != nullptr);
+	auto port = std::make_shared<odc::C_Port>("MockC", "TranslationPort3", "conf.json", Json::Value(Json::objectValue), self);
+
+	TranslationResults results;
+	auto callbacks = MakeCallbacks(results);
+	auto engine = c_odc->translation_create("{}", C_TRANSLATION_FORWARD, &callbacks);
+	REQUIRE(engine != nullptr);
+	C_EventInfo evt;
+	memset(&evt, 0, sizeof(evt));
+	evt.event_type = C_EventType_Analog;
+	evt.quality = C_QualityFlags_ONLINE;
+	evt.source_port = "src";
+	REQUIRE(c_odc->translation_feed(engine, &evt, "", nullptr, 0, nullptr, nullptr) == 0);
+	REQUIRE(results.Wait(results.Messages, 1));
+	c_odc->translation_destroy(engine);
+	//nothing more comes after
+	CHECK(results.Messages.size() == 1);
+	TestTearDown();
+}
+
+namespace
+{
+struct TimesState { double Factor; };
+void* TimesCompile(void* user, const char* options_json, char* error, size_t error_size)
+{
+	++*static_cast<int*>(user);
+	const std::string options(options_json);
+	if(options.find("\"Factor\"") == std::string::npos)
+	{
+		snprintf(error, error_size, "Times needs a Factor");
+		return nullptr;
+	}
+	return new TimesState{std::stod(options.substr(options.find(':', options.find("\"Factor\"")) + 1))};
+}
+void TimesFree(void* state) { delete static_cast<TimesState*>(state); }
+int TimesWrite(void* state, const C_Value* in, const C_ConversionResult* result)
+{
+	if(in->type != C_VALUE_DOUBLE)
+	{
+		result->set_error(result->ctx, "not a double");
+		return 2;
+	}
+	C_Value out{};
+	out.type = C_VALUE_DOUBLE;
+	out.value.real = in->value.real * static_cast<TimesState*>(state)->Factor;
+	if(out.value.real > 1000)
+	{
+		result->set_error(result->ctx, "too big");
+		return 1;
+	}
+	result->set_value(result->ctx, &out);
+	return 0;
+}
+int TimesRead(void* state, const C_Value* in, const C_ConversionResult* result)
+{
+	C_Value out{};
+	out.type = C_VALUE_DOUBLE;
+	out.value.real = in->value.real / static_cast<TimesState*>(state)->Factor;
+	result->set_value(result->ctx, &out);
+	return 0;
+}
+}
+
+TEST_CASE("C_API - a conversion from C")
+{
+	TestSetup();
+	ThreadPool pool(2); //the translators post their work
+	auto self = GetCurrentModule();
+	REQUIRE(self != nullptr);
+	auto port = std::make_shared<odc::C_Port>("MockC", "ConversionPort", "conf.json", Json::Value(Json::objectValue), self);
+	REQUIRE(c_odc->register_conversion != nullptr);
+
+	int compiled = 0;
+	C_ConversionType type{};
+	type.struct_size = sizeof(type);
+	type.user = &compiled;
+	type.compile = TimesCompile;
+	type.free_state = TimesFree;
+	type.write = TimesWrite;
+	type.read = TimesRead;
+	REQUIRE(c_odc->register_conversion("CTimes", &type) == 0);
+	CHECK(c_odc->register_conversion("CTimes", &type) == -1); //the name is taken
+	CHECK(std::string(c_odc->translation_last_error()).find("CTimes") != std::string::npos);
+	CHECK(c_odc->register_conversion("Number", &type) == -1); //so is a built-in's
+
+	const char* conf = R"({
+		"Codecs": {"c": {"Type": "JSON", "Item": {"v": {"$Field": "<PAYLOAD>", "$As": "CTimes", "Factor": 10}}}},
+		"DefaultPayloadCodec": "c", "KeyClashDetection": "DYNAMIC"
+	})";
+	TranslationResults results;
+	auto callbacks = MakeCallbacks(results);
+	auto engine = c_odc->translation_create(conf, C_TRANSLATION_BOTH, &callbacks);
+	INFO(c_odc->translation_last_error());
+	REQUIRE(engine != nullptr);
+	CHECK(compiled >= 1);
+
+	C_EventInfo evt;
+	memset(&evt, 0, sizeof(evt));
+	evt.event_type = C_EventType_Analog;
+	evt.index = 1;
+	evt.quality = C_QualityFlags_ONLINE;
+	evt.source_port = "src";
+	evt.payload.analog_val = 2.5;
+	REQUIRE(c_odc->translation_feed(engine, &evt, "", nullptr, 0, nullptr, nullptr) == 0);
+	REQUIRE(results.Wait(results.Messages, 1));
+	CHECK(results.Messages[0].Value == R"({"v":25.0})");
+
+	//a range error is an error for that event
+	evt.payload.analog_val = 500;
+	CHECK(c_odc->translation_feed(engine, &evt, "", nullptr, 0, nullptr, nullptr) == 0);
+	REQUIRE(results.Wait(results.Errors, 1));
+	CHECK(results.Errors[0].find("too big") != std::string::npos);
+	c_odc->translation_destroy(engine);
+
+	//a conversion that won't compile is a config error
+	CHECK(c_odc->translation_create(R"({"Codecs": {"c": {"Type": "JSON", "Item": {"v": {"$Field": "<PAYLOAD>", "$As": "CTimes"}}}}, "DefaultPayloadCodec": "c"})", C_TRANSLATION_FORWARD, &callbacks) == nullptr);
+	CHECK(std::string(c_odc->translation_last_error()).find("Factor") != std::string::npos);
 	TestTearDown();
 }

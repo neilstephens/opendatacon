@@ -20,6 +20,7 @@
 add_subdirectory(ODC_tests)
 add_subdirectory(C_API_tests)
 add_subdirectory(Reload_tests)
+add_subdirectory(Translation_bench)
 
 if(WEBUI)
 add_test(NAME CTEST_WebUI_assets
@@ -61,6 +62,10 @@ endif()
 
 if(LUAPORT)
 add_subdirectory(LuaPort_tests)
+endif()
+
+if(PROTOBUFCODEC)
+add_subdirectory(ODCProtobuf_tests)
 endif()
 
 if(KAFKAPORT)

@@ -1,10 +1,6 @@
-# Event translation configuration reference (proposed redesign)
+# Event translation configuration reference
 
-> **Status: PROPOSED. Not implemented.** This describes the planned replacement for the current translation configuration, which is documented in
-> [Code/Libs/ODC/TranslationConfig.md](../../Code/Libs/ODC/TranslationConfig.md). Until the changes in the [implementation plan](Plan.md) land, that document is the one that describes how opendatacon behaves.
-> Names and details here can still change while it's implemented. The design decisions (D1, D2, ...) that are mentioned are explained in [Plan.md](Plan.md).
->
-> When this is implemented, this file moves next to the current reference and replaces it.
+> **Status: IMPLEMENTED.** This is the design-time copy of the reference. The maintained one is [Code/Libs/ODC/TranslationConfig.md](../../Code/Libs/ODC/TranslationConfig.md).
 
 ## Contents
 
@@ -89,11 +85,11 @@ A port has a `Codecs` block of named definitions, and says which codec to use fo
 | Key | Where | Meaning |
 |---|---|---|
 | `Codecs` | port | An object of codec definitions, by name. Layers (the files that a config `Inherits`, then the config file, then the `ConfOverrides`) are applied in order, and a definition replaces one of the same name from an earlier layer, one codec at a time (it doesn't replace the whole block). |
-| `DefaultPayloadCodec` | port | The codec for message payloads. If it's not set, `builtin:default-json`. |
+| `DefaultPayloadCodec` | port | The codec for message payloads. If it's not set, `builtin:default-template`. |
 | `DefaultKeyCodec` | port | The codec for keys. If it's not set, the key is empty. |
 | `PayloadCodec`, `KeyCodec` | map entry | The codec for the entry's points, in place of the default. The value is a name, or a codec object, for one that's only used there. |
 | `PointIdentities` | port, or codec | See [finding the point](#finding-the-point-for-a-message). |
-| `DateTimeOptions`, `OctetStringFormat`, `RegexEscapeTemplates` | port, or codec | As now, as the defaults for all codecs, and a codec can override them. `DateTimeOptions` and `OctetStringFormat` are the default options of the `DateTime` conversion and of octet strings as text. (`DateTimeFormat` and `DateTimeIsUTC` are gone: see [date and time](#date-and-time).) |
+| `DateTimeOptions`, `OctetStringFormat`, `RegexEscapeTemplates`, `PublishSequenceGuarantee` | port, or codec | As now, as the defaults for all codecs, and a codec can override them. `DateTimeOptions` and `OctetStringFormat` are the default options of the `DateTime` conversion and of octet strings as text. (`DateTimeFormat` and `DateTimeIsUTC` are gone: see [date and time](#date-and-time).) |
 | `Fields` | codec | How placeholders are converted throughout the codec: see [`Fields`](#fields). |
 | `KeyClashDetection`, `PointTranslationSource`, `PointTranslationMap` (with `Index`, `Range`, `Source`, extra fields) | port | As now. |
 | `DefaultTopic` and `Topic` (KafkaPort) | | As now. |
@@ -103,7 +99,8 @@ A port has a `Codecs` block of named definitions, and says which codec to use fo
 
 | Name | |
 |---|---|
-| `builtin:default-json` | A `Template` codec with [the default template](../../Code/Libs/ODC/TranslationConfig.md#the-default-template). (A `JSON` codec with no layout makes the same members, typed: see [the default event layout](#default-event-layout).) |
+| `builtin:default-template` | A `Template` codec with [the default template](../../Code/Libs/ODC/TranslationConfig.md#the-default-template). (A `JSON` codec with no layout makes the same members, typed: see [the default event layout](#default-event-layout).) |
+| `builtin:default-json` | A `JSON` codec with [the default event layout](#default-event-layout). |
 | `builtin:default-cbor` | A `CBOR` codec with [the default event layout](#default-event-layout). |
 | `builtin:sparkplug_b` | See [Sparkplug B](#example-sparkplug-b). |
 
@@ -190,6 +187,10 @@ A layout is the shape of a message. In the structured codecs (`JSON`, `CBOR`, `P
 | `Fragments` | Named pieces of layout, to use with `{"$Ref" : "name"}` wherever a layout is wanted. |
 
 A single event is a batch of one: an event gets the envelope, with one item in it. A port can ask for any number of items in one message (the Sparkplug birth message has all the points in it), or let the codec's own logic (a Lua script) choose.
+
+**Member order.** The members of an object in a config are read in alphabetical order, not the order that they're written in, so a layout object makes a message
+whose members are in alphabetical order. JSON and CBOR maps aren't ordered, so a reader shouldn't care. Where order matters, use an array (a positional `Item`,
+a `Map` written as a list of pairs, `Fields`, `PointIdentities`).
 
 **Reading an envelope.** A message with several items gives one event for each. The envelope's own fields are read too:
 
@@ -287,9 +288,10 @@ CBOR translation isn't used anywhere yet, so nothing is kept for compatibility. 
 
 * **Definite length.** Arrays and maps are written with their length (the layout knows it, also for `<ITEMS>`), not as indefinite-length items.
   The reader accepts both.
-* **Preferred float size.** A floating point value is written as the shortest of half, single and double precision that doesn't change it
-  (`1.0` is 3 bytes, `0.1` is 9 including the type byte). `"$As" : "Float32"` or `"Float64"` forces a size.
-* **Any field can be a map key**, with its own type: `{"<INDEX>" : "<PAYLOAD>"}` has an integer key. (In `JSON` keys are text, so they're converted.)
+* **Float size.** A floating point value is written as single precision if that doesn't change it, and double otherwise (`1.0` is 5 bytes,
+  `0.1` is 9 including the type byte). The reader also takes half precision.
+* **Map keys are text.** A field that's a key is written as text (`{"<INDEX>" : "<PAYLOAD>"}` has the key `"7"`), as in `JSON`. A message with other
+  kinds of keys is read with their text.
 * **Maps are read by key.** Members can be in any order, and members that the layout doesn't mention are ignored, so a message can have more
   added to it without breaking readers. Arrays are positional. A literal in the layout has to be equal to the message's.
 * **The payload is optional**, as in the other codecs. A missing timestamp is the time the message is read, as in the other codecs.
@@ -467,7 +469,14 @@ Fixed decimal places and other number formatting aren't there yet.
 { "$Field" : "<PAYLOAD:Code>", "$As" : "Map", "Map" : { "LATCH_ON" : "CLOSE", "PULSE_ON" : "CLOSE", "LATCH_OFF" : "OPEN" } }
 ```
 
-It's used both ways. When reading, the first entry that has the message's value wins (so `"CLOSE"` is read as `LATCH_ON`), unless `MapRead` gives the table for reading. The keys of a table are text, as in any JSON object: `"true"` matches a boolean `true`, and `"1"` an integer `1`. A value that isn't in the table is handled by `OnRangeError`.
+It's used both ways. When reading, the table is turned around. If several entries have the same value (here `"CLOSE"`), which one is read back has to be said:
+
+* `MapRead` gives the table for reading: `"MapRead" : { "CLOSE" : "LATCH_ON" }`.
+* Or write the table as a list of `[from, to]` pairs, where the first one that has the message's value is read, and for writing the first of a repeated `from` counts:
+  `"Map" : [ ["LATCH_ON", "CLOSE"], ["PULSE_ON", "CLOSE"], ["LATCH_OFF", "OPEN"] ]` reads `"CLOSE"` as `LATCH_ON`. The members of an object aren't kept in order, so
+  a `Map` object with repeated values and no `MapRead` is a config error.
+
+The keys of a table are text: `"true"` matches a boolean `true`, and `"1"` an integer `1`. A value that isn't in the table is handled by `OnRangeError`.
 
 ### Parts of a payload
 
@@ -604,12 +613,13 @@ deserialiser->SetOutput(on_events, on_error);
 deserialiser->Feed(payload, key_context);
 ```
 
-* Codecs that don't hold state (every type here except `Lua`) use a synchronous helper, and call the output before `Feed` returns, on the calling thread.
-* Stateful ones run on their own strand.
+* `Feed` is a post: it returns at once, and the output is called later, from another thread. A codec that doesn't hold state (every type here except `Lua`) runs its inputs on a strand of its own, so its outputs are in the order of its inputs; with `"PublishSequenceGuarantee" : false` (a port or a codec option) they run in parallel on the io pool, and the order isn't kept. A stateful codec (`Lua`) always keeps the order, and ignores the option.
+* An input is copied when it's fed: the caller's buffer is only good for the call.
+* `Drain(done)` (on a translator and on the engine) flushes, and calls `done` once everything fed before has been processed and its outputs called. A port uses it when it stops.
 * Inputs are owned by the translator once given (they may be used later on another thread).
 * An output is never called after the translator has been shut down.
 * The order of the messages from one translator is kept. Between translators it isn't: two points with different codecs can have their messages in a different order from the events.
-* A consumer's offset should only be committed once the output has been called for its record (or the error output).
+* A consumer commits a record's offset once it has been fed to the translator, as the translator owns it from then on (a clean stop drains them). Back-pressure is the number of fed records that aren't finished: `MaxRecordsInFlight`.
 
 The `TranslationEngine` has the same shape, and adds the channel and key to a message. The C API gets matching functions that take **callbacks** (with a user pointer) for messages, events and errors, a way to feed values and a variant, a flush, and a destroy that guarantees that no callback runs after it returns. There are no blocking wrappers.
 
@@ -795,7 +805,7 @@ What the parts do:
 * **Conversions.** In `controls`, the code is mapped to the words of the schema, and the pulse time is scaled to seconds. A code that isn't in the map (a `TRIP_PULSE_ON`) is an error, because of `OnRangeError`: the control isn't sent. `<TIMESTAMP>` is milliseconds here, the default, because `Fields` belongs to `telemetry`.
 * **Per point.** The breaker's control uses `controls`, and its own topic.
 
-For an analog event (`Voltage`, `11.02`, online, at `2026-12-08T01:02:03.456Z`), the key is `SITE1/RTU1/Voltage` and the message is (spaced out here):
+For an analog event (`Voltage`, `11.02`, online, at `2026-12-08T01:02:03.456Z`), the key is `SITE1/RTU1/Voltage` and the message is (spaced out here, and with the members in the order of the layout: in the message they're in alphabetical order, as JSON objects aren't ordered):
 
 ```json
 {
@@ -819,7 +829,7 @@ The items for the other points:
 A `PULSE_ON` control for `Breaker`, with an on time of 1000ms, goes to `site-controls` with the key `SITE1/RTU1/Breaker`. The message is this CBOR (in CBOR's diagnostic notation):
 
 ```
-["RTU1", "Breaker", "PULSE", 1.0, 1796691723456]
+["RTU1", "Breaker", "PULSE", 1.0, 1796691723456]   (1.0 is a single precision float, 5 bytes)
 ```
 
 ### A consumer: controls from another system
@@ -861,7 +871,8 @@ A consumer port reads commands that another system writes in its own JSON schema
 					"command" :
 					{
 						"$Field" : "<PAYLOAD:Code>", "$As" : "Map",
-						"Map" : { "LATCH_ON" : "CLOSE", "CLOSE_PULSE_ON" : "CLOSE", "LATCH_OFF" : "OPEN", "PULSE_ON" : "PULSE", "TRIP_PULSE_ON" : "TRIP" }
+						"Map" : { "LATCH_ON" : "CLOSE", "CLOSE_PULSE_ON" : "CLOSE", "LATCH_OFF" : "OPEN", "PULSE_ON" : "PULSE", "TRIP_PULSE_ON" : "TRIP" },
+						"MapRead" : { "CLOSE" : "LATCH_ON", "OPEN" : "LATCH_OFF", "PULSE" : "PULSE_ON", "TRIP" : "TRIP_PULSE_ON" }
 					}
 				},
 				"PointIdentities" : [ ["Tag"], ["Device", "Name"] ]
@@ -882,7 +893,7 @@ How each message is read:
 | Message | Point (found by) | Event |
 |---|---|---|
 | `{"device":"RTU1","point":"Breaker","command":"PULSE"}` | `Breaker` (no `tag`, so `Device` and `Name`) | `ControlRelayOutputBlock` 0: `PULSE_ON`, `Count` 1, `OnTimeMs` 1000 (the point's field), `OffTimeMs` 100 (the type's default), `Status` `SUCCESS` |
-| `{"tag":"BRK-01","command":"CLOSE","seconds":2}` | `Breaker` (`Tag`) | `ControlRelayOutputBlock` 0: `LATCH_ON` (the first entry for `"CLOSE"`), `OnTimeMs` 2000 (from the message) |
+| `{"tag":"BRK-01","command":"CLOSE","seconds":2}` | `Breaker` (`Tag`) | `ControlRelayOutputBlock` 0: `LATCH_ON` (`MapRead` for `"CLOSE"`), `OnTimeMs` 2000 (from the message) |
 | `{"device":"RTU1","point":"PowerLimit","setpoint":5.5}` | `PowerLimit` | `AnalogOutputDouble64` 0: `Value` 5.5, `Status` `SUCCESS` |
 | `{"device":"RTU1","point":"Breaker","command":"TOGGLE"}` | `Breaker` | none: `"TOGGLE"` isn't in the map, so it's an error (`OnRangeError` is `Error` by default) |
 | `{"device":"RTU9","point":"Breaker","command":"OPEN"}` | none | none: dropped, with a warning |
@@ -894,7 +905,7 @@ What the parts do:
 * **Point identities.** The first list that the message has all of finds the point: a tag if there is one, otherwise the device and the name.
 * **One layout for two event types.** `seconds` is a part of a control and `setpoint` of a setpoint. When reading, a member for a part that the point's event type doesn't have is ignored for that point (see [parts of a payload](#parts-of-a-payload)).
 * **Defaults for parts.** A part the message doesn't have comes from the point's field of the same name (`OnTimeMs`), then a parameter, then the type's default.
-* **`Map` both ways.** `"CLOSE"` reads as `LATCH_ON`, the first entry for it. If this consumer also wrote commands, `CLOSE_PULSE_ON` would be written as `"CLOSE"` too.
+* **`Map` both ways.** `"CLOSE"` reads as `LATCH_ON`, as `MapRead` says (the table has two keys for it, so without `MapRead` that's an error). If this consumer also wrote commands, `CLOSE_PULSE_ON` would be written as `"CLOSE"` too.
 * **`$Ref`** puts a fragment in place.
 
 ## Migrating from the current options

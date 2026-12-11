@@ -27,6 +27,7 @@
 #include "DataConcentrator.h"
 #include "NullPort.h"
 #include "CAPI/C_Port.h"
+#include "CAPI/C_Translation.h"
 #include "CAPI/C_UI.h"
 #include "CAPI/C_Transform.h"
 #include <opendatacon/IOTypesJSON.h>
@@ -988,6 +989,10 @@ void DataConcentrator::ProcessElements(const Json::Value& JSONRoot)
 	log->critical("Log level set to {}", spdlog::level::level_string_views[levels.first]);
 	log->critical("Console level set to {}", spdlog::level::level_string_views[levels.second]);
 	log->info("Loading configuration... ");
+
+	//conversions are global, so they're registered before any port is built
+	if(JSONRoot.isMember("TranslationLibraries"))
+		odc::LoadTranslationLibraries(JSONRoot["TranslationLibraries"]);
 
 	//Configure the user interface
 	if(JSONRoot.isMember("Plugins"))

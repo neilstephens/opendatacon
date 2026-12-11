@@ -21,180 +21,540 @@
  * Translation.cpp
  */
 
+#include "Codecs.h"
 #include <opendatacon/Translation.h>
-#include <opendatacon/TemplateTranslation.h>
-#include <opendatacon/CBORTranslation.h>
+#include <opendatacon/Layout.h>
 #include <opendatacon/Platform.h>
 #include <map>
 #include <mutex>
-#include <stdexcept>
+#include <sstream>
 
 namespace odc
 {
 
-std::string DefaultJSONwPlaceholders()
+/*********************************************************************/
+/*  Point resolution                                                 */
+/*********************************************************************/
+
+std::string PointResolver::MakeKey(const std::vector<std::string>& values)
 {
-	return R"(
-{
-	"EventType": "<EVENTTYPE>",
-	"NumericEventType": <EVENTTYPE_RAW>,
-	"Index": <INDEX>,
-	"Description": "<POINT:Name>",
-	"Timestamp": <TIMESTAMP>,
-	"DateTime": "<DATETIME>",
-	"Quality": "<QUALITY>",
-	"NumericQuality": <QUALITY_RAW>,
-	"Payload": <PAYLOAD>,
-	"SourcePort": "<SOURCEPORT>",
-	"SenderName": "<SENDERNAME>"
-}
-)";
+	std::string key;
+	for(const auto& v : values)
+	{
+		key += std::to_string(v.size());
+		key += ':';
+		key += v;
+	}
+	return key;
 }
 
-std::string DefaultCBORStructure()
+std::optional<PointIdentity> PointResolver::Resolve(const std::function<const std::string*(const std::string&)>& get) const
 {
-	return R"( ["TIMESTAMP","EVENTTYPE_RAW","SOURCEPORT","INDEX","QUALITY_RAW","PAYLOAD"] )";
+	for(size_t i = 0; i < Lists.size(); ++i)
+	{
+		std::vector<std::string> values;
+		for(const auto& name : Lists[i])
+		{
+			auto v = get(name);
+			if(!v)
+				break;
+			values.push_back(*v);
+		}
+		if(values.size() != Lists[i].size() || values.empty())
+			continue;
+		auto it = Indexes[i].find(MakeKey(values));
+		if(it == Indexes[i].end())
+			return std::nullopt;
+		return it->second;
+	}
+	return std::nullopt;
 }
+
+std::shared_ptr<const TypedPointFields> ISerialiser::TypePointFields(const ExtraPointFields& extra) const
+{
+	auto typed = std::make_shared<TypedPointFields>();
+	for(const auto& [name, text] : extra)
+		typed->emplace(name, text);
+	return typed;
+}
+
+/*********************************************************************/
+/*  Sync helpers                                                     */
+/*********************************************************************/
+
+void PostedWork::SetPublishSequenceGuarantee(bool guarantee)
+{
+	//(before the first input)
+	Ordered = guarantee;
+}
+
+void PostedWork::Post(std::function<void (bool)> work)
+{
+	++Pending;
+	auto run = [self = shared_from_this(), work = std::move(work)]()
+		     {
+			     work(self->Closed);
+			     self->Complete();
+		     };
+	if(Ordered)
+	{
+		std::call_once(StrandMade, [this]{ Strand = std::shared_ptr<strand_t>(asio_service::Get()->make_strand().release(), [](strand_t* s){ delete s; }); });
+		Strand->post(std::move(run));
+	}
+	else
+		asio_service::Get()->post(std::move(run));
+}
+
+void PostedWork::Complete()
+{
+	if(--Pending == 0)
+		FireWaiters();
+}
+
+void PostedWork::FireWaiters()
+{
+	std::vector<DoneCallback> waiters;
+	{
+		std::scoped_lock lck(Mutex);
+		waiters.swap(Waiters);
+	}
+	for(auto& w : waiters)
+		if(w)
+			w(true);
+}
+
+void PostedWork::Drain(DoneCallback done)
+{
+	{
+		std::scoped_lock lck(Mutex);
+		Waiters.push_back(std::move(done));
+	}
+	if(Pending == 0)
+		FireWaiters();
+}
+
+void SyncSerialiser::SetOutput(MessageSink sink, ErrorSink error)
+{
+	Sink = std::move(sink);
+	Error = std::move(error);
+}
+
+void SyncSerialiser::Feed(const SerialiseContext& context, DoneCallback done)
+{
+	Work->Post([self = shared_from_this(), context, done = std::move(done)](bool closed)
+		{
+			if(closed)
+			{
+				if(done)
+					done(false);
+				return;
+			}
+			self->FeedNow(context, done);
+		});
+}
+
+void SyncSerialiser::FeedBatch(const std::vector<SerialiseContext>& items, const DynamicFields& envelope, const std::string& variant, DoneCallback done)
+{
+	Work->Post([self = shared_from_this(), items, envelope, variant, done = std::move(done)](bool closed)
+		{
+			if(closed)
+			{
+				if(done)
+					done(false);
+				return;
+			}
+			self->FeedBatchNow(items, envelope, variant, done);
+		});
+}
+
+void SyncSerialiser::FeedNow(const SerialiseContext& context, const DoneCallback& done)
+{
+	bool ok = true;
+	try
+	{
+		if(auto out = Serialise(context))
+			Sink(MessageOut{context.MessageRoute, context.Cookie, std::nullopt, std::move(*out), context.Variant});
+	}
+	catch(const std::exception& e)
+	{
+		ok = false;
+		auto desc = context.Event ? " [" + ToString(context.Event->GetEventType()) + "(" + std::to_string(context.Event->GetIndex()) + ") from '"
+		            + context.SenderName + "' (source '" + context.Event->GetSourcePort() + "')]" : std::string();
+		Error(e.what() + desc);
+	}
+	if(done)
+		done(ok);
+}
+
+void SyncSerialiser::FeedBatchNow(const std::vector<SerialiseContext>& items, const DynamicFields& envelope, const std::string& variant, const DoneCallback& done)
+{
+	bool ok = true;
+	try
+	{
+		for(auto& out : SerialiseBatch(items, envelope, variant))
+			Sink(MessageOut{items.empty() ? nullptr : items.front().MessageRoute, items.empty() ? nullptr : items.front().Cookie, std::nullopt, std::move(out), variant});
+	}
+	catch(const std::exception& e)
+	{
+		ok = false;
+		Error(e.what());
+	}
+	if(done)
+		done(ok);
+}
+
+std::vector<uint8_t> SyncSerialiser::SerialiseNow(const SerialiseContext& context) const
+{
+	auto out = Serialise(context);
+	if(!out)
+		throw TranslationError("The key serialiser didn't make a key");
+	return std::move(*out);
+}
+
+std::vector<std::vector<uint8_t>> SyncSerialiser::SerialiseBatch(const std::vector<SerialiseContext>& items, const DynamicFields&, const std::string& variant) const
+{
+	std::vector<std::vector<uint8_t>> messages;
+	for(const auto& item : items)
+	{
+		auto ctx = item;
+		ctx.Variant = variant;
+		if(auto out = Serialise(ctx))
+			messages.push_back(std::move(*out));
+	}
+	return messages;
+}
+
+void SyncDeserialiser::SetOutput(EventSink sink, ErrorSink error)
+{
+	Sink = std::move(sink);
+	Error = std::move(error);
+}
+
+void SyncDeserialiser::Feed(const uint8_t* data, size_t size, const KeyContext& key, const std::string& variant, DoneCallback done)
+{
+	//the input is only good for the call, so it's copied
+	Work->Post([self = shared_from_this(), payload = std::vector<uint8_t>(data, data+size),
+		      key_bytes = std::vector<uint8_t>(key.Key, key.Key + (key.Key ? key.KeySize : 0)), has_key = key.Key != nullptr,
+		      hint = key.Hint, resolver = key.Resolver, variant, done = std::move(done)](bool closed)
+		{
+			if(closed)
+			{
+				if(done)
+					done(false);
+				return;
+			}
+			KeyContext ctx;
+			ctx.Key = has_key ? key_bytes.data() : nullptr;
+			ctx.KeySize = key_bytes.size();
+			ctx.Hint = hint;
+			ctx.Resolver = resolver;
+			self->FeedNow(payload.data(), payload.size(), ctx, variant, done);
+		});
+}
+
+void SyncDeserialiser::FeedNow(const uint8_t* data, size_t size, const KeyContext& key, const std::string& variant, const DoneCallback& done)
+{
+	bool ok = true;
+	try
+	{
+		auto events = Deserialise(data, size, key, variant);
+		if(events.Items.empty())
+		{
+			ok = false;
+			Error("There are no events in the message");
+		}
+		else
+			Sink(std::move(events));
+	}
+	catch(const std::exception& e)
+	{
+		ok = false;
+		Error(e.what());
+	}
+	if(done)
+		done(ok);
+}
+
+/*********************************************************************/
+/*  Built in codecs                                                  */
+/*********************************************************************/
+
+namespace
+{
+Json::Value ParseJson(const std::string& text)
+{
+	Json::Value root;
+	Json::CharReaderBuilder builder;
+	std::string errs;
+	std::istringstream ss(text);
+	if(!Json::parseFromStream(builder, ss, &root, &errs))
+		throw std::logic_error("Bad built in codec: " + errs);
+	return root;
+}
+
+const char* default_fields = R"([
+	{"$Alias" : "EVENTTYPE_NUMBER", "$Field" : "<EVENTTYPE>", "$As" : "Integer"},
+	{"$Alias" : "DATETIME_TEXT", "$Field" : "<TIMESTAMP>", "$As" : "DateTime"},
+	{"$Alias" : "QUALITY_NUMBER", "$Field" : "<QUALITY>", "$As" : "Integer"}
+])";
+}
+
+const Json::Value& DefaultEventLayoutDefinition()
+{
+	static const Json::Value layout = ParseJson(std::string(R"({
+	"Item" :
+	{
+		"EventType" : "<EVENTTYPE>", "NumericEventType" : "<EVENTTYPE_NUMBER>", "Index" : "<INDEX>", "Description" : "<POINT:Name>",
+		"Timestamp" : "<TIMESTAMP>", "DateTime" : "<DATETIME_TEXT>", "Quality" : "<QUALITY>", "NumericQuality" : "<QUALITY_NUMBER>",
+		"Payload" : "<PAYLOAD>", "SourcePort" : "<SOURCEPORT>", "SenderName" : "<SENDERNAME>"
+	},
+	"Fields" : )") + default_fields + "}");
+	return layout;
+}
+
+const Json::Value* BuiltInCodec(const std::string& name)
+{
+	static const std::map<std::string,Json::Value> codecs = []
+										  {
+											  std::map<std::string,Json::Value> m;
+											  auto json = ParseJson(std::string(R"({"Type" : "Template", "Fields" : )") + default_fields + "}");
+											  json["Template"] = "\n{\n"
+											                     "\t\"EventType\": \"<EVENTTYPE>\",\n"
+											                     "\t\"NumericEventType\": <EVENTTYPE_NUMBER>,\n"
+											                     "\t\"Index\": <INDEX>,\n"
+											                     "\t\"Description\": \"<POINT:Name>\",\n"
+											                     "\t\"Timestamp\": <TIMESTAMP>,\n"
+											                     "\t\"DateTime\": \"<DATETIME_TEXT>\",\n"
+											                     "\t\"Quality\": \"<QUALITY>\",\n"
+											                     "\t\"NumericQuality\": <QUALITY_NUMBER>,\n"
+											                     "\t\"Payload\": <PAYLOAD>,\n"
+											                     "\t\"SourcePort\": \"<SOURCEPORT>\",\n"
+											                     "\t\"SenderName\": \"<SENDERNAME>\"\n"
+											                     "}\n";
+											  m["builtin:default-template"] = json;
+											  auto cbor = DefaultEventLayoutDefinition();
+											  cbor["Type"] = "CBOR";
+											  m["builtin:default-cbor"] = cbor;
+											  auto structured = DefaultEventLayoutDefinition();
+											  structured["Type"] = "JSON";
+											  m["builtin:default-json"] = structured;
+											  //Sparkplug B payloads. The points need a Name, and the type of their value: DataType (Int32, Float, Double, Boolean or String),
+											  //	DataTypeId (the Sparkplug number of that type) and an optional Alias. The variants are birth, data and death.
+											  m["builtin:sparkplug_b"] = ParseJson(R"({
+	"Type" : "Protobuf",
+	"DescriptorSet" : "builtin:sparkplug_b",
+	"Message" : "org.eclipse.tahu.protobuf.Payload",
+	"Envelope" : { "timestamp" : "<NOW>", "seq" : "<DYN:seq>", "metrics" : "<ITEMS>" },
+	"Fragments" :
+	{
+		"value" : { "$Switch" : "<POINT:DataType>", "$Cases" :
+			{
+				"Int32"   : { "int_value"     : { "$Field" : "<PAYLOAD>", "$As" : "Int32Bits" } },
+				"Float"   : { "float_value"   : "<PAYLOAD>" },
+				"Double"  : { "double_value"  : "<PAYLOAD>" },
+				"Boolean" : { "boolean_value" : "<PAYLOAD>" },
+				"String"  : { "string_value"  : "<PAYLOAD>" }
+			} },
+		"quality" : { "keys" : ["Quality"], "values" : [ { "type" : 3, "int_value" : "<QUALITY>" } ] }
+	},
+	"Item" : { "alias" : "<POINT:Alias>", "timestamp" : "<TIMESTAMP>", "properties" : { "$Ref" : "quality" }, "value" : { "$Ref" : "value" } },
+	"Variants" :
+	{
+		"birth" : { "Item" : { "name" : "<POINT:Name>", "alias" : "<POINT:Alias>", "datatype" : "<POINT:DataTypeId>",
+			"timestamp" : "<TIMESTAMP>", "properties" : { "$Ref" : "quality" }, "value" : { "$Ref" : "value" } } },
+		"data" : { "Item" : { "alias" : "<POINT:Alias>", "timestamp" : "<TIMESTAMP>", "properties" : { "$Ref" : "quality" }, "value" : { "$Ref" : "value" } } },
+		"death" : { "Envelope" : { "timestamp" : "<NOW>", "metrics" : [ { "name" : "bdSeq", "datatype" : 8, "long_value" : "<DYN:bdSeq>" } ] } }
+	},
+	"PointIdentities" : [ ["Alias"], ["Name"] ]
+})");
+											  //The topics: spBv1.0/<group>/<DBIRTH|DDATA>/<node>/<device>. Give the Group and Node as parameters.
+											  m["builtin:sparkplug_b-topic"] = ParseJson(R"({
+	"Type" : "Template",
+	"RequiredParams" : ["Group", "Node"],
+	"Variants" :
+	{
+		"birth" : { "Template" : "spBv1.0/<PARAM:Group>/DBIRTH/<PARAM:Node>/<POINT:Device>" },
+		"data"  : { "Template" : "spBv1.0/<PARAM:Group>/DDATA/<PARAM:Node>/<POINT:Device>" }
+	}
+})");
+											  return m;
+										  }();
+	auto it = codecs.find(name);
+	return it == codecs.end() ? nullptr : &it->second;
+}
+
+/*********************************************************************/
+/*  Factory                                                          */
+/*********************************************************************/
 
 namespace
 {
 struct Registry
 {
-	std::mutex mtx;
-	std::map<EventTranslationMethod,TranslationFactory::SerialiserCreator> serialisers;
-	std::map<EventTranslationMethod,TranslationFactory::DeserialiserCreator> deserialisers;
-	//the handle of the lazily loaded Lua implementation
-	module_ptr lua_module = nullptr;
+	std::mutex Mutex;
+	std::map<std::string,TranslationFactory::SerialiserCreator> Serialisers;
+	std::map<std::string,TranslationFactory::DeserialiserCreator> Deserialisers;
+	std::map<std::string,module_ptr> Modules;
 };
 Registry& GetRegistry()
 {
 	//Deliberately leaked. The creators are code that lives in (possibly dynamically loaded) modules,
 	//	which may be unloaded before static destruction.
-	static Registry& registry = *new Registry;
+	static Registry& registry = *[]
+	{
+		auto reg = new Registry;
+		reg->Serialisers["Template"] = CreateTemplateSerialiser;
+		reg->Deserialisers["Template"] = CreateTemplateDeserialiser;
+		reg->Serialisers["JSON"] = CreateJSONSerialiser;
+		reg->Deserialisers["JSON"] = CreateJSONDeserialiser;
+		reg->Serialisers["CBOR"] = CreateCBORSerialiser;
+		reg->Deserialisers["CBOR"] = CreateCBORDeserialiser;
+		reg->Serialisers["Literal"] = CreateLiteralSerialiser;
+		reg->Deserialisers["Literal"] = [](const Json::Value&, const CodecEnv&)->std::shared_ptr<IDeserialiser>
+							  {
+								  throw TranslationError("A Literal codec can't read messages");
+							  };
+		return reg;
+	}();
 	return registry;
 }
 
-//Load the LuaWrappers library, and let it register the Lua method. Returns whether Lua is then registered.
-//	The module is never unloaded, because the registered creators are code in it.
-bool TryLoadLua()
+//Codec types that are implemented by a library that's loaded when one is first needed: type, library, function that registers it
+struct LazyType
+{
+	const char* Type;
+	const char* Library;
+	const char* Function;
+};
+const LazyType lazy_types[] =
+{
+	{"Lua", "LuaWrappers", "RegisterLuaTranslation"},
+	{"Protobuf", "ODCProtobuf", "RegisterProtobufCodec"},
+};
+
+//Loads the library that has a type, and lets it register. Returns whether the type is then registered.
+bool TryLoad(const std::string& type)
 {
 	auto& reg = GetRegistry();
+	const LazyType* lazy = nullptr;
+	for(const auto& l : lazy_types)
+		if(type == l.Type)
+			lazy = &l;
+	if(!lazy)
+		return false;
 	{
-		std::scoped_lock lck(reg.mtx);
-		if(reg.serialisers.count(EventTranslationMethod::Lua))
+		std::scoped_lock lck(reg.Mutex);
+		if(reg.Serialisers.count(type))
 			return true;
-		if(reg.lua_module)
-			return false; //already tried, and it didn't work
+		if(reg.Modules.count(lazy->Library))
+			return false; //already tried
 	}
-
 	//don't hold the lock while loading, because registering needs it
-	auto lib_name = GetLibFileName("LuaWrappers");
-	auto handle = LoadModule(lib_name);
+	auto handle = LoadModule(GetLibFileName(lazy->Library));
+	{
+		std::scoped_lock lck(reg.Mutex);
+		reg.Modules[lazy->Library] = handle;
+	}
 	if(!handle)
 		return false;
-	auto register_func = reinterpret_cast<void (*)()>(LoadSymbol(handle, "RegisterLuaTranslation"));
-	{
-		std::scoped_lock lck(reg.mtx);
-		reg.lua_module = handle;
-	}
+	auto register_func = reinterpret_cast<void (*)()>(LoadSymbol(handle, lazy->Function));
 	if(!register_func)
 		return false;
 	register_func();
-
-	std::scoped_lock lck(reg.mtx);
-	return reg.serialisers.count(EventTranslationMethod::Lua) > 0;
+	std::scoped_lock lck(reg.Mutex);
+	return reg.Serialisers.count(type) > 0;
 }
 
-template <typename T, typename M>
-T FindCreator(M& creators, EventTranslationMethod method)
+template <typename Creator>
+Creator Find(std::map<std::string,Creator>& creators, const std::string& type)
 {
 	auto& reg = GetRegistry();
 	{
-		std::scoped_lock lck(reg.mtx);
-		auto it = creators.find(method);
+		std::scoped_lock lck(reg.Mutex);
+		auto it = creators.find(type);
 		if(it != creators.end())
 			return it->second;
 	}
-	if(method == EventTranslationMethod::Lua && TryLoadLua())
+	if(TryLoad(type))
 	{
-		std::scoped_lock lck(reg.mtx);
-		auto it = creators.find(method);
+		std::scoped_lock lck(reg.Mutex);
+		auto it = creators.find(type);
 		if(it != creators.end())
 			return it->second;
 	}
 	return nullptr;
 }
 
-std::string UnavailableMessage(EventTranslationMethod method)
+std::string Unavailable(const std::string& type)
 {
-	if(method == EventTranslationMethod::Lua)
-		return "Lua translation isn't available: the "+GetLibFileName("LuaWrappers")+" library couldn't be loaded";
-	return "Translation method "+std::to_string(static_cast<int>(method))+" is not available (no implementation registered)";
+	for(const auto& l : lazy_types)
+		if(type == l.Type)
+			return std::string(type) + " translation isn't available: the " + GetLibFileName(l.Library) + " library couldn't be loaded";
+	return "There's no codec type '" + type + "'";
+}
+
+std::string TypeOf(const Json::Value& def)
+{
+	if(!def.isObject() || !def.isMember("Type") || !def["Type"].isString())
+		throw TranslationError("A codec definition needs a Type");
+	return def["Type"].asString();
 }
 }
 
-void TranslationFactory::Register(EventTranslationMethod method, SerialiserCreator serialiser, DeserialiserCreator deserialiser)
+void TranslationFactory::Register(const std::string& type, SerialiserCreator serialiser, DeserialiserCreator deserialiser)
 {
 	auto& reg = GetRegistry();
-	std::scoped_lock lck(reg.mtx);
-	reg.serialisers[method] = std::move(serialiser);
-	reg.deserialisers[method] = std::move(deserialiser);
+	std::scoped_lock lck(reg.Mutex);
+	reg.Serialisers[type] = std::move(serialiser);
+	reg.Deserialisers[type] = std::move(deserialiser);
 }
 
-bool TranslationFactory::IsRegistered(EventTranslationMethod method)
+bool TranslationFactory::IsRegistered(const std::string& type)
 {
-	if(method == EventTranslationMethod::Template || method == EventTranslationMethod::CBOR)
-		return true;
 	auto& reg = GetRegistry();
-	std::scoped_lock lck(reg.mtx);
-	return reg.serialisers.count(method) > 0;
+	std::scoped_lock lck(reg.Mutex);
+	return reg.Serialisers.count(type) > 0;
 }
 
-bool TranslationFactory::IsAvailable(EventTranslationMethod method)
+bool TranslationFactory::IsAvailable(const std::string& type)
 {
-	return IsRegistered(method) || (method == EventTranslationMethod::Lua && TryLoadLua());
+	return IsRegistered(type) || TryLoad(type);
 }
 
-std::shared_ptr<ISerialiser> TranslationFactory::CreateSerialiser(EventTranslationMethod method, const Spec& spec, const TranslationConfig& config, TranslationRole role)
+namespace
 {
-	switch(method)
-	{
-		case EventTranslationMethod::Template:
-			return std::make_shared<TemplateSerialiser>(spec.Content, config);
-		case EventTranslationMethod::CBOR:
-			return std::make_shared<CBORSerialiser>(spec.Content, config);
-		default:
-		{
-			auto creator = FindCreator<SerialiserCreator>(GetRegistry().serialisers, method);
-			if(!creator)
-				throw std::runtime_error(UnavailableMessage(method));
-			auto pSer = creator(spec, config, role);
-			if(!pSer)
-				throw std::runtime_error("Failed to create serialiser");
-			return pSer;
-		}
-	}
+bool Guarantee(const Json::Value& definition, const CodecEnv& env)
+{
+	return definition.isMember("PublishSequenceGuarantee") ? definition["PublishSequenceGuarantee"].asBool() : env.Config.PublishSequenceGuarantee;
+}
 }
 
-std::shared_ptr<IDeserialiser> TranslationFactory::CreateDeserialiser(EventTranslationMethod method, const Spec& spec, const TranslationConfig& config)
+std::shared_ptr<ISerialiser> TranslationFactory::CreateSerialiser(const Json::Value& definition, const CodecEnv& env)
 {
-	switch(method)
-	{
-		case EventTranslationMethod::Template:
-			return std::make_shared<TemplateDeserialiser>(spec.Content, config);
-		case EventTranslationMethod::CBOR:
-			return std::make_shared<CBORDeserialiser>(std::make_shared<const CBORSerialiser>(spec.Content, config), config);
-		default:
-		{
-			auto creator = FindCreator<DeserialiserCreator>(GetRegistry().deserialisers, method);
-			if(!creator)
-				throw std::runtime_error(UnavailableMessage(method));
-			auto pDes = creator(spec, config);
-			if(!pDes)
-				throw std::runtime_error("Failed to create deserialiser");
-			return pDes;
-		}
-	}
+	auto type = TypeOf(definition);
+	auto creator = Find(GetRegistry().Serialisers, type);
+	if(!creator)
+		throw TranslationError(Unavailable(type));
+	auto pSer = creator(definition, env);
+	if(!pSer)
+		throw TranslationError("Failed to create the " + type + " serialiser");
+	if(auto pSync = std::dynamic_pointer_cast<SyncSerialiser>(pSer))
+		pSync->SetPublishSequenceGuarantee(Guarantee(definition, env));
+	return pSer;
+}
+
+std::shared_ptr<IDeserialiser> TranslationFactory::CreateDeserialiser(const Json::Value& definition, const CodecEnv& env)
+{
+	auto type = TypeOf(definition);
+	auto creator = Find(GetRegistry().Deserialisers, type);
+	if(!creator)
+		throw TranslationError(Unavailable(type));
+	auto pDes = creator(definition, env);
+	if(!pDes)
+		throw TranslationError("Failed to create the " + type + " deserialiser");
+	if(auto pSync = std::dynamic_pointer_cast<SyncDeserialiser>(pDes))
+		pSync->SetPublishSequenceGuarantee(Guarantee(definition, env));
+	return pDes;
 }
 
 } //namespace odc
