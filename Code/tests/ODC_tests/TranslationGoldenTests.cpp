@@ -168,7 +168,8 @@ TEST_CASE(SUITE("CBOR layout with maps and literals"))
 {
 	SerialiserHarness ser(R"({"Type": "CBOR", "Item": {"v": 1, "i": "<INDEX>", "nested": {"t": "<EVENTTYPE>"}}, "Fields": [{"$Field": "<EVENTTYPE>", "$As": "Integer"}]})");
 	//a3 616 9 07  6 36e 6573746564 a1 6174 03 6176 01   (members in alphabetical order: i, nested, v)
-	CHECK(buf2hex(ser.SerialiseBytes(MakeAnalog(7, 1.0)).data(), ser.Out.front().Payload.size()) == "a3" "6169" "07" "666e6573746564" "a1" "6174" "03" "6176" "01");
+	const auto bytes = ser.SerialiseBytes(MakeAnalog(7, 1.0));
+	CHECK(buf2hex(bytes.data(), bytes.size()) == "a3" "6169" "07" "666e6573746564" "a1" "6174" "03" "6176" "01");
 }
 
 TEST_CASE(SUITE("missing <POINT:> fields"))

@@ -62,7 +62,8 @@ std::string WriteJson(const std::string& item, const std::shared_ptr<const Event
 std::string HexOf(const std::string& definition, const std::shared_ptr<const EventInfo>& event, const ExtraPointFields& extra = {})
 {
 	SerialiserHarness ser(definition);
-	return buf2hex(ser.SerialiseBytes(event, "", extra).data(), ser.Out.front().Payload.size());
+	const auto bytes = ser.SerialiseBytes(event, "", extra);
+	return buf2hex(bytes.data(), bytes.size());
 }
 
 std::vector<uint8_t> FromHex(const std::string& hex)
