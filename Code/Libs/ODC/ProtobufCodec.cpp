@@ -585,6 +585,21 @@ struct WireError
 
 Data DecodeMessage(const Message& msg, pb_Slice s, int depth);
 
+//A oneof's member is in the Data twice (by its name, and under the oneof's), so messages nested in oneofs double at each level.
+//	The nodes that are copied are counted, so that a hostile message can't make that exponential.
+const size_t MaxOneofCopies = 1000000;
+thread_local size_t OneofCopies = 0;
+
+size_t CountNodes(const Data& d)
+{
+	size_t n = 1;
+	for(const auto& e : d.Elements)
+		n += CountNodes(e);
+	for(const auto& e : d.Entries)
+		n += CountNodes(e.second);
+	return n;
+}
+
 Data DecodeScalar(const Field& field, pb_Slice* s, bool proto3)
 {
 	uint32_t u32 = 0;
@@ -803,7 +818,12 @@ Data DecodeMessage(const Message& msg, pb_Slice s, int depth)
 		const auto& member = msg.Fields[static_cast<size_t>(oneof_member[i])];
 		auto holder = Data::NewMap();
 		if(const auto* found = map.Find(Value(member.Name)))
+		{
+			OneofCopies += CountNodes(*found);
+			if(OneofCopies > MaxOneofCopies)
+				Bad("its oneofs are nested too deeply");
 			holder.Entries.emplace_back(Value(member.Name), *found);
+		}
 		map.Entries.emplace_back(Value(msg.Oneofs[i].Name), std::move(holder));
 	}
 	return map;
@@ -989,6 +1009,7 @@ public:
 		const auto [body, body_size] = Frame.Unwrap(data, size);
 		try
 		{
+			OneofCopies = 0;
 			return DecodeMessage(Root, pb_lslice(reinterpret_cast<const char*>(body), body_size), 0);
 		}
 		catch(const WireError& e)

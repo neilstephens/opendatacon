@@ -189,14 +189,20 @@ public:
 	{
 		if(!Set.Common.PointIdentities.empty())
 			return Set.Common.PointIdentities;
-		std::vector<std::string> names;
-		for(const auto& [num, spec] : Base.Groups)
-			if(spec.Ref.Kind == FieldKind::PointField)
-				names.push_back(spec.Ref.Name);
-		if(names.empty())
-			return {}
-		;
-		return {names};
+		std::vector<std::vector<std::string>> lists;
+		auto add = [&lists](const Compiled& c)
+			     {
+				     std::vector<std::string> names;
+				     for(const auto& [num, spec] : c.Groups)
+					     if(spec.Ref.Kind == FieldKind::PointField && std::find(names.begin(), names.end(), spec.Ref.Name) == names.end())
+						     names.push_back(spec.Ref.Name);
+				     if(!names.empty() && std::find(lists.begin(), lists.end(), names) == lists.end())
+					     lists.push_back(names);
+			     };
+		add(Base);
+		for(const auto& [name, c] : Variants)
+			add(c);
+		return lists;
 	}
 
 	std::set<std::string> VariantNames() const override
