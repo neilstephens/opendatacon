@@ -983,6 +983,7 @@ extern "C" C_TranslationEngine* odc_TranslationCreate(const char* config_json, i
 				for(const auto& d : events.Envelope)
 					dynamic.push_back(DynamicToC(d, strings));
 				C_TranslationEvents out{};
+				out.cookie = events.Cookie.get();
 				out.event_count = cevents.size();
 				out.events = cevents.data();
 				out.dynamic_count = dynamic.size();
@@ -1073,7 +1074,7 @@ extern "C" int odc_TranslationFeed(C_TranslationEngine* engine, const struct C_E
 }
 
 extern "C" int odc_TranslationFeedPayload(C_TranslationEngine* engine, const char* channel,
-	const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size, const char* variant)
+	const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size, const char* variant, void* cookie)
 {
 	if(!engine || (!value && value_size))
 	{
@@ -1082,7 +1083,9 @@ extern "C" int odc_TranslationFeedPayload(C_TranslationEngine* engine, const cha
 	}
 	try
 	{
-		if(!engine->pEngine->FeedPayload(channel ? channel : "", key, key_size, value, value_size, variant ? variant : ""))
+		//the cookie isn't ours to free
+		std::shared_ptr<void> pCookie(cookie, [](void*){});
+		if(!engine->pEngine->FeedPayload(channel ? channel : "", key, key_size, value, value_size, variant ? variant : "", nullptr, cookie ? pCookie : nullptr))
 		{
 			TranslationLastError() = "No deserialiser for the channel and key";
 			return C_TRANSLATION_NO_MATCH;

@@ -1012,6 +1012,10 @@ Protobuf), layouts, conversions; KafkaPort, LuaWrappers and C API (2.0) migrated
   presence are always there when reading (their default, if not set). `Framing`: `ConfluentSchemaRegistry` (a fixed schema id; message indexes zigzag varints, `[0]` is one byte) and `LengthPrefix` (a varint).
 - **Lua:** `odc.Translation` (`Code/Libs/LuaWrappers/README.md`) is the engine for a script, as the C API's `translation_*` functions are (it also has `drain()`, which the C API doesn't). It is in every Lua host,
   so a LuaPort can stand in for an MQTT port. `TranslationEngine::CreateFromConfig()` builds an engine from JSON for both.
-- **Sparkplug:** there's no MQTT port, so it's tested through the engine only. A death message needs a port that calls `FeedBatch` with the `death` variant and no events (not tested).
+- **Sparkplug:** there's no MQTT port, so the session logic is tested by a stand-in: `Code/tests/Integration_tests/SparkplugTests.cpp` runs a node and a host as two LuaPorts (`SparkplugLua/`,
+  using `odc.Translation`) over TCP to a third that stands in for the broker (subscriptions, retained STATE, wills), through a whole opendatacon: births, data with the seq wrapping, a lost
+  message and the rebirth, a clean NDEATH (drained on `Disable()`) and a will, an old will, a host restart. It found three gaps, now closed: the builtin codecs had no node variants (`nbirth`,
+  `death`, `ncmd`, and their topics); a message that has only an envelope couldn't be read (it's now zero events with the `<DYN:>` values); and a port couldn't tell which message events were
+  from (`FeedPayload` has a cookie that comes back in `EventsOut`).
 - **Performance:** see `Design/PayloadSerialisation/bench/README.md`. The serialiser is about 10% (template) to 5x (CBOR with point fields) slower than before in absolute terms (about 0.2 to 1.4 us an event),
   memory per point is about double, and build time for 60,000 points is 0.4 s.

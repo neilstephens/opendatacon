@@ -247,7 +247,7 @@ const char* SPB_POINTS = R"({"Analog": [{"Index": 0, "Device": "RTU7", "Name": "
 TEST_CASE(SUITE("Sparkplug B: birth and data messages for a point"))
 {
 	TestEngine engine(SparkplugSettings(), ParsePTM(SPB_POINTS), TranslationEngine::Direction::Forward);
-	REQUIRE(engine.Engine->PayloadVariants({"", 0, EventType::Analog}) == std::set<std::string>{"birth", "data", "death"});
+	REQUIRE(engine.Engine->PayloadVariants({"", 0, EventType::Analog}) == std::set<std::string>{"birth", "data", "death", "nbirth", "ncmd"});
 	const auto contains = [](const std::vector<uint8_t>& message, const unsigned char* part, size_t size)
 				    {
 					    return std::search(message.begin(), message.end(), part, part + size) != message.end();
@@ -301,9 +301,47 @@ TEST_CASE(SUITE("Sparkplug B: an Int32 is its bits, in the unsigned field"))
 	CHECK(text.find(std::string("\x50\x2a", 2)) != std::string::npos);
 }
 
-TEST_CASE(SUITE("Sparkplug B: a death message has no events, only its envelope"))
+TEST_CASE(SUITE("Sparkplug B: the node's messages have no events, only an envelope, and are made from any point's event"))
 {
-	TestEngine engine(SparkplugSettings(), ParsePTM(SPB_POINTS), TranslationEngine::Direction::Forward);
-	auto serialiser = engine.Engine->PayloadVariants({"", 0, EventType::Analog});
-	REQUIRE(serialiser.count("death") == 1);
+	auto settings = SparkplugSettings();
+	settings.ClashDetection = KeyClashDetection::Dynamic;
+	TestEngine engine(settings, ParsePTM(SPB_POINTS), TranslationEngine::Direction::Both);
+
+	struct Node { const char* Variant; const char* Topic; DynamicFields Dyn; const char* Metric; };
+	const std::vector<Node> nodes =
+	{
+		{"nbirth", "spBv1.0/Plant1/NBIRTH/odc-01", {
+			 {"seq", Value(int64_t(0))}, {"bdSeq", Value(int64_t(7))}
+		 }, "Node Control/Rebirth"},
+		{"death", "spBv1.0/Plant1/NDEATH/odc-01", {
+			 {"bdSeq", Value(int64_t(7))}
+		 }, "bdSeq"},
+		{"ncmd", "spBv1.0/Plant1/NCMD/odc-01", {
+			 {"rebirth", Value(true)}
+		 }, "Node Control/Rebirth"},
+	};
+	for(const auto& node : nodes)
+	{
+		INFO(node.Variant);
+		auto message = engine.Serialise(MakeAnalog(0, 1.0), "", node.Variant, node.Dyn);
+		CHECK(Str(message.Key) == node.Topic);
+		CHECK(Str(message.Value).find(node.Metric) != std::string::npos);
+
+		//read with the variant: no events, the values of the envelope
+		engine.Events.clear();
+		engine.Errors.clear();
+		DoneWaiter waiter;
+		REQUIRE(engine.Engine->FeedPayload(message.Channel, message.Key.data(), message.Key.size(), message.Value.data(), message.Value.size(), node.Variant, waiter.Callback()));
+		waiter.Wait();
+		INFO((engine.Errors.empty() ? std::string("no error") : engine.Errors.front()));
+		REQUIRE(engine.Events.size() == 1);
+		CHECK(engine.Events[0].Items.empty());
+		CHECK(engine.Events[0].Envelope.size() == node.Dyn.size());
+		for(const auto& [name, value] : node.Dyn)
+		{
+			auto found = std::find_if(engine.Events[0].Envelope.begin(), engine.Events[0].Envelope.end(), [&](const auto& d){ return d.first == name; });
+			REQUIRE(found != engine.Events[0].Envelope.end());
+			CHECK(ValueToText(found->second, ConvContext{}) == ValueToText(value, ConvContext{})); //(an unsigned field gives an unsigned value)
+		}
+	}
 }

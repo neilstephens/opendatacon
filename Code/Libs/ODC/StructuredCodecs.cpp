@@ -395,10 +395,16 @@ protected:
 			std::string why;
 			if(!ReadLayout(*layouts.Envelope, &message, env, why))
 				throw TranslationError("The message doesn't match the envelope: " + why);
-			if(!items_data || items_data->Type != Data::Kind::Array)
+			if(items_data && items_data->Type == Data::Kind::Array)
+			{
+				for(const auto& e : items_data->Elements)
+					items.push_back(&e);
+			}
+			//an envelope without <ITEMS> is a message of its own (eg. a Sparkplug death): no events, only what the envelope captured
+			else if(LayoutHasItems(*layouts.Envelope))
 				throw TranslationError("The message has no items where the envelope has <ITEMS>");
-			for(const auto& e : items_data->Elements)
-				items.push_back(&e);
+			if(items.empty() && LayoutHasItems(*layouts.Envelope))
+				throw TranslationError("There are no events in the message");
 		}
 		else
 			items.push_back(&message);

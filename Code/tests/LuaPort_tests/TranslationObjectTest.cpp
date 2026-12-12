@@ -67,12 +67,12 @@ function Enable()
 		on_message = function(self, m)
 			order[#order+1] = "message"
 			report("message", table.concat({m.channel, m.key, m.value, m.variant, tostring(m.cookie)}, "|"))
-			assert(self:feed_payload(m.channel, m.key, m.value))
+			assert(self:feed_payload(m.channel, m.key, m.value, nil, "back"))
 		end,
-		on_events = function(self, events, dynamic)
+		on_events = function(self, events, dynamic, cookie)
 			order[#order+1] = "events"
 			local e = events[1]
-			report("events", #events..","..tostring(e.EventType == odc.EventType.Analog)..","..e.Index..","..e.Payload..","..tostring(self == t))
+			report("events", #events..","..tostring(e.EventType == odc.EventType.Analog)..","..e.Index..","..e.Payload..","..tostring(self == t)..","..tostring(cookie))
 			report("order", table.concat(order, ","))
 		end })
 	report("channels", table.concat(t:channels(), ","))
@@ -85,7 +85,7 @@ end
 	CHECK(h.Expect("channels") == "chan,other");
 	CHECK(h.Expect("mapped") == "true,false");
 	CHECK(h.Expect("message") == "chan|pt/Analog/2|12.500000||cookie1");
-	CHECK(h.Expect("events") == "1,true,2,12.5,true");
+	CHECK(h.Expect("events") == "1,true,2,12.5,true,back");
 	//no callback is made from inside the call that caused it
 	CHECK(h.Expect("order") == "after_feed,message,events");
 	h.Destroy();

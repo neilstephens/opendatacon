@@ -265,13 +265,8 @@ public:
 		}
 		const std::string variant = OptString(L,5);
 		std::shared_ptr<void> cookie;
-		if(!lua_isnoneornil(L,6))
-		{
-			const int ct = lua_type(L,6);
-			if(!(ct == LUA_TBOOLEAN || ct == LUA_TNUMBER || ct == LUA_TSTRING))
-				return PushError(L,"invalid_options: cookie");
-			cookie = std::make_shared<LuaCookie>(LuaCookie{FieldValueFromLua(L,6)});
-		}
+		if(!CookieArg(L,6,cookie))
+			return PushError(L,"invalid_options: cookie");
 		try
 		{
 			engine->Feed(event,sender,dyn,variant,cookie);
@@ -281,6 +276,18 @@ public:
 			return PushError(L,e.what());
 		}
 		return PushTrue(L);
+	}
+
+	//A cookie is a nil, boolean, number or string
+	static bool CookieArg(lua_State* L, int idx, std::shared_ptr<void>& cookie)
+	{
+		if(lua_isnoneornil(L,idx))
+			return true;
+		const int ct = lua_type(L,idx);
+		if(!(ct == LUA_TBOOLEAN || ct == LUA_TNUMBER || ct == LUA_TSTRING))
+			return false;
+		cookie = std::make_shared<LuaCookie>(LuaCookie{FieldValueFromLua(L,idx)});
+		return true;
 	}
 
 	int LuaFeedPayload(lua_State* L)
@@ -294,9 +301,12 @@ public:
 			key = luaL_checklstring(L,3,&key_len);
 		auto value = luaL_checklstring(L,4,&val_len);
 		const std::string variant = OptString(L,5);
+		std::shared_ptr<void> cookie;
+		if(!CookieArg(L,6,cookie))
+			return PushError(L,"invalid_options: cookie");
 		try
 		{
-			if(!engine->FeedPayload(std::string(channel,chan_len),reinterpret_cast<const uint8_t*>(key),key_len,reinterpret_cast<const uint8_t*>(value),val_len,variant))
+			if(!engine->FeedPayload(std::string(channel,chan_len),reinterpret_cast<const uint8_t*>(key),key_len,reinterpret_cast<const uint8_t*>(value),val_len,variant,nullptr,cookie))
 			{
 				lua_pushboolean(L,false);
 				lua_pushstring(L,"no_match");
@@ -530,6 +540,11 @@ private:
 				{
 					PushFieldValue(L,v);
 					lua_setfield(L,-2,k.c_str());
+				}
+				if(auto cookie = static_cast<const LuaCookie*>(events.Cookie.get()))
+				{
+					PushFieldValue(L,cookie->Val);
+					return 3;
 				}
 				return 2;
 			});

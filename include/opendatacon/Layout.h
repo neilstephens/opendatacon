@@ -192,6 +192,9 @@ std::vector<LayoutNode::Piece> ScanPieces(const std::string& text, const CodecCo
 //Matches a layout against a message. Fills in the captures. Returns whether it matches.
 bool ReadLayout(const LayoutNode& node, const Data* data, ReadEnv& env, std::string& why);
 
+//Whether a layout has <ITEMS> in it
+bool LayoutHasItems(const LayoutNode& node);
+
 //The first field in a layout that makes the output depend on more than the point (or empty if it's static for any one point)
 std::string FirstNonStaticField(const LayoutNode& node, SourceLookupMethod lookup);
 

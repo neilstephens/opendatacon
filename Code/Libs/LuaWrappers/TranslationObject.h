@@ -31,12 +31,12 @@
  *      config = <table, or JSON text>,   -- what a port's translation config has: Codecs, PointTranslationMap, DefaultChannel ...
  *      direction = "forward" | "reverse" | "both",   -- default "both"
  *      on_message = function(t, msg) end,            -- msg: channel, key, value (strings), variant, cookie
- *      on_events = function(t, events, dynamic) end, -- events: a list of events; dynamic: the <DYN:> values of the message's envelope
+ *      on_events = function(t, events, dynamic, cookie) end, -- events: a list of events (empty for a message that is only an envelope); dynamic: the <DYN:> values of its envelope; cookie: from feed_payload()
  *      on_error = function(t, err) end }
  *
  *  Methods (true, or nil and an error string, unless said):
  *    t:feed(event [, sender [, dynamic [, variant [, cookie]]]])    events to messages
- *    t:feed_payload(channel, key, value [, variant])                messages to events; false, "no_match" if there's no deserialiser for them
+ *    t:feed_payload(channel, key, value [, variant [, cookie]])      messages to events; false, "no_match" if there's no deserialiser for them
  *    t:is_mapped(event [, sender]) -> boolean
  *    t:flush()
  *    t:drain(fn)                                                    calls fn(t) when what was fed so far has been processed
