@@ -43,8 +43,8 @@ using namespace wiring;
 
 namespace
 {
-const int EdgePort = 20810;
-const int HostPort = 20811;
+const int EdgePort = 20870;
+const int HostPort = 20871;
 
 Json::Value LuaPort(const std::string& name, const std::string& script, const std::map<std::string,int>& numbers)
 {

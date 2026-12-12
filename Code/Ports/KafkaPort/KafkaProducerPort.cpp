@@ -97,7 +97,11 @@ void KafkaProducerPort::PortUp()
 	if(pKafkaProducer)
 	{
 		//it was going down, and still has its producer
-		ProducerClosing = false;
+		if(ProducerClosing)
+		{
+			ProducerClosing = false;
+			PublishEvent(ConnectState::CONNECTED);
+		}
 		return;
 	}
 	PublishEvent(ConnectState::CONNECTED);
@@ -122,16 +126,18 @@ void KafkaProducerPort::PortDown()
 	PublishEvent(ConnectState::DISCONNECTED);
 	//what the serialisers have been given is serialised and sent before the producer goes
 	ProducerClosing = true;
+	//(an earlier drain that finishes after the port came up and went down again mustn't drop the producer)
+	const auto epoch = ++CloseEpoch;
 	auto pProducer = pKafkaProducer;
 	auto weak_self = weak_from_this();
 	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
-	pConf->pEngine->Drain([weak_self,this,pProducer](bool)
+	pConf->pEngine->Drain([weak_self,this,pProducer,epoch](bool)
 		{
 			if(auto self = weak_self.lock())
-				OnStateStrand([weak_self,this,pProducer]()
+				OnStateStrand([weak_self,this,pProducer,epoch]()
 					{
 						if(auto self = weak_self.lock())
-							if(ProducerClosing && pKafkaProducer == pProducer)
+							if(ProducerClosing && CloseEpoch == epoch && pKafkaProducer == pProducer)
 							{
 								ProducerClosing = false;
 								std::atomic_store(&pKafkaProducer, std::shared_ptr<KCP::KafkaProducer>());
@@ -280,17 +286,20 @@ void KafkaProducerPort::Send(const kafka::Topic& topic, const OctetStringBuffer&
 	KCP::ProducerRecord record(topic, kafka::Key(key_buffer.data(),key_buffer.size()), kafka::Value(val_buffer.data(), val_buffer.size()));
 
 	++pToken->Pending;
-	auto deliveryCb = [this,key_buffer,val_buffer,pToken](const KCP::RecordMetadata& metadata, const kafka::Error& error)
+	//(the producer can outlive the port, while it finishes sending: only log while the port's there)
+	auto deliveryCb = [weak_self = weak_from_this(),this,key_buffer,val_buffer,pToken](const KCP::RecordMetadata& metadata, const kafka::Error& error)
 				{
+					auto self = weak_self.lock();
 					if (!error)
 					{
-						if(Log.ShouldLog(spdlog::level::trace))
+						if(self && Log.ShouldLog(spdlog::level::trace))
 							Log.Trace("{}: Message delivered: {}", Name, metadata.toString());
 						pToken->Delivered(true);
 					}
 					else
 					{
-						Log.Error("{}: Message failed to be delivered: {}: {}", Name, metadata.toString(), error.toString());
+						if(self)
+							Log.Error("{}: Message failed to be delivered: {}: {}", Name, metadata.toString(), error.toString());
 						pToken->Delivered(false);
 					}
 				};

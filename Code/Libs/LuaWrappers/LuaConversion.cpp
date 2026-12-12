@@ -170,8 +170,9 @@ public:
 				{
 					luaL_checktype(L, 1, LUA_TTABLE);
 					lua_getfield(L, 1, "Name");
-					if(!lua_isstring(L, -1))
-						return luaL_error(L, "register_conversion needs a Name");
+					//(a string: a number would be converted when the names are listed, which breaks the traversal)
+					if(lua_type(L, -1) != LUA_TSTRING)
+						return luaL_error(L, "register_conversion needs a Name, which is a string");
 					lua_getfield(L, 1, "Write");
 					if(!lua_isfunction(L, -1))
 						return luaL_error(L, "register_conversion needs a Write function");
@@ -211,13 +212,21 @@ public:
 	//compiles on this thread, so a script or options error is found when the config loads
 	bool Check(std::string& error) const
 	{
+		lua_State* L = nullptr;
+		int top = 0;
 		try
 		{
+			L = Script->ThreadState().L;
+			top = lua_gettop(L);
 			State();
+			//(State() leaves the state on the stack)
+			lua_settop(L, top);
 			return true;
 		}
 		catch(const std::exception& e)
 		{
+			if(L)
+				lua_settop(L, top);
 			error = e.what();
 			return false;
 		}
@@ -303,10 +312,13 @@ private:
 
 	odc::ConvResult Call(const char* function, const odc::Value& in, odc::Value& out) const
 	{
-		auto L = Script->ThreadState().L;
-		const int top = lua_gettop(L);
+		lua_State* L = nullptr;
+		int top = 0;
 		try
 		{
+			//(this loads the script, the first time on a thread, which can throw)
+			L = Script->ThreadState().L;
+			top = lua_gettop(L);
 			State();
 			Push(function);
 			if(lua_isnil(L, -1))
@@ -332,7 +344,8 @@ private:
 		}
 		catch(const std::exception& e)
 		{
-			lua_settop(L, top);
+			if(L)
+				lua_settop(L, top);
 			return odc::ConvResult::Fail(e.what());
 		}
 	}

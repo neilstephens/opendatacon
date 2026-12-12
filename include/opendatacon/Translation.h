@@ -26,7 +26,7 @@
  *  Serialisers and deserialisers push their results to an output that's set when they're made, instead of
  *  returning them: a stateful one (Lua) can hold inputs and emit later. Stateless codecs derive from the
  *  Sync* helpers, whose Feed() posts the work (to a strand of the codec's own, or the io pool) and calls the output from there.
- *  See Design/PayloadSerialisation/Plan.md and TranslationConfig_v2.md.
+ *  See Code/Libs/ODC/TranslationConfig.md, and Design/PayloadSerialisation/Plan.md for the design.
  *
  *  Author: Neil Stephens
  */

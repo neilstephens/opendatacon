@@ -23,7 +23,7 @@
  *  The values that translation codecs move between events and messages: typed values, the placeholders
  *  that name them (<INDEX>, <PAYLOAD:part>, <POINT:name>, ...), conversions between types (named, and global
  *  like codec types), and the parts of composite payloads and of quality flags.
- *  See Design/PayloadSerialisation/TranslationConfig_v2.md.
+ *  See Code/Libs/ODC/TranslationConfig.md.
  *
  *  Author: Neil Stephens
  */

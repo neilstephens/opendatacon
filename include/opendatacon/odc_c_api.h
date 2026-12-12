@@ -569,7 +569,8 @@ struct C_ODC_HostAPI
 	void (*translation_flush)(C_TranslationEngine* engine);
 
 	/* Flush, then call done(user) once everything fed before this call has been processed and its callbacks made. done can be called from any thread, even
-	   before this returns. A port does this in Disable(), and destroys the engine in done: translation_destroy() drops what hasn't been processed.
+	   before this returns. A port does this in Disable(), and destroys the engine once done has been called: translation_destroy() drops what hasn't
+	   been processed. Like the other callbacks, done can't call translation_destroy() itself: have it tell your own thread (a timer, say) to do it.
 	   Nothing is called after translation_destroy() returns, done included. */
 	void (*translation_drain)(C_TranslationEngine* engine, void (*done)(void* user), void* user);
 

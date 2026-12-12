@@ -352,6 +352,7 @@ Here are the available keys for configuration of the main opendatacon configurat
 | "LogFileSizekB" | number | The size in kilobytes after which a log file is full, and the logging system will start a new log file. | No | 5120 |
 | "LogLevel" | string | "trace", "debug", "info", "warning", "error", "critical" or "off" | No | "info" |
 | "ConsoleLevel" | string | Console sink log level. Same values as LogLevel. | No | "error" |
+| "TranslationLibraries" | array | Libraries (by name, found like a port's "Library") and Lua scripts (names that end in `.lua`) that add conversions for event translation, loaded in order before any port is built. See [translation libraries](Code/Libs/ODC/TranslationConfig.md#translation-libraries). | No | Empty |
 
 ### Port configuration
 
@@ -925,7 +926,7 @@ Timestamps are unsigned Unix epoch milliseconds. Existing C++ calls and Lua call
 
 Lua accepts an optional third boolean: `true` selects UTC; omitted or `false` selects local time.
 
-New C++ `DateTimeOptions`, Lua options tables and C API 1.2 `C_DateTimeOptions` default to UTC and RFC 3339, for example `2026-07-15T12:34:56.123+00:00`. The default parser also accepts `Z`. When parsing a chrono pattern, `%S` and `%T` accept no fractional seconds or up to nine digits of them, truncated (not rounded) to milliseconds.
+New C++ `DateTimeOptions`, Lua options tables and C API `C_DateTimeOptions` default to UTC and RFC 3339, for example `2026-07-15T12:34:56.123+00:00`. The default parser also accepts `Z`. When parsing a chrono pattern, `%S` and `%T` accept no fractional seconds or up to nine digits of them, truncated (not rounded) to milliseconds.
 
 Custom chrono patterns include `%F` (date), `%T` (time), `%z`/`%Ez` (offset) and `%Z` (abbreviation); in chrono patterns `%e` is the day of the month. See the [chrono format reference](https://en.cppreference.com/w/cpp/chrono/parse) for additional directives.
 
@@ -945,7 +946,7 @@ A port config that reuses it:
 { "Inherits": ["shared-datetime.json"] }
 ```
 
-Per-port options are used for `GetCurrentState()` timestamps in DNP3, JSON, ICCP and SimPort, and GoModbusServer state snapshots; FileTransfer filename and persisted file-modification timestamps; and Kafka translation timestamps. If a port config also defines `DateTimeOptions`, that port's object takes precedence over the inherited object. FileTransfer `Filename.Date.Format` behavior remains available when no applicable `DateTimeOptions` is configured. Translation (Kafka) timestamps are RFC 3339 in UTC unless `DateTimeOptions` says otherwise. If no options are configured, legacy behavior is unchanged. There is no dataconcentrator-wide datetime default.
+Per-port options are used for `GetCurrentState()` timestamps in DNP3, JSON, ICCP and SimPort, and GoModbusServer state snapshots; FileTransfer filename and persisted file-modification timestamps; and Kafka translation timestamps. If a port config also defines `DateTimeOptions`, that port's object takes precedence over the inherited object. FileTransfer `Filename.Date.Format` behavior remains available when no applicable `DateTimeOptions` is configured. Translation (Kafka) timestamps are RFC 3339 in UTC unless `DateTimeOptions` says otherwise. For everything else, if no options are configured, legacy behavior is unchanged. There is no dataconcentrator-wide datetime default.
 
 Log timestamps are configured separately with each sink's `UTC`/`LOCAL` selector (`LogUTC` and `ConsoleUTC` for the built-in file and console sinks); defaults remain host-local time. Log `Format` remains a spdlog pattern, not a `DateTimeOptions.Format` pattern.
 
@@ -1046,7 +1047,7 @@ void  odc_port_disable(void* inst);
 void  odc_port_event(void* inst, const C_EventInfo* event, const char* sender, C_StatusCallback* cb);
 ```
 
-`odc_port_create` receives the port type string (e.g. `"MyCustom"`) and the unique instance name. Return an opaque instance pointer (like a pointer to a strust storing the port instance's internal state). The remaining functions have that pointer passed back as `inst`. `odc_port_build` is called after config is fully resolved — use `odc_GetConfigJSON()` inside it to read the merged config. `odc_port_event` is called for incoming events; invoke the status callback via `odc_InvokeStatusCallback(&cb, status)` to respond.
+`odc_port_create` receives the port type string (e.g. `"MyCustom"`) and the unique instance name. Return an opaque instance pointer (like a pointer to a strust storing the port instance's internal state). The remaining functions have that pointer passed back as `inst`. `odc_port_build` is called after config is fully resolved — use the host API's `get_config_json` inside it to read the merged config. `odc_port_event` is called for incoming events; respond with the host API's `invoke_status_callback(&cb, status)`.
 
 ### Port module — optional symbols
 
@@ -1080,65 +1081,34 @@ void  odc_plugin_disable(void* inst);
 void  odc_plugin_destroy(void* inst);
 ```
 
-### Helper functions (callable from C code)
+### Host API (calling opendatacon from C code)
+
+A library doesn't link against opendatacon. It exports `odc_library_init()`, which the host calls once after loading it, with a table of function pointers (`struct C_ODC_HostAPI`) to keep and call through:
 
 ```c
-// Invoke the status callback returned to odc_port_event — marks the callback as consumed.
-void odc_InvokeStatusCallback(C_StatusCallback** cb, uint8_t status);
+static const struct C_ODC_HostAPI* odc = NULL;
+void odc_library_init(struct C_ODC_HostAPI* odc_host_api) { odc = odc_host_api; }
 
-// Publish an event to all subscribers. callback/handle may be null.
-typedef void (*C_StatusCallbackFunc_t)(uint8_t status, void* handle);
-void odc_PublishEvent(void* inst, const C_EventInfo* event,
-                      C_StatusCallbackFunc_t callback, void* handle);
-
-// Publish a connect-state change notification.
-void odc_PublishConnectState(void* inst, int state);
-
-// Get the full resolved config JSON (merged from inherits, file, overrides).
-// Valid from odc_port_build() onwards, owned by the framework.
-const char* odc_GetConfigJSON(void* inst);
-
-// Log a message via the module's per-library logger (works for ports,
-// transforms, and UIs). level: C_LOG_LEVEL_TRACE (0) through C_LOG_LEVEL_OFF (6).
-void odc_Log(void* inst, uint8_t level, const char* message);
-
-// Check if a log level would produce output — avoids expensive formatting.
-// Returns non-zero if the level is enabled, zero otherwise.
-int odc_ShouldLog(void* inst, uint8_t level);
-
-// Schedule a one-shot timer on the port's strand. Returns an opaque handle
-// that can be passed to odc_cancelTimer(). callback fires with status.
-void* odc_msTimerCallback(void* inst, uint64_t ms,
-                          C_StatusCallbackFunc_t callback, void* handle);
-
-// Cancel a pending timer (safe to call after it has already fired).
-void odc_cancelTimer(void* timer_handle);
-
-// Log level constants — avoid magic numbers in odc_Log() calls.
-#define C_LOG_LEVEL_TRACE     0
-#define C_LOG_LEVEL_DEBUG     1
-#define C_LOG_LEVEL_INFO      2
-#define C_LOG_LEVEL_WARN      3
-#define C_LOG_LEVEL_ERROR     4
-#define C_LOG_LEVEL_CRITICAL  5
-#define C_LOG_LEVEL_OFF       6
-
-// Convenience macros — no need to pass the level argument.
-#define odc_LogTrace(inst, msg)    odc_Log((inst), C_LOG_LEVEL_TRACE, (msg))
-#define odc_LogDebug(inst, msg)    odc_Log((inst), C_LOG_LEVEL_DEBUG, (msg))
-#define odc_LogInfo(inst, msg)     odc_Log((inst), C_LOG_LEVEL_INFO, (msg))
-#define odc_LogWarn(inst, msg)     odc_Log((inst), C_LOG_LEVEL_WARN, (msg))
-#define odc_LogError(inst, msg)    odc_Log((inst), C_LOG_LEVEL_ERROR, (msg))
-#define odc_LogCritical(inst, msg) odc_Log((inst), C_LOG_LEVEL_CRITICAL, (msg))
-
+// eg. in odc_port_event():
+odc->invoke_status_callback(&cb, C_CommandStatus_SUCCESS);
 ```
+
+The table has, among others:
+
+* Events: `invoke_status_callback` (respond to `odc_port_event`, exactly once), `publish_event`, `publish_connect_state`, `in_demand`.
+* Config and logging: `get_config_json` (the merged config, valid from `odc_port_build()`), `log` and `should_log`, with the levels `C_LOG_LEVEL_TRACE` (0) to `C_LOG_LEVEL_OFF` (6). The `odc_LogInfo(inst, msg)` and similar macros call `odc->log`, so they need the table to be called `odc`.
+* Timers: `ms_timer_callback`, `ms_repeating_callback` and `cancel_timer`, on the port's strand.
+* Utilities: dates and times with `C_DateTimeOptions` (`ms_since_epoch`, `ms_since_epoch_to_datetime`, `datetime_to_ms_since_epoch`), hex, paths, processes, and names of enumerated values.
+* Event translation, the same engine as the KafkaPort's: `translation_create` (from the JSON of a [translation config](Code/Libs/ODC/TranslationConfig.md)), `translation_feed` and `translation_feed_payload` (results go to callbacks), `translation_flush`, `translation_drain` (do this in `odc_port_disable()`, and destroy the engine after it calls back), `translation_destroy`, and `register_conversion` for a library named in the main config's `TranslationLibraries`.
+
+Members are only ever added to the end of the struct, in a minor version. `odc_c_api.h` documents each one.
 
 ### Naming convention
 
 By default, the framework derives the library filename from the port type: `"Type" + "Port"`. For a port with `"Type": "MyCustom"`, it loads `libMyCustomPort.so` (or `.dylib`/`.dll`). This can be overridden with the `"Library"` config key, in which case the library may implement multiple types.
 
-A logger is created per library, named after the library (the same convention as the native C++ ports, eg. `DNP3Port`). So the port above logs to `"MyCustomPort"`, and a library loaded with `"Library": "GoModbusPort"` logs to `"GoModbusPort"` for all of its types. For transforms the default library name is `Type + "Transform"`, and for UI plugins it's `Type`. Messages are prefixed with the port or transform instance name. Use `odc_Log()` (or the `odc_LogTrace`/`Debug`/`Info`/`Warn`/`Error`/`Critical` convenience macros) from your C code to write to it. Check `odc_ShouldLog()` to avoid expensive string formatting when logging is disabled. The same `odc_Log()` and `odc_ShouldLog()` functions work for all three module types (ports, transforms, UIs).
+A logger is created per library, named after the library (the same convention as the native C++ ports, eg. `DNP3Port`). So the port above logs to `"MyCustomPort"`, and a library loaded with `"Library": "GoModbusPort"` logs to `"GoModbusPort"` for all of its types. For transforms the default library name is `Type + "Transform"`, and for UI plugins it's `Type`. Messages are prefixed with the port or transform instance name. Use the host API's `log` from your C code to write to it, and check `should_log` to avoid expensive string formatting when logging is disabled. They work for all three module types (ports, transforms, UIs).
 
 ### Template / quick-start
 
-Copy `Code/tests/C_API_tests/mock_c_port.c` as a starting point. It implements all required symbols and demonstrates `odc_GetConfigJSON()` and `odc_Log()` usage. See `odc_c_api.h` for the full API reference.
+Copy `Code/tests/C_API_tests/mock_c_port.c` as a starting point. It implements all required symbols and demonstrates `get_config_json` and `log`. See `odc_c_api.h` for the full API reference.

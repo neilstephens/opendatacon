@@ -155,14 +155,22 @@ void ParsePointTranslationMap(const Json::Value& JSON_PTM, PointTranslationMap& 
 				stop = entry["Range"]["Stop"].asUInt();
 				if(entry["Range"].isMember("Increment"))
 					inc = entry["Range"]["Increment"].asUInt();
+				if(inc == 0)
+				{
+					Log.Error("A PointTranslationMap \"Range\" needs an \"Increment\" of at least 1: skipping '{}'", entry.toStyledString());
+					continue;
+				}
 			}
 			else
 			{
 				Log.Error("A PointTranslationMap entry needs an \"Index\" or a \"Range\" with a \"Start\" and a \"Stop\" : skipping '{}'", entry.toStyledString());
 				continue;
 			}
-			for(size_t idx = start; idx <= stop; idx+=inc)
+			//(counted, so the index can't wrap past the largest one)
+			const size_t count = start > stop ? 0 : (stop - start) / inc + 1;
+			for(size_t n = 0; n < count; ++n)
 			{
+				const size_t idx = start + n * inc;
 				//Work out the TranslationID
 				TranslationID tid; auto& [source,point_idx,evt_type] = tid;
 				point_idx = idx; evt_type = eventType;
@@ -194,7 +202,7 @@ void ParsePointTranslationMap(const Json::Value& JSON_PTM, PointTranslationMap& 
 					else if(handler && handler(pte_member, entry, pte))
 						continue;
 					else
-						pte.ExtraFields.insert_or_assign(pte_member, entry[pte_member].isString() ? entry[pte_member].asString() : entry[pte_member].asString());
+						pte.ExtraFields.insert_or_assign(pte_member, entry[pte_member].asString());
 				}
 				ptm[tid] = std::move(pte);
 			}
@@ -386,21 +394,19 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 
 		//the definition's defaults, then the reference's. A name that the port gives too is an error.
 		std::map<std::string,std::string> described;
-		auto add = [&](const Json::Value& params, bool allow_override)
+		auto add = [&](const Json::Value& params)
 			     {
 				     for(const auto& pname : params.getMemberNames())
 				     {
 					     if(settings.PortParams.count(pname))
 						     throw TranslationError("The parameter '" + pname + "' is given by the config and by the port (" + where + ")");
-					     auto v = ParamValue(params[pname], pname);
-					     (void)allow_override;
-					     r.Env.Params[pname] = v;
+					     r.Env.Params[pname] = ParamValue(params[pname], pname);
 				     }
 			     };
 		if(r.Definition.isMember("Params") && r.Definition["Params"].isObject())
-			add(r.Definition["Params"], true);
+			add(r.Definition["Params"]);
 		if(ref_params.isObject())
-			add(ref_params, true);
+			add(ref_params);
 		for(const auto& [pname, v] : settings.PortParams)
 			r.Env.Params[pname] = v;
 		for(const auto& [pname, v] : r.Env.Params)
@@ -540,7 +546,11 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		literal_key = key.Literal;
 		auto pKeySer = GetSerialiser(key);
 		fp.KeyFields = pKeySer->TypePointFields(extra);
-		PointSerialisers[tid] = {fp.Serialiser, pKeySer};
+		//(a reverse build has no payload serialiser: keep the one a forward build found)
+		auto& serialisers = PointSerialisers[tid];
+		if(need_payload)
+			serialisers.first = fp.Serialiser;
+		serialisers.second = pKeySer;
 		const bool is_static = CheckKeySerialiser(pKeySer, what);
 		//the default point isn't a point (it has no identity), so its key is made for each event unless it's a literal
 		fp.KeySerialiser = pKeySer;
@@ -806,6 +816,13 @@ void TranslationEngine::Feed(const std::shared_ptr<const EventInfo>& event, cons
 	auto& impl = *pImpl;
 	auto it = impl.Forward.find(MakeTID(impl.settings, event, SenderName));
 	const auto& fp = it != impl.Forward.end() ? it->second : impl.DefaultPoint;
+	if(!fp.Serialiser)
+	{
+		impl.EmitError("The engine was built to read messages only, so it can't write events");
+		if(done)
+			done(false);
+		return;
+	}
 
 	SerialiseContext ctx;
 	ctx.Event = event;
@@ -867,6 +884,13 @@ void TranslationEngine::FeedBatch(const std::vector<std::shared_ptr<const EventI
 		ctx.Variant = variant;
 		contexts.push_back(std::move(ctx));
 	}
+	if(!first->Serialiser)
+	{
+		impl.EmitError("The engine was built to read messages only, so it can't write events");
+		if(done)
+			done(false);
+		return;
+	}
 	try
 	{
 		std::shared_ptr<const Route> route = first->StaticRoute;
@@ -874,6 +898,7 @@ void TranslationEngine::FeedBatch(const std::vector<std::shared_ptr<const EventI
 		{
 			auto key_ctx = contexts.front();
 			key_ctx.PointFields = first->KeyFields;
+			key_ctx.Dynamic = envelope;
 			route = std::make_shared<const Route>(Route{first->Channel, first->KeySerialiser->SerialiseNow(key_ctx)});
 		}
 		for(auto& ctx : contexts)

@@ -24,7 +24,8 @@
  */
 
 /*
- * Translation hot path benchmark (see Design/PayloadSerialisation/bench/README.md). Counts allocations by replacing operator new.
+ * Translation hot path benchmark. Counts allocations by replacing operator new. Not a test: run it by hand (it's built with TRANSLATION_BENCH, Release).
+ *   Translation_bench ["<part of a scenario name>"]   runs all the scenarios, or some. BENCH_N and BENCH_PORTS scale it.
  */
 #include <opendatacon/TranslationEngine.h>
 #include <atomic>

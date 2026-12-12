@@ -117,7 +117,8 @@ Schema::Schema(const std::string& descriptor_set)
 	pb_init(&S);
 	struct Guard { pb_State* S; ~Guard() { pb_free(S); } } guard{&S};
 	auto slice = pb_lslice(bytes.data(), bytes.size());
-	if(pb_load(&S, &slice) != PB_OK)
+	//(a set that stops part way through a tag loads what came before it: so all of it has to have been read)
+	if(pb_load(&S, &slice) != PB_OK || slice.p != slice.end)
 		throw TranslationError("'" + descriptor_set + "' isn't a descriptor set (make one with protoc --include_imports --descriptor_set_out)");
 
 	std::map<const pb_Type*,Message*> messages;

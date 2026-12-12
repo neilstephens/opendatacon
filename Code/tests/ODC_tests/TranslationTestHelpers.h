@@ -26,8 +26,8 @@
 /*
  * TranslationTestHelpers.h
  *
- *  Helpers for the translation tests: building events and codecs, and driving an engine synchronously
- *  (the outputs of a stateless codec are called before Feed() returns).
+ *  Helpers for the translation tests: building events and codecs, and driving an engine. Feeding is a post (the outputs are called
+ *  later, from the io threads), so the harnesses wait for each input's done callback before they look at the outputs.
  */
 
 #ifndef TRANSLATIONTESTHELPERS_H

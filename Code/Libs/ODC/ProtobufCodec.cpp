@@ -107,6 +107,8 @@ void CheckFieldValue(const Json::Value& node, const Field& field, const Json::Va
 //an object, whose members are fields of the message
 void CheckNode(const Json::Value& node, const Message& msg, const Json::Value& fragments, const std::string& path, int depth)
 {
+	if(depth > MaxDepth)
+		throw TranslationError("The layout is nested too deeply, or has a $Ref that refers to itself (" + path + ")");
 	if(node.isObject() && node.isMember("$Ref"))
 	{
 		const auto name = node["$Ref"].asString();
@@ -137,7 +139,7 @@ void CheckNode(const Json::Value& node, const Message& msg, const Json::Value& f
 				//a oneof is a message of its members
 				if(!node[name].isObject())
 					throw TranslationError("The oneof '" + name + "' has to be an object that names the member (" + path + ")");
-				CheckOneof(node[name], msg, *oneof, fragments, path + "." + name, 0);
+				CheckOneof(node[name], msg, *oneof, fragments, path + "." + name, depth + 1);
 				continue;
 			}
 			throw TranslationError("The message " + msg.FullName + " has no field '" + name + "' (" + path + ")");
@@ -660,6 +662,9 @@ TimeValue DecodeTimestamp(pb_Slice s)
 		else if(!pb_skipvalue(&s, tag))
 			Bad("a Timestamp is cut short");
 	}
+	//(the times that an event can have: from 1970, and not so late that the milliseconds overflow)
+	if(seconds < 0 || seconds > std::numeric_limits<int64_t>::max() / 1000 - 1)
+		Bad("a Timestamp is out of range");
 	return TimeValue{static_cast<uint64_t>(seconds * 1000 + nanos / 1000000)};
 }
 
@@ -856,8 +861,8 @@ public:
 			SchemaId = def["SchemaId"].asUInt();
 			if(def.isMember("MessageIndexes"))
 			{
-				if(!def["MessageIndexes"].isArray())
-					Fail("MessageIndexes has to be a list of numbers");
+				if(!def["MessageIndexes"].isArray() || def["MessageIndexes"].empty())
+					Fail("MessageIndexes has to be a list of numbers (leave it out for the first message, [0])");
 				for(const auto& i : def["MessageIndexes"])
 					Indexes.push_back(i.asInt64());
 			}

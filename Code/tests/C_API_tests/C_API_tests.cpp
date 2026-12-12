@@ -1076,6 +1076,26 @@ TEST_CASE("C_API - translation of batches, dynamic values and variants")
 	const std::string message = R"({"points":[{"i":4,"v":1.5}],"seq":7})";
 	//(the items don't say their type, so there's no point to find: it's an error)
 	CHECK(c_odc->translation_feed_payload(engine, "", nullptr, 0, reinterpret_cast<const uint8_t*>(message.data()), message.size(), nullptr, nullptr) == C_TRANSLATION_NO_MATCH);
+	{
+		//items that say their type, and DYNAMIC (with no point map, a message is read by what's in it)
+		TranslationResults typed;
+		auto typed_callbacks = MakeCallbacks(typed);
+		auto reader = c_odc->translation_create(R"({"KeyClashDetection": "DYNAMIC", "Codecs": {"batch": {"Type": "JSON",
+			"Envelope": {"seq": "<DYN:seq>", "points": "<ITEMS>"}, "Item": {"t": "<EVENTTYPE>", "i": "<INDEX>", "v": "<PAYLOAD>"}}},
+			"DefaultPayloadCodec": "batch"})", C_TRANSLATION_REVERSE, &typed_callbacks);
+		INFO(c_odc->translation_last_error());
+		REQUIRE(reader != nullptr);
+		const std::string typed_message = R"({"points":[{"t":"Analog","i":4,"v":1.5}],"seq":7})";
+		REQUIRE(c_odc->translation_feed_payload(reader, "", nullptr, 0, reinterpret_cast<const uint8_t*>(typed_message.data()), typed_message.size(), nullptr, nullptr) == C_TRANSLATION_OK);
+		REQUIRE(typed.Wait(typed.Events, 1));
+		REQUIRE(typed.Events[0].size() == 1);
+		CHECK(typed.Events[0][0].Index == 4);
+		CHECK(typed.Events[0][0].Analog == 1.5);
+		REQUIRE(typed.Dynamic[0].size() == 1);
+		CHECK(typed.Dynamic[0][0].first == "seq");
+		CHECK(typed.Dynamic[0][0].second == 7);
+		c_odc->translation_destroy(reader);
+	}
 
 	//errors: a bad dynamic value
 	C_DynamicValue bad = dyn;
@@ -1104,11 +1124,21 @@ TEST_CASE("C_API - translation callbacks stop when the engine is destroyed")
 	evt.event_type = C_EventType_Analog;
 	evt.quality = C_QualityFlags_ONLINE;
 	evt.source_port = "src";
-	REQUIRE(c_odc->translation_feed(engine, &evt, "", nullptr, 0, nullptr, nullptr) == 0);
-	REQUIRE(results.Wait(results.Messages, 1));
+	//plenty in flight when it's destroyed
+	for(int i = 0; i < 500; ++i)
+		REQUIRE(c_odc->translation_feed(engine, &evt, "", nullptr, 0, nullptr, nullptr) == 0);
 	c_odc->translation_destroy(engine);
+	size_t at_destroy;
+	{
+		std::scoped_lock lck(results.Mutex);
+		at_destroy = results.Messages.size();
+	}
 	//nothing more comes after
-	CHECK(results.Messages.size() == 1);
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	{
+		std::scoped_lock lck(results.Mutex);
+		CHECK(results.Messages.size() == at_destroy);
+	}
 	TestTearDown();
 }
 
@@ -1164,7 +1194,9 @@ TEST_CASE("C_API - a conversion from C")
 	auto port = std::make_shared<odc::C_Port>("MockC", "ConversionPort", "conf.json", Json::Value(Json::objectValue), self);
 	REQUIRE(c_odc->register_conversion != nullptr);
 
-	int compiled = 0;
+	//(static: the registration is global, and outlives the test)
+	static int compiled = 0;
+	compiled = 0;
 	C_ConversionType type{};
 	type.struct_size = sizeof(type);
 	type.user = &compiled;

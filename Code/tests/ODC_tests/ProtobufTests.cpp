@@ -84,7 +84,7 @@ TEST_CASE(SUITE("A reading is the bytes that Google's library makes"))
 	}, {
 		{"seq", Value(int64_t(5))}
 	});
-	CHECK(Hex(RawBytes(bytes) ? std::vector<uint8_t>(bytes.begin(), bytes.end()) : std::vector<uint8_t>()) == Hex(std::vector<uint8_t>(reading_bytes, reading_bytes + sizeof(reading_bytes))));
+	CHECK(Hex(std::vector<uint8_t>(bytes.begin(), bytes.end())) == Hex(std::vector<uint8_t>(reading_bytes, reading_bytes + sizeof(reading_bytes))));
 }
 
 TEST_CASE(SUITE("A message is read, with the point found from its fields"))
@@ -338,4 +338,24 @@ TEST_CASE(SUITE("Sparkplug B: the node's messages have no events, only an envelo
 			CHECK(ValueToText(found->second, ConvContext{}) == ValueToText(dyn.second, ConvContext{})); //(an unsigned field gives an unsigned value)
 		}
 	}
+}
+
+TEST_CASE(SUITE("A fragment that refers to itself is an error, not a crash"))
+{
+	CHECK_THROWS_WITH(SerialiserHarness(Codec(R"("Fragments": {"a": {"$Ref": "a"}}, "Item": {"point": {"$Ref": "a"}})").toStyledString()),
+		Catch::Contains("refers to itself"));
+}
+
+TEST_CASE(SUITE("Bad framing and descriptor sets are errors"))
+{
+	CHECK_THROWS(SerialiserHarness(Codec(R"("Item": {"quality": "<QUALITY>"}, "Framing": {"Type": "ConfluentSchemaRegistry", "SchemaId": 1, "MessageIndexes": []})").toStyledString()));
+	//a descriptor set that stops part way through a field
+	const auto path = DIR + "/truncated.desc";
+	{
+		std::ifstream in(DIR + "/telemetry.desc", std::ios::binary);
+		std::string bytes((std::istreambuf_iterator<char>(in)), {});
+		std::ofstream(path, std::ios::binary) << bytes.substr(0, bytes.size() / 2);
+	}
+	CHECK_THROWS(SerialiserHarness(R"({"Type": "Protobuf", "DescriptorSet": ")" + path + R"(", "Message": "acme.telemetry.v1.Reading", "Item": {"quality": "<QUALITY>"}})"));
+	std::remove(path.c_str());
 }

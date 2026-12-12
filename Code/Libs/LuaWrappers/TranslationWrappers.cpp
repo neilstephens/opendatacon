@@ -109,8 +109,20 @@ bool Translate(lua_State* const L, Kind kind, std::string& err)
 	try
 	{
 		auto pConf = static_cast<const odc::TranslationConfig*>(lua_touserdata(L, lua_upvalueindex(1)));
+		//(no luaL_check*: they raise Lua errors, which would jump over the C++ objects here)
+		if(lua_type(L, 1) != LUA_TSTRING)
+		{
+			err = "The first argument has to be the template or layout, as a string";
+			return false;
+		}
+		if(!lua_isnoneornil(L, 3) && lua_type(L, 3) != LUA_TSTRING)
+		{
+			err = "The sender name has to be a string";
+			return false;
+		}
 		size_t spec_len;
-		const char* spec = luaL_checklstring(L, 1, &spec_len);
+		const char* spec = lua_tolstring(L, 1, &spec_len);
+		const char* sender = lua_isnoneornil(L, 3) ? "" : lua_tostring(L, 3);
 		const int nargs = lua_gettop(L);
 		auto event = EventInfoFromLua(L, "odc translation wrapper", pConf->LogName, 2);
 		//(it leaves what it pushed on the stack: the arguments after the event are where they were)
@@ -120,7 +132,6 @@ bool Translate(lua_State* const L, Kind kind, std::string& err)
 			err = "The event argument is not a valid EventInfo";
 			return false;
 		}
-		const char* sender = luaL_optstring(L, 3, "");
 		auto extra = ExtraFieldsFromLua(L, 4);
 
 		Json::Value def(Json::objectValue);

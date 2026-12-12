@@ -93,6 +93,8 @@ private:
 	std::shared_ptr<KCP::KafkaProducer> pKafkaProducer;
 	//the port is down, and the producer is kept until what the serialisers have been given is sent
 	std::atomic<bool> ProducerClosing {false};
+	//counts the times the port goes down (on the state strand)
+	uint64_t CloseEpoch = 0;
 };
 
 #endif // KAFKAPRODUCERPORT_H

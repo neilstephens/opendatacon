@@ -27,8 +27,7 @@
  * TranslationGoldenTests.cpp
  *
  *  Regression ("golden") tests that pin the byte-exact behaviour of the translation engine for the
- *  configurations that are in use, as documented in Code/Libs/ODC/TranslationConfig.md (the current options) and
- *  Design/PayloadSerialisation/TranslationConfig_v2.md.
+ *  configurations that are in use, as documented in Code/Libs/ODC/TranslationConfig.md.
  *
  *  They were first written (Phase 0) for the Template and CBOR translation before the redesign (see Plan.md), and ported to the codecs:
  *  the Template ones are byte for byte the same, except for the datetime (RFC 3339 in UTC by default) and the default CBOR,

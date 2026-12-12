@@ -28,6 +28,7 @@
 #include <opendatacon/Layout.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <random>
 
@@ -396,6 +397,8 @@ private:
 	{
 		if(EnvelopeScope && ref.IsItemField())
 			throw TranslationError("The envelope can't use " + ref.Text() + ": it belongs to an item. An envelope can only have <PARAM:>, <DYN:>, <NOW>, <UUID>, <ITEMS> and <ITEMCOUNT>");
+		if(!EnvelopeScope && (ref.Kind == FieldKind::Items || ref.Kind == FieldKind::ItemCount))
+			throw TranslationError(ref.Text() + " can only be in an Envelope");
 	}
 
 	void CheckItemsInArray(const LayoutNode& arr)
@@ -507,10 +510,8 @@ private:
 		//the values that an event type can have are known now
 		if(on.Ref.Kind != FieldKind::EventType)
 			return;
-		Value v;
 		if(!EventTypeFromValue(Value(key)))
 			throw TranslationError("'" + key + "' isn't an event type, in the cases of a $Switch on <EVENTTYPE>");
-		(void)v;
 	}
 
 	NodePtr CompileObject(const Json::Value& j)
@@ -894,8 +895,9 @@ std::optional<Data> WriteLayout(const LayoutNode& node, WriteEnv& env)
 			{
 				if(e->Type == LayoutNode::Kind::Items)
 				{
-					for(auto& item : *env.Items)
-						array.Elements.push_back(item);
+					if(env.Items)
+						for(auto& item : *env.Items)
+							array.Elements.push_back(item);
 					continue;
 				}
 				auto element = WriteLayout(*e, env);

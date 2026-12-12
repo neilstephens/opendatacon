@@ -84,7 +84,7 @@ using PointTranslationMap = std::map<TranslationID, PointTranslationEntry>;
 
 //Parse the port level options out of a JSON config. Recognised members:
 //	Codecs, DefaultPayloadCodec, DefaultKeyCodec, KeyClashDetection, PointTranslationSource, PointIdentities,
-//	OctetStringFormat, DateTimeOptions, RegexEscapeTemplates, OnRangeError
+//	OctetStringFormat, DateTimeOptions, RegexEscapeTemplates, OnRangeError, PublishSequenceGuarantee
 //Throws TranslationError if one is invalid.
 void ParseTranslationSettings(const Json::Value& JSONRoot, TranslationSettings& settings);
 

@@ -5,7 +5,7 @@ Last updated: 2026-12-07
 
 Documents:
 - `Code/Libs/ODC/TranslationConfig.md` – config reference for the **current** behaviour (with a roadmap section).
-- `Design/PayloadSerialisation/TranslationConfig_v2.md` – the **proposed** config reference and migration guide.
+- `Design/PayloadSerialisation/TranslationConfig_v2.md` – the **proposed** config reference and migration guide (a design draft: the shipped guide is `Code/Libs/ODC/TranslationConfig.md`, which supersedes it).
   Where it differs from the draft configs below (e.g. `DefaultPayloadCodec`/`PayloadCodec` rather than
   `"Default": {"Payload": ...}`, and **`$`-prefixed layout directives**: `$Field`, `$As`, `$Switch`, `$Ref`, ... rather than the bare
   `Field`/`As`/`Switch`/`Ref` in the drafts), **v2 wins**: the names below are from earlier in the discussion.
