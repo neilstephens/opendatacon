@@ -43,49 +43,6 @@
 namespace
 {
 
-void PushValue(lua_State* const L, const odc::Value& v)
-{
-	std::visit([&](const auto& x)
-		{
-			using T = std::decay_t<decltype(x)>;
-			if constexpr (std::is_same_v<T,std::monostate>)
-				lua_pushnil(L);
-			else if constexpr (std::is_same_v<T,bool>)
-				lua_pushboolean(L,x);
-			else if constexpr (std::is_same_v<T,int64_t> || std::is_same_v<T,uint64_t>)
-				lua_pushinteger(L,static_cast<lua_Integer>(x));
-			else if constexpr (std::is_same_v<T,double> || std::is_same_v<T,float>)
-				lua_pushnumber(L,static_cast<lua_Number>(x));
-			else if constexpr (std::is_same_v<T,std::string>)
-				lua_pushlstring(L,x.data(),x.size());
-			else if constexpr (std::is_same_v<T,odc::Bytes>)
-				lua_pushlstring(L,reinterpret_cast<const char*>(x.data()),x.size());
-			else if constexpr (std::is_same_v<T,odc::EnumValue>)
-				lua_pushinteger(L,static_cast<lua_Integer>(x.Num));
-			else
-				lua_pushinteger(L,static_cast<lua_Integer>(x.Ms));
-		}, v);
-}
-
-odc::Value ValueFromLua(lua_State* const L, int idx)
-{
-	switch(lua_type(L,idx))
-	{
-		case LUA_TBOOLEAN: return static_cast<bool>(lua_toboolean(L,idx));
-		case LUA_TNUMBER:
-			if(lua_isinteger(L,idx))
-				return static_cast<int64_t>(lua_tointeger(L,idx));
-			return lua_tonumber(L,idx);
-		case LUA_TSTRING:
-		{
-			size_t len;
-			auto str = lua_tolstring(L,idx,&len);
-			return std::string(str,len);
-		}
-		default: return {};
-	}
-}
-
 class LuaTranslator: public odc::ISerialiser, public odc::IDeserialiser, public std::enable_shared_from_this<LuaTranslator>
 {
 public:
@@ -299,7 +256,7 @@ private:
 		if(context.PointFields)
 			for(const auto& [k,v] : *context.PointFields)
 			{
-				PushValue(L,v);
+				PushFieldValue(L,v);
 				lua_setfield(L,-2,k.c_str());
 			}
 	}
@@ -315,7 +272,7 @@ private:
 		lua_createtable(L,0,ctx.Dynamic.size());
 		for(const auto& [k,v] : ctx.Dynamic)
 		{
-			PushValue(L,v);
+			PushFieldValue(L,v);
 			lua_setfield(L,-2,k.c_str());
 		}
 		lua_pushlstring(L,ctx.Variant.data(),ctx.Variant.size());
@@ -514,7 +471,7 @@ private:
 					while(lua_next(L,2) != 0)
 					{
 						if(lua_type(L,-2) == LUA_TSTRING)
-							out.Envelope.emplace_back(lua_tostring(L,-2),ValueFromLua(L,-1));
+							out.Envelope.emplace_back(lua_tostring(L,-2),FieldValueFromLua(L,-1));
 						lua_pop(L,1);
 					}
 				}

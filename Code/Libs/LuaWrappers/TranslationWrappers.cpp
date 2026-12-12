@@ -33,6 +33,49 @@
 #include <sstream>
 #include <string>
 
+void PushFieldValue(lua_State* const L, const odc::Value& v)
+{
+	std::visit([&](const auto& x)
+		{
+			using T = std::decay_t<decltype(x)>;
+			if constexpr (std::is_same_v<T,std::monostate>)
+				lua_pushnil(L);
+			else if constexpr (std::is_same_v<T,bool>)
+				lua_pushboolean(L,x);
+			else if constexpr (std::is_same_v<T,int64_t> || std::is_same_v<T,uint64_t>)
+				lua_pushinteger(L,static_cast<lua_Integer>(x));
+			else if constexpr (std::is_same_v<T,double> || std::is_same_v<T,float>)
+				lua_pushnumber(L,static_cast<lua_Number>(x));
+			else if constexpr (std::is_same_v<T,std::string>)
+				lua_pushlstring(L,x.data(),x.size());
+			else if constexpr (std::is_same_v<T,odc::Bytes>)
+				lua_pushlstring(L,reinterpret_cast<const char*>(x.data()),x.size());
+			else if constexpr (std::is_same_v<T,odc::EnumValue>)
+				lua_pushinteger(L,static_cast<lua_Integer>(x.Num));
+			else
+				lua_pushinteger(L,static_cast<lua_Integer>(x.Ms));
+		}, v);
+}
+
+odc::Value FieldValueFromLua(lua_State* const L, int idx)
+{
+	switch(lua_type(L,idx))
+	{
+		case LUA_TBOOLEAN: return static_cast<bool>(lua_toboolean(L,idx));
+		case LUA_TNUMBER:
+			if(lua_isinteger(L,idx))
+				return static_cast<int64_t>(lua_tointeger(L,idx));
+			return lua_tonumber(L,idx);
+		case LUA_TSTRING:
+		{
+			size_t len;
+			auto str = lua_tolstring(L,idx,&len);
+			return std::string(str,len);
+		}
+		default: return {};
+	}
+}
+
 namespace
 {
 
@@ -68,7 +111,10 @@ bool Translate(lua_State* const L, Kind kind, std::string& err)
 		auto pConf = static_cast<const odc::TranslationConfig*>(lua_touserdata(L, lua_upvalueindex(1)));
 		size_t spec_len;
 		const char* spec = luaL_checklstring(L, 1, &spec_len);
+		const int nargs = lua_gettop(L);
 		auto event = EventInfoFromLua(L, "odc translation wrapper", pConf->LogName, 2);
+		//(it leaves what it pushed on the stack: the arguments after the event are where they were)
+		lua_settop(L, nargs);
 		if(!event)
 		{
 			err = "The event argument is not a valid EventInfo";

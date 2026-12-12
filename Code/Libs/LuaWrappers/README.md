@@ -548,6 +548,30 @@ end
 function Disable() end
 ```
 
+## `odc.Translation`
+
+The translation engine of the translation guide (`Code/Libs/ODC/TranslationConfig.md`: the point map, the codecs, the built in ones, `$As` conversions) for a script: what the C API's `translation_*` functions do, so a script can be a port that speaks a protocol the codecs describe. Every Lua host has it, whatever its `NetEnabled` (it opens nothing).
+
+```lua
+local t, err = odc.Translation{
+	config = { DefaultChannel = "chan", Codecs = { ... }, DefaultPayloadCodec = "...", PointTranslationMap = { Analog = { {Index = 1} } } },
+	direction = "both",   -- "forward" (events to messages), "reverse" (messages to events); the default is "both"
+	on_message = function(t, msg) end,
+	on_events = function(t, events, dynamic) end,
+	on_error = function(t, err) end }
+```
+
+* **`config`** is a table or JSON text, with the members of a port's translation config (`Codecs`, `DefaultPayloadCodec`, `DefaultKeyCodec`, `DefaultChannel`, `KeyClashDetection`, `PointTranslationMap` with an optional `Channel` in an entry, and the rest of the translation options). A table that is a list (keys 1 to n) is a JSON array, any other is an object, so an empty table is an empty object.
+* **The constructor** returns the object, or `nil, "<error>"`: `invalid_options: <name>` for a wrong or unknown option, `config: <why>` for a config that can't be used (the same errors a port gives when it builds).
+* **`t:feed(event [, sender [, dynamic [, variant [, cookie]]]])`** gives an event to the engine. `sender` is the name of the port it came from, `dynamic` a table for the `<DYN:name>` values, `variant` the layout to use (`""` for the base one) and `cookie` a nil, boolean, number or string that comes back in the `msg` of the message(s) from this event. Returns `true`, or `nil, error`.
+* **`t:feed_payload(channel, key, value [, variant])`** gives a message to the engine (`key` can be nil). Returns `true` (the events, or an error, are on their way), or `false, "no_match"` if there's no deserialiser for the channel and key.
+* **`t:is_mapped(event [, sender])`**, **`t:channels()`** (the default channel and any per point ones, as a list), **`t:flush()`** (the codecs that hold events back emit them).
+* **`t:drain(fn)`** calls `fn(t)` once everything fed so far has been processed and its callbacks made. A port does this in `Disable()` and closes the object in `fn`: `close()` drops what hasn't been processed. Nothing is drained or closed for the script (as with the sockets): it has the same responsibility as a native port.
+* **`t:on(name, fn)`** sets (or, with `nil`, removes) a callback: `"message"`, `"events"` or `"error"`.
+* **Callbacks** run on the script's strand, one at a time, in order, **never from inside the call that caused them**, as for the network objects. `msg` has `channel`, `key`, `value` (binary strings), `variant` and `cookie` (`nil` if the message didn't come from a `feed()`, a Lua codec that emits later, say). `events` is a list of event tables, in the order to publish them, and `dynamic` has the `<DYN:name>` values that the message had at its envelope level (a Sparkplug `seq`, say). An error in a callback is logged and doesn't stop the others; an input that fails (a message that can't be read, an event that can't be written) goes to `on_error`, or to the log if there's none.
+* **Lifetime** is the network objects': the object keeps itself alive from when it is made until `t:close()`, so a script need not hold a reference (and a script that doesn't close it keeps the engine and its callbacks running). After `close()` nothing is called and the methods return `nil, "closed"`. When the host is destroyed what is still open is torn down without a callback.
+* **Threads:** the codecs work on the io service's threads, so the results arrive some time after the call. A Lua codec in the config has its own Lua state.
+
 ## Moving ODC events over a network
 
 `ExampleConfig/Lua-Transport` holds four runnable configurations (`TCP`, `TLS`, `HTTP`, `HTTPS`), each one opendatacon process on loopback with four Lua ports: `Source` (generates every event type and answers controls) -> `Sender` ==transport==> `Receiver` -> `Sink` (logs the events and issues six controls). The Sender's `Event()` serialises what it is given and sends it with the objects above, the Receiver deserialises and publishes it with `odc.PublishEvent`, and a control issued at the Sink goes back the same way, its `CommandStatus` returned to the originator through the status callback of `Event()`. That is the pattern for any ODC-to-ODC or ODC-to-something link written in Lua. The [example README](../../../ExampleConfig/Lua-Transport/README.md) has how to run each one (the TLS and HTTPS ones need `make-certs` first), what the log shows, and the wire format.

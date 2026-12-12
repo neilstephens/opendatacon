@@ -33,6 +33,7 @@
 #include "../../HttpWrappers.h"
 #include "../../NetAccess.h"
 #include "../../TranslationWrappers.h"
+#include "../../TranslationObject.h"
 #include <opendatacon/asio.h>
 #include <string>
 
@@ -68,6 +69,7 @@ inline void ExportWrappersToLua(lua_State* const L,
 	}
 	//Translation
 	ExportTranslationWrappers(L);
+	ExportTranslationObjects(L,pSyncStrand,handler_tracker,Name,LogName);
 }
 
 #endif // WRAPPERS_H

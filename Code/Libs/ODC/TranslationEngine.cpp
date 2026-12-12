@@ -713,6 +713,30 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 
 TranslationEngine::TranslationEngine(std::shared_ptr<Impl> impl): pImpl(std::move(impl)) {}
 
+std::unique_ptr<TranslationEngine> TranslationEngine::CreateFromConfig(const Json::Value& root, Direction direction)
+{
+	if(!root.isObject())
+		throw TranslationError("The translation config has to be an object");
+	TranslationSettings settings;
+	ParseTranslationSettings(root, settings);
+	if(root.isMember("DefaultChannel"))
+		settings.DefaultChannel = root["DefaultChannel"].asString();
+
+	PointTranslationMap ptm;
+	if(root.isMember("PointTranslationMap"))
+	{
+		auto handler = [](const std::string& member, const Json::Value& entry, PointTranslationEntry& pte)
+				   {
+					   if(member != "Channel")
+						   return false;
+					   pte.Channel = entry["Channel"].asString();
+					   return true;
+				   };
+		ParsePointTranslationMap(root["PointTranslationMap"], ptm, false, false, settings.Config.LogName, handler);
+	}
+	return Create(settings, ptm, direction);
+}
+
 TranslationEngine::~TranslationEngine()
 {
 	//no output after the engine's gone
