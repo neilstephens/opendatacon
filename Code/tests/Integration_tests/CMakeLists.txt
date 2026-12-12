@@ -53,7 +53,7 @@ add_dependencies(${PROJECT_NAME} RecordingPort)
 install(TARGETS RecordingPort LIBRARY DESTINATION ${INSTALLDIR_MODULES})
 
 # the Sparkplug B test (SparkplugTests.cpp) runs two Lua ports, with the builtin Protobuf codecs
-if(TARGET LuaPort AND TARGET ODCProtobuf)
+if(TARGET LuaPort)
 	target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_SPARKPLUG_LUA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/SparkplugLua")
-	add_dependencies(${PROJECT_NAME} LuaPort ODCProtobuf)
+	add_dependencies(${PROJECT_NAME} LuaPort)
 endif()

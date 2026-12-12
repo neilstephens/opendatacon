@@ -32,7 +32,7 @@ The design decisions (D1, D2, ...) that are mentioned are explained in [Plan.md]
 | | 1.12 | Now |
 |---|---|---|
 | Choosing a method | One `TranslationMethod` for the port, so a port can't mix methods | Named **codecs**, each with a `Type`. Any point can use any codec, and payloads and keys use the same ones. |
-| New formats | Built into libODC (Template, CBOR) or Lua | Registered by name. Protobuf is an optional library. Avro can follow. |
+| New formats | Built into libODC (Template, CBOR) or Lua | Registered by name. Protobuf is built in (on [lua-protobuf](https://github.com/starwing/lua-protobuf)'s `pb.h`). Avro can follow. |
 | Placeholders | `<INDEX>` in templates, `"INDEX"` in CBOR | `<INDEX>` everywhere |
 | Values | Everything is text in a template. | Typed: a value that is a single placeholder keeps its type (number, boolean, ...) in structured codecs. |
 | Shape of a message | One event | An **envelope**, with any number of **items** in it, for batching. Any nesting. |
@@ -340,7 +340,7 @@ A `JSON` or `CBOR` codec that has no `Item` uses this `Item` and these `Fields`.
 
 ### `Protobuf`
 
-An optional library (`ODCProtobuf`), which loads when it's first needed. The schema is read when the port starts from a *descriptor set*, which is made once with `protoc` (no code generation, and no `.proto` parsing in opendatacon):
+Built into libODC. The schema is read when the port starts from a *descriptor set*, which is made once with `protoc` (no code generation, and no `.proto` parsing in the codec; a Lua script can parse `.proto` text, see the `protoc` module in the [Lua README](../LuaWrappers/README.md)):
 
 ```sh
 protoc --include_imports --descriptor_set_out=telemetry.desc telemetry.proto
@@ -372,7 +372,9 @@ protoc --include_imports --descriptor_set_out=telemetry.desc telemetry.proto
 * A `oneof` is written by naming the member (here with `$Switch`). A `repeated` field is an array in the layout, or where `<ITEMS>` goes.
 * Absent values: an optional field that has no value isn't written. When reading, a field that has *presence* (proto2 `optional`, proto3 `optional`, messages and `oneof` members) can be told from one that isn't there. A proto3 field without `optional` can't (zero and absent are the same), and isn't allowed as an alternative [point identity](#finding-the-point-for-a-message).
 * `Framing` is optional, and wraps the bytes in a header. `ConfluentSchemaRegistry` writes the magic byte, a *fixed* schema id and the message indexes. (The id isn't looked up in a registry.) `LengthPrefix` is for streams.
-* Descriptor sets can be a file, or built-in (`builtin:sparkplug_b`).
+* Descriptor sets can be a file, or built-in (`builtin:sparkplug_b`). Codecs that have the same one share what's read from it.
+* A field is written in field number order, whatever the order of the layout, and a field without presence that has its default isn't written (as protoc's own code does). A oneof with more than one member set is an error. Reading takes any order: a repeated number can be packed or not, fields that aren't in the schema are skipped, and the last member of a oneof is the one that's set. A string of a proto3 message has to be valid UTF-8, and nesting is limited to 64 levels.
+* Not supported: maps (a layout that has one is an error), groups, extensions, and editions syntax.
 
 ### `Lua`
 
@@ -1075,7 +1077,7 @@ C API modules (see `include/opendatacon/odc_c_api.h`) can use a translation engi
 * `translation_is_mapped`, `translation_channel_count` and `translation_channel` as before.
 * `register_conversion(name, &C_ConversionType)` adds a [conversion](#named-conversions). Call it from the library's `odc_translation_init()` (see [translation libraries](#translation-libraries)). The callbacks can be called from any thread at the same time, so a conversion has to be pure.
 
-The Lua and Protobuf codecs are there if the `LuaWrappers` and `ODCProtobuf` libraries can be loaded.
+The Lua codec is there if the `LuaWrappers` library can be loaded (Protobuf is built in).
 
 ## Translation libraries
 

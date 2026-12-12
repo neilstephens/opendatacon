@@ -1007,6 +1007,9 @@ Protobuf), layouts, conversions; KafkaPort, LuaWrappers and C API (2.0) migrated
 - **Built-in codecs:** `builtin:default-template`, `builtin:default-json`, `builtin:default-cbor`, `builtin:sparkplug_b` and `builtin:sparkplug_b-topic`.
 - **C API 2.0:** one datetime pair (`ms_since_epoch_to_datetime`, `datetime_to_ms_since_epoch`, taking `C_DateTimeOptions`) and no standalone `odc_*` functions; `register_conversion`;
   libraries export `odc_translation_init()`. Version 1.x libraries don't load.
+- **Protobuf runtime:** swapped from upb to starwing's `pb.h` (submodule `Code/submodules/lua-protobuf`, 0.6.0), after `lpb_PoC` passed on all platforms. The codec is built into libODC (no `ODCProtobuf`
+  library, no `PROTOBUFCODEC` option): `Code/Libs/ODC/ProtoSchema.*` reads a descriptor set once into an immutable view, `ProtobufCodec.cpp` writes `Data` to the wire and reads it back directly (no message object).
+  The Lua hosts get lua-protobuf's `pb` modules, `pb.io` and `protoc` (built in) by `require`. Maps, groups and extensions aren't supported.
 - **Protobuf:** the layout is checked against the descriptor when the codec is made for names and nesting (including fragments, switches and oneofs), not for the types: a value that doesn't
   fit its field is an error for that event. A oneof is written by its name (`"value" : {...}`) or by naming the member, and read both ways. Map fields aren't supported. Fields without
   presence are always there when reading (their default, if not set). `Framing`: `ConfluentSchemaRegistry` (a fixed schema id; message indexes zigzag varints, `[0]` is one byte) and `LengthPrefix` (a varint).

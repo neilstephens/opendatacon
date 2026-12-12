@@ -492,6 +492,19 @@ std::shared_ptr<IDeserialiser> CreateJSONDeserialiser(const Json::Value& definit
 {
 	return std::make_shared<StructuredDeserialiser>(definition, env, json_wire);
 }
+namespace
+{
+const WireFormatCreator protobuf_wire = [](const Json::Value& def, const CodecEnv& env){ return CreateProtobufFormat(def, env); };
+}
+
+std::shared_ptr<ISerialiser> CreateProtobufSerialiser(const Json::Value& definition, const CodecEnv& env)
+{
+	return std::make_shared<StructuredSerialiser>(definition, env, protobuf_wire);
+}
+std::shared_ptr<IDeserialiser> CreateProtobufDeserialiser(const Json::Value& definition, const CodecEnv& env)
+{
+	return std::make_shared<StructuredDeserialiser>(definition, env, protobuf_wire);
+}
 std::shared_ptr<ISerialiser> CreateCBORSerialiser(const Json::Value& definition, const CodecEnv& env)
 {
 	return std::make_shared<StructuredSerialiser>(definition, env, cbor_wire);

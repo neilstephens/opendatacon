@@ -24,6 +24,10 @@ file(GLOB ${PROJECT_NAME}_SRC *.cpp *.h)
 add_test_executable(${PROJECT_NAME} ${${PROJECT_NAME}_SRC})
 target_link_libraries(${PROJECT_NAME} CAPI)
 
+#the Protobuf codec's descriptor sets, made by protobuf/generate.sh. ProtoWireTests.cpp uses the codec's own header.
+target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_PROTOBUF_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/protobuf")
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/Code/Libs/ODC)
+
 if(WIN32 AND ODC_HAS_STD_CLOCK_CAST)
 	target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_TEST_CLOCK_CAST)
 endif()

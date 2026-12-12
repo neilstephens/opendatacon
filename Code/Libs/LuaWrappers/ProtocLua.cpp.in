@@ -1,0 +1,3 @@
+// protoc.lua from lua-protobuf, as bytes. Made by CMake (ProtocLua.cpp.in), don't edit.
+extern const unsigned char protoc_lua[] = {@PROTOC_LUA_BYTES@0};
+extern const unsigned long protoc_lua_size = sizeof(protoc_lua) - 1;

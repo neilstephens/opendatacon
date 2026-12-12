@@ -23,7 +23,23 @@ set(lua_lib_filename ${CMAKE_SHARED_LIBRARY_PREFIX}${LUA_LIBNAME}${CMAKE_SHARED_
 configure_file(DynamicSymbols.cpp.in ${CMAKE_CURRENT_SOURCE_DIR}/DynamicSymbols.cpp)
 file(GLOB ${PROJECT_NAME}_SRC *.cpp *.h include/Lua/*.h DynamicSymbols.cpp.in)
 
-add_library(${PROJECT_NAME} SHARED ${${PROJECT_NAME}_SRC})
+#lua-protobuf: its Lua binding (pb.c, which has pb.h in it: privately, so it doesn't clash with the one in libODC) and protoc.lua, built in as bytes
+set(LUA_PROTOBUF_DIR "${CMAKE_SOURCE_DIR}/Code/submodules/lua-protobuf")
+if(NOT EXISTS "${LUA_PROTOBUF_DIR}/.git")
+	execute_process(COMMAND git submodule update --init -- Code/submodules/lua-protobuf
+	WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${LUA_PROTOBUF_DIR}/protoc.lua)
+file(READ ${LUA_PROTOBUF_DIR}/protoc.lua PROTOC_LUA_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," PROTOC_LUA_BYTES "${PROTOC_LUA_HEX}")
+configure_file(ProtocLua.cpp.in ${CMAKE_CURRENT_BINARY_DIR}/ProtocLua.cpp @ONLY)
+set(LUA_PROTOBUF_SRC ${LUA_PROTOBUF_DIR}/pb.c ${CMAKE_CURRENT_BINARY_DIR}/ProtocLua.cpp)
+if(NOT MSVC)
+	set_source_files_properties(${LUA_PROTOBUF_DIR}/pb.c PROPERTIES COMPILE_OPTIONS "-w")
+endif()
+set_source_files_properties(${LUA_PROTOBUF_DIR}/pb.c PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+
+add_library(${PROJECT_NAME} SHARED ${${PROJECT_NAME}_SRC} ${LUA_PROTOBUF_SRC})
 
 target_include_directories(${PROJECT_NAME} PUBLIC include)
 target_link_libraries(${PROJECT_NAME} ODC ${LUA_LIBNAME} simple-web-server)

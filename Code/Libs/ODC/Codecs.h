@@ -26,7 +26,7 @@
 /*
  * Codecs.h
  *
- *  The built in codec types: Template, JSON, CBOR and Literal. Registered in the TranslationFactory when it's first used.
+ *  The built in codec types: Template, JSON, CBOR, Protobuf and Literal. Registered in the TranslationFactory when it's first used.
  */
 
 #ifndef ODC_CODECS_H
@@ -43,6 +43,10 @@ std::shared_ptr<ISerialiser> CreateJSONSerialiser(const Json::Value& definition,
 std::shared_ptr<IDeserialiser> CreateJSONDeserialiser(const Json::Value& definition, const CodecEnv& env);
 std::shared_ptr<ISerialiser> CreateCBORSerialiser(const Json::Value& definition, const CodecEnv& env);
 std::shared_ptr<IDeserialiser> CreateCBORDeserialiser(const Json::Value& definition, const CodecEnv& env);
+std::shared_ptr<ISerialiser> CreateProtobufSerialiser(const Json::Value& definition, const CodecEnv& env);
+std::shared_ptr<IDeserialiser> CreateProtobufDeserialiser(const Json::Value& definition, const CodecEnv& env);
+//The format of the Protobuf codec (what the two above are made of): Data to and from the wire
+std::shared_ptr<const IWireFormat> CreateProtobufFormat(const Json::Value& definition, const CodecEnv& env);
 std::shared_ptr<ISerialiser> CreateLiteralSerialiser(const Json::Value& definition, const CodecEnv& env);
 
 } //namespace odc

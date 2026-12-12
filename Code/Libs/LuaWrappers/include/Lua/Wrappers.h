@@ -34,6 +34,7 @@
 #include "../../NetAccess.h"
 #include "../../TranslationWrappers.h"
 #include "../../TranslationObject.h"
+#include "../../ProtobufModule.h"
 #include <opendatacon/asio.h>
 #include <string>
 
@@ -70,6 +71,8 @@ inline void ExportWrappersToLua(lua_State* const L,
 	//Translation
 	ExportTranslationWrappers(L);
 	ExportTranslationObjects(L,pSyncStrand,handler_tracker,Name,LogName);
+	//Protobuf (pb and protoc, by require)
+	ExportProtobufModule(L);
 }
 
 #endif // WRAPPERS_H

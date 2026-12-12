@@ -30,10 +30,8 @@
  */
 
 #include "TranslationTestHelpers.h"
-#include "fixtures.h"
+#include "protobuf/fixtures.h"
 #include <catch.hpp>
-
-extern "C" void RegisterProtobufCodec();
 
 using namespace odc;
 using namespace odctest;
@@ -76,11 +74,6 @@ std::vector<uint8_t> FromHex(const std::string& hex)
 		out.push_back(static_cast<uint8_t>(std::stoi(hex.substr(i, 2), nullptr, 16)));
 	return out;
 }
-
-struct Registered
-{
-	Registered() { RegisterProtobufCodec(); }
-} registered;
 }
 
 TEST_CASE(SUITE("A reading is the bytes that Google's library makes"))
