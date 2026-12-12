@@ -51,3 +51,9 @@ set_target_properties(RecordingPort PROPERTIES FOLDER tests)
 add_dependencies(${PROJECT_NAME} RecordingPort)
 # installed with the other modules, so the tests can find it when run from the install tree
 install(TARGETS RecordingPort LIBRARY DESTINATION ${INSTALLDIR_MODULES})
+
+# the Sparkplug B test (SparkplugTests.cpp) runs two Lua ports, with the builtin Protobuf codecs
+if(TARGET LuaPort AND TARGET ODCProtobuf)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_SPARKPLUG_LUA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/SparkplugLua")
+	add_dependencies(${PROJECT_NAME} LuaPort ODCProtobuf)
+endif()

@@ -343,8 +343,11 @@ TEST_CASE("C_API - C_Port wrapper lifecycle")
 	REQUIRE(port != nullptr);
 
 	port->Build();
+	CHECK_FALSE(port->Enabled());
 	port->Enable();
+	CHECK(port->Enabled());
 	port->Disable();
+	CHECK_FALSE(port->Enabled());
 
 	REQUIRE(port->GetCInst() != nullptr);
 	REQUIRE(port->GetType() == "MockC");
@@ -866,6 +869,7 @@ struct TranslationResults
 	std::vector<Msg> Messages;
 	std::vector<std::vector<Evt>> Events;
 	std::vector<std::vector<std::pair<std::string,int64_t>>> Dynamic;
+	std::vector<void*> EventCookies;
 	std::vector<std::string> Errors;
 
 	template <typename V>
@@ -902,6 +906,7 @@ C_TranslationCallbacks MakeCallbacks(TranslationResults& r)
 				for(size_t i = 0; i < e->dynamic_count; ++i)
 					dyn.emplace_back(e->dynamic[i].name, e->dynamic[i].value.integer);
 				r.Dynamic.push_back(dyn);
+				r.EventCookies.push_back(e->cookie);
 				r.Cv.notify_all();
 			};
 	cb.error = [](void* user, const char* err)
@@ -977,8 +982,9 @@ TEST_CASE("C_API - translation")
 	// and back again
 	auto key = reinterpret_cast<const uint8_t*>(msg.Key.data());
 	auto value = reinterpret_cast<const uint8_t*>(msg.Value.data());
-	REQUIRE(c_odc->translation_feed_payload(engine, msg.Channel.c_str(), key, msg.Key.size(), value, msg.Value.size(), nullptr) == C_TRANSLATION_OK);
+	REQUIRE(c_odc->translation_feed_payload(engine, msg.Channel.c_str(), key, msg.Key.size(), value, msg.Value.size(), nullptr, &cookie) == C_TRANSLATION_OK);
 	REQUIRE(results.Wait(results.Events, 1));
+	CHECK(results.EventCookies[0] == &cookie);
 	REQUIRE(results.Events[0].size() == 1);
 	CHECK(results.Events[0][0].Type == C_EventType_Analog);
 	CHECK(results.Events[0][0].Index == 2);
@@ -986,10 +992,10 @@ TEST_CASE("C_API - translation")
 
 	// a key that isn't known
 	std::string unknown = "pt/Analog/77";
-	CHECK(c_odc->translation_feed_payload(engine, "chan", reinterpret_cast<const uint8_t*>(unknown.data()), unknown.size(), value, msg.Value.size(), nullptr) == C_TRANSLATION_NO_MATCH);
+	CHECK(c_odc->translation_feed_payload(engine, "chan", reinterpret_cast<const uint8_t*>(unknown.data()), unknown.size(), value, msg.Value.size(), nullptr, nullptr) == C_TRANSLATION_NO_MATCH);
 	// a known key, but a payload that can't be parsed: an error, to the callback
 	std::string garbage = "not a number";
-	CHECK(c_odc->translation_feed_payload(engine, msg.Channel.c_str(), key, msg.Key.size(), reinterpret_cast<const uint8_t*>(garbage.data()), garbage.size(), nullptr) == C_TRANSLATION_OK);
+	CHECK(c_odc->translation_feed_payload(engine, msg.Channel.c_str(), key, msg.Key.size(), reinterpret_cast<const uint8_t*>(garbage.data()), garbage.size(), nullptr, nullptr) == C_TRANSLATION_OK);
 	REQUIRE(results.Wait(results.Errors, 1));
 	CHECK(results.Events.size() == 1);
 
@@ -1069,7 +1075,7 @@ TEST_CASE("C_API - translation of batches, dynamic values and variants")
 	//the envelope's dynamic values come back with the events
 	const std::string message = R"({"points":[{"i":4,"v":1.5}],"seq":7})";
 	//(the items don't say their type, so there's no point to find: it's an error)
-	CHECK(c_odc->translation_feed_payload(engine, "", nullptr, 0, reinterpret_cast<const uint8_t*>(message.data()), message.size(), nullptr) == C_TRANSLATION_NO_MATCH);
+	CHECK(c_odc->translation_feed_payload(engine, "", nullptr, 0, reinterpret_cast<const uint8_t*>(message.data()), message.size(), nullptr, nullptr) == C_TRANSLATION_NO_MATCH);
 
 	//errors: a bad dynamic value
 	C_DynamicValue bad = dyn;

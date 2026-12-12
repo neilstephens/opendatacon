@@ -347,6 +347,8 @@ struct C_TranslationMessage
 /* The events from a message. Only good for the call to the callback. */
 struct C_TranslationEvents
 {
+	/* the cookie that was given to translation_feed_payload() for the message these are from (NULL if they came later, from a script, say) */
+	void* cookie;
 	size_t event_count;
 	/* the events, in the order to publish them. An event's source_port and any octet string are borrowed. */
 	const struct C_EventInfo* events;
@@ -561,7 +563,7 @@ struct C_ODC_HostAPI
 		const char* channel,
 		const uint8_t* key, size_t key_size,
 		const uint8_t* value, size_t value_size,
-		const char* variant);
+		const char* variant, void* cookie);
 
 	/* Ask the codecs that hold events back to emit them */
 	void (*translation_flush)(C_TranslationEngine* engine);

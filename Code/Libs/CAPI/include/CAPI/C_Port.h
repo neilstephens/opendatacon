@@ -57,10 +57,10 @@ public:
 	~C_Port() override;
 
 	void Enable() override
-	{ pSyncStrand->post([this,h{handler_tracker}](){Enable_();}); }
+	{ enabled = true; pSyncStrand->post([this,h{handler_tracker}](){Enable_();}); }
 
 	void Disable() override
-	{ pSyncStrand->post([this,h{handler_tracker}](){Disable_();}); }
+	{ enabled = false; pSyncStrand->post([this,h{handler_tracker}](){Disable_();}); }
 
 	void Build() override;
 

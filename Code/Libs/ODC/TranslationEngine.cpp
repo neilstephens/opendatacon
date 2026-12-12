@@ -923,11 +923,12 @@ void TranslationEngine::Drain(DoneCallback done)
 }
 
 bool TranslationEngine::FeedPayload(const std::string& Channel, const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size,
-	const std::string& variant, DoneCallback done)
+	const std::string& variant, DoneCallback done, std::shared_ptr<void> cookie)
 {
 	KeyContext ctx;
 	ctx.Key = key;
 	ctx.KeySize = key_size;
+	ctx.Cookie = std::move(cookie);
 
 	IDeserialiser* pDes = nullptr;
 	auto it = pImpl->Reverse.find(ReverseKey{Channel, key ? std::string(reinterpret_cast<const char*>(key), key_size) : std::string()});

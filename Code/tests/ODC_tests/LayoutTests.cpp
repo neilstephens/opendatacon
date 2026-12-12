@@ -650,6 +650,27 @@ TEST_CASE(SUITE("JSON reading: envelopes"))
 	CHECK_THROWS(des.Deserialise(R"({"site": "S1", "points": [{"i": 1, "type": "Analog", "v": 1.5}, {"i": 2, "type": "Nonsense"}]})"));
 }
 
+TEST_CASE(SUITE("JSON reading: a variant whose envelope has no <ITEMS> is a message of its own"))
+{
+	const std::string def = R"({"Type": "JSON", "Envelope": {"seq": "<DYN:seq>", "points": "<ITEMS>"}, "Item": {"i": "<INDEX>", "type": "<EVENTTYPE>", "v": "<PAYLOAD>"},
+		"Variants": {"bye": {"Envelope": {"bye": true, "id": "<DYN:id>"}}}})";
+	DeserialiserHarness des(def, TranslationConfig());
+
+	//no events, only what the envelope has
+	des.Deserialise(R"({"bye": true, "id": 7})", KeyContext(), "bye");
+	REQUIRE(des.Errors.empty());
+	REQUIRE(des.Out.size() == 1);
+	CHECK(des.Out[0].Items.empty());
+	REQUIRE(des.Out[0].Envelope.size() == 1);
+	CHECK(des.Out[0].Envelope[0].first == "id");
+	CHECK(des.Out[0].Envelope[0].second == Value(int64_t(7)));
+
+	//it still has to match
+	CHECK_THROWS(des.Deserialise(R"({"bye": false, "id": 7})", KeyContext(), "bye"));
+	//and the layout that has <ITEMS> still wants events
+	CHECK_THROWS(des.Deserialise(R"({"seq": 1, "points": []})"));
+}
+
 TEST_CASE(SUITE("JSON reading: $Switch is decided once the point is known"))
 {
 	const std::string def = R"({"Type": "JSON", "Item": {"id": "<POINT:Id>", "v": {"$Switch": "<EVENTTYPE>", "$Cases": {"Analog": {"a": "<PAYLOAD>"}, "Binary": {"b": "<PAYLOAD>"}}}}})";

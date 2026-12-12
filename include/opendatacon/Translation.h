@@ -127,6 +127,8 @@ struct KeyContext
 	//Set when the deserialiser has <POINT:name> fields that can identify the point (and there's no Hint).
 	//	The identity from the payload (eg. <INDEX>, <EVENTTYPE>) wins over what this resolves.
 	std::shared_ptr<const PointResolver> Resolver;
+	//what the input to FeedPayload() had: it comes back in the EventsOut of the message
+	std::shared_ptr<void> Cookie;
 };
 
 //Where a message goes (the engine fills these in; a translator only passes them on)
@@ -168,8 +170,10 @@ struct EventsOut
 		std::shared_ptr<EventInfo> Event;
 		DynamicFields Dynamic;
 	};
-	//in the order that they should be published
+	//in the order that they should be published. Empty for a message that has only an envelope (a Sparkplug death, say)
 	std::vector<Item> Items;
+	//what the input had (see KeyContext::Cookie): null if the events came later, from a script, say
+	std::shared_ptr<void> Cookie;
 };
 
 using MessageSink = std::function<void (MessageOut&&)>;

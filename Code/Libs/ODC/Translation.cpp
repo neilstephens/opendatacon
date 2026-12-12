@@ -237,7 +237,7 @@ void SyncDeserialiser::Feed(const uint8_t* data, size_t size, const KeyContext& 
 	//the input is only good for the call, so it's copied
 	Work->Post([self = shared_from_this(), payload = std::vector<uint8_t>(data, data+size),
 		      key_bytes = std::vector<uint8_t>(key.Key, key.Key + (key.Key ? key.KeySize : 0)), has_key = key.Key != nullptr,
-		      hint = key.Hint, resolver = key.Resolver, variant, done = std::move(done)](bool closed)
+		      hint = key.Hint, resolver = key.Resolver, cookie = key.Cookie, variant, done = std::move(done)](bool closed)
 		{
 			if(closed)
 			{
@@ -250,6 +250,7 @@ void SyncDeserialiser::Feed(const uint8_t* data, size_t size, const KeyContext& 
 			ctx.KeySize = key_bytes.size();
 			ctx.Hint = hint;
 			ctx.Resolver = resolver;
+			ctx.Cookie = cookie;
 			self->FeedNow(payload.data(), payload.size(), ctx, variant, done);
 		});
 }
@@ -260,7 +261,9 @@ void SyncDeserialiser::FeedNow(const uint8_t* data, size_t size, const KeyContex
 	try
 	{
 		auto events = Deserialise(data, size, key, variant);
-		if(events.Items.empty())
+		events.Cookie = key.Cookie;
+		//(a message with only an envelope has no events, but its <DYN:> values)
+		if(events.Items.empty() && events.Envelope.empty())
 		{
 			ok = false;
 			Error("There are no events in the message");
@@ -341,7 +344,9 @@ const Json::Value* BuiltInCodec(const std::string& name)
 											  structured["Type"] = "JSON";
 											  m["builtin:default-json"] = structured;
 											  //Sparkplug B payloads. The points need a Name, and the type of their value: DataType (Int32, Float, Double, Boolean or String),
-											  //	DataTypeId (the Sparkplug number of that type) and an optional Alias. The variants are birth, data and death.
+											  //	DataTypeId (the Sparkplug number of that type) and an optional Alias. The variants are birth and data (for a device's points), and for the
+											  //	node: nbirth, death (what its will is) and ncmd (a rebirth request, with rebirth true). A message of the node variants is made from any point's event (the event is ignored),
+											  //	and is read with the variant (a message that has only an envelope has no events, but gives its <DYN:> values: seq and bdSeq).
 											  m["builtin:sparkplug_b"] = ParseJson(R"({
 	"Type" : "Protobuf",
 	"DescriptorSet" : "builtin:sparkplug_b",
@@ -365,18 +370,24 @@ const Json::Value* BuiltInCodec(const std::string& name)
 		"birth" : { "Item" : { "name" : "<POINT:Name>", "alias" : "<POINT:Alias>", "datatype" : "<POINT:DataTypeId>",
 			"timestamp" : "<TIMESTAMP>", "properties" : { "$Ref" : "quality" }, "value" : { "$Ref" : "value" } } },
 		"data" : { "Item" : { "alias" : "<POINT:Alias>", "timestamp" : "<TIMESTAMP>", "properties" : { "$Ref" : "quality" }, "value" : { "$Ref" : "value" } } },
-		"death" : { "Envelope" : { "timestamp" : "<NOW>", "metrics" : [ { "name" : "bdSeq", "datatype" : 8, "long_value" : "<DYN:bdSeq>" } ] } }
+		"death" : { "Envelope" : { "timestamp" : "<NOW>", "metrics" : [ { "name" : "bdSeq", "datatype" : 8, "long_value" : "<DYN:bdSeq>" } ] } },
+		"nbirth" : { "Envelope" : { "timestamp" : "<NOW>", "seq" : "<DYN:seq>", "metrics" : [ { "name" : "bdSeq", "datatype" : 8, "long_value" : "<DYN:bdSeq>" },
+			{ "name" : "Node Control/Rebirth", "datatype" : 11, "boolean_value" : false } ] } },
+		"ncmd" : { "Envelope" : { "timestamp" : "<NOW>", "metrics" : [ { "name" : "Node Control/Rebirth", "datatype" : 11, "boolean_value" : "<DYN:rebirth>" } ] } }
 	},
 	"PointIdentities" : [ ["Alias"], ["Name"] ]
 })");
-											  //The topics: spBv1.0/<group>/<DBIRTH|DDATA>/<node>/<device>. Give the Group and Node as parameters.
+											  //The topics: spBv1.0/<group>/<DBIRTH|DDATA>/<node>/<device>, and for the node variants spBv1.0/<group>/<NBIRTH|NDEATH|NCMD>/<node>. Give the Group and Node as parameters.
 											  m["builtin:sparkplug_b-topic"] = ParseJson(R"({
 	"Type" : "Template",
 	"RequiredParams" : ["Group", "Node"],
 	"Variants" :
 	{
 		"birth" : { "Template" : "spBv1.0/<PARAM:Group>/DBIRTH/<PARAM:Node>/<POINT:Device>" },
-		"data"  : { "Template" : "spBv1.0/<PARAM:Group>/DDATA/<PARAM:Node>/<POINT:Device>" }
+		"data"  : { "Template" : "spBv1.0/<PARAM:Group>/DDATA/<PARAM:Node>/<POINT:Device>" },
+		"nbirth" : { "Template" : "spBv1.0/<PARAM:Group>/NBIRTH/<PARAM:Node>" },
+		"death"  : { "Template" : "spBv1.0/<PARAM:Group>/NDEATH/<PARAM:Node>" },
+		"ncmd"   : { "Template" : "spBv1.0/<PARAM:Group>/NCMD/<PARAM:Node>" }
 	}
 })");
 											  return m;

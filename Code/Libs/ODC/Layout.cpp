@@ -724,6 +724,22 @@ std::optional<Value> ApplyWrite(const FieldSpec& spec, Value value, const WriteE
 	return std::nullopt;
 }
 
+bool LayoutHasItems(const LayoutNode& node)
+{
+	if(node.Type == LayoutNode::Kind::Items)
+		return true;
+	for(const auto& e : node.Elements)
+		if(LayoutHasItems(*e))
+			return true;
+	for(const auto& [k, v] : node.Members)
+		if(LayoutHasItems(*v))
+			return true;
+	for(const auto& [name, c] : node.Cases)
+		if(LayoutHasItems(*c))
+			return true;
+	return node.Default && LayoutHasItems(*node.Default);
+}
+
 std::string FirstNonStaticField(const LayoutNode& node, SourceLookupMethod lookup)
 {
 	auto field = [&](const FieldSpec& spec)->std::string

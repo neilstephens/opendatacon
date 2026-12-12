@@ -41,11 +41,13 @@ public:
 
 	void Enable() override
 	{
+		enabled = true;
 		pLuaSyncStrand->post([this,h{handler_tracker}](){Enable_();});
 	}
 
 	void Disable() override
 	{
+		enabled = false;
 		pLuaSyncStrand->post([this,h{handler_tracker}](){Disable_(h);});
 	}
 
