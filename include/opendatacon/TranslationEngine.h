@@ -104,6 +104,10 @@ public:
 	//Resolves all keys and builds all (de)serialisers.
 	//	Throws TranslationError on configuration errors
 	static std::unique_ptr<TranslationEngine> Create(const TranslationSettings& settings, const PointTranslationMap& ptm, Direction direction);
+	//Builds one from a JSON object: the members that ParseTranslationSettings() reads, "DefaultChannel" and "PointTranslationMap"
+	//	(whose entries may have a "Channel"). It's what the C and Lua APIs use.
+	//	Throws TranslationError on configuration errors
+	static std::unique_ptr<TranslationEngine> CreateFromConfig(const Json::Value& root, Direction direction);
 	~TranslationEngine();
 
 	struct Message

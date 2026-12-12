@@ -40,6 +40,10 @@
 #include <Lua/CLua.h>
 #include <opendatacon/Translation.h>
 
+//An odc::Value as a Lua value, and back (nil, boolean, integer, number and string only: anything else is an empty Value)
+void PushFieldValue(lua_State* const L, const odc::Value& v);
+odc::Value FieldValueFromLua(lua_State* const L, int idx);
+
 //pConf is used for datetime/octet string formatting. It must outlive the lua_State.
 //	If null, the defaults are used.
 void ExportTranslationWrappers(lua_State* const L, const odc::TranslationConfig* pConf = nullptr);

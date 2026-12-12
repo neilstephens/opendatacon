@@ -927,28 +927,10 @@ extern "C" C_TranslationEngine* odc_TranslationCreate(const char* config_json, i
 		if(!Json::parseFromStream(builder, ss, &root, &errs) || !root.isObject())
 			throw std::invalid_argument("config_json isn't a JSON object: "+errs);
 
-		odc::TranslationSettings settings;
-		odc::ParseTranslationSettings(root, settings);
-		if(root.isMember("DefaultChannel"))
-			settings.DefaultChannel = root["DefaultChannel"].asString();
-
-		odc::PointTranslationMap ptm;
-		if(root.isMember("PointTranslationMap"))
-		{
-			auto handler = [](const std::string& member, const Json::Value& entry, odc::PointTranslationEntry& pte)
-					   {
-						   if(member != "Channel")
-							   return false;
-						   pte.Channel = entry["Channel"].asString();
-						   return true;
-					   };
-			odc::ParsePointTranslationMap(root["PointTranslationMap"], ptm, false, false, settings.Config.LogName, handler);
-		}
-
 		auto pHandle = std::make_unique<C_TranslationEngine>();
 		pHandle->pState = std::make_shared<TranslationCallbackState>();
 		pHandle->pState->Callbacks = *callbacks;
-		pHandle->pEngine = odc::TranslationEngine::Create(settings, ptm, static_cast<odc::TranslationEngine::Direction>(direction));
+		pHandle->pEngine = odc::TranslationEngine::CreateFromConfig(root, static_cast<odc::TranslationEngine::Direction>(direction));
 		for(const auto& ch : pHandle->pEngine->Channels())
 			pHandle->Channels.push_back(ch);
 
@@ -1118,6 +1100,23 @@ extern "C" void odc_TranslationFlush(C_TranslationEngine* engine)
 {
 	if(engine)
 		engine->pEngine->Flush();
+}
+
+extern "C" void odc_TranslationDrain(C_TranslationEngine* engine, void (*done)(void*), void* user)
+{
+	if(!engine || !done)
+		return;
+	//like the callbacks: not called once the engine is being destroyed
+	std::weak_ptr<TranslationCallbackState> weak_state = engine->pState;
+	engine->pEngine->Drain([weak_state, done, user](bool)
+		{
+			auto state = weak_state.lock();
+			if(!state)
+				return;
+			std::shared_lock lock(state->Mutex);
+			if(!state->Closed)
+				done(user);
+		});
 }
 
 extern "C" size_t odc_TranslationChannelCount(C_TranslationEngine* engine)
@@ -1338,10 +1337,12 @@ void LoadTranslationLibraries(const Json::Value& list)
 			throw std::runtime_error("TranslationLibraries: failed to load '" + lib_name + "'");
 		if(lua)
 		{
-			auto load = reinterpret_cast<void (*)(const char*)>(LoadSymbol(lib, "odc_load_conversion_script"));
+			auto load = reinterpret_cast<int (*)(const char*, char*, size_t)>(LoadSymbol(lib, "odc_load_conversion_script"));
 			if(!load)
 				throw std::runtime_error("TranslationLibraries: the Lua library can't load conversion scripts");
-			load(name.c_str());
+			char error[512] = "";
+			if(load(name.c_str(), error, sizeof(error)) != 0)
+				throw std::runtime_error(error);
 			continue;
 		}
 		if(auto init = reinterpret_cast<void (*)(C_ODC_HostAPI*)>(LoadSymbol(lib, "odc_library_init")))
@@ -1392,6 +1393,7 @@ C_ODC_HostAPI g_host_api = {
 	odc_TranslationFeed,
 	odc_TranslationFeedPayload,
 	odc_TranslationFlush,
+	odc_TranslationDrain,
 	odc_TranslationChannelCount,
 	odc_TranslationChannel,
 	odc_TranslationLastError,

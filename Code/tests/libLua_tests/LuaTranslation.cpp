@@ -672,7 +672,7 @@ function serialise(event) odc.msTimerCallback(100, function() odc.emit("late") e
 	CHECK(messages == 0);
 }
 
-extern "C" void odc_load_conversion_script(const char* path);
+extern "C" int odc_load_conversion_script(const char* path, char* error, size_t error_size);
 
 TEST_CASE(SUITE("A conversion in Lua"))
 {
@@ -697,9 +697,12 @@ odc.register_conversion{
 odc.register_conversion{ Name = "LuaNoRead", Write = function(state, v) return tostring(v) .. "!" end }
 )lua";
 	}
-	REQUIRE_NOTHROW(odc_load_conversion_script(file.c_str()));
-	CHECK_THROWS(odc_load_conversion_script(file.c_str())); //the names are taken
-	CHECK_THROWS(odc_load_conversion_script("/no/such/script.lua"));
+	char error[512] = "";
+	REQUIRE(odc_load_conversion_script(file.c_str(), error, sizeof(error)) == 0);
+	CHECK(odc_load_conversion_script(file.c_str(), error, sizeof(error)) != 0); //the names are taken
+	CHECK(std::string(error).find("already registered") != std::string::npos);
+	CHECK(odc_load_conversion_script("/no/such/script.lua", error, sizeof(error)) != 0);
+	CHECK(std::string(error).find("Can't read") != std::string::npos);
 
 	TranslationSettings s;
 	s.DefaultChannel = "c";

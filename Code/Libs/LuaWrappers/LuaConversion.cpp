@@ -30,6 +30,7 @@
 #include <Lua/DynamicSymbols.h>
 #include <opendatacon/FieldModel.h>
 #include <atomic>
+#include <cstdio>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -356,18 +357,29 @@ private:
 
 }
 
-//Loads a script that registers conversions. Throws on error.
-extern "C" void odc_load_conversion_script(const char* path)
+//Loads a script that registers conversions. Returns 0, or -1 with the reason in error.
+//	(It doesn't throw: MSVC assumes that an extern "C" function doesn't, so a caller's catch can be skipped.)
+extern "C" int odc_load_conversion_script(const char* path, char* error, size_t error_size)
 {
-	std::ifstream f(path, std::ios::binary);
-	if(!f)
-		throw std::runtime_error(std::string("Can't read the Lua conversion script '") + path + "'");
-	std::stringstream ss;
-	ss << f.rdbuf();
-	auto script = std::make_shared<ConversionScript>(path, ss.str());
-	const auto names = script->Load();
-	if(names.empty())
-		throw std::runtime_error(std::string("The Lua script '") + path + "' doesn't register a conversion");
-	for(const auto& name : names)
-		odc::ConversionRegistry::Register(std::make_shared<LuaConversionType>(script, name));
+	try
+	{
+		std::ifstream f(path, std::ios::binary);
+		if(!f)
+			throw std::runtime_error(std::string("Can't read the Lua conversion script '") + path + "'");
+		std::stringstream ss;
+		ss << f.rdbuf();
+		auto script = std::make_shared<ConversionScript>(path, ss.str());
+		const auto names = script->Load();
+		if(names.empty())
+			throw std::runtime_error(std::string("The Lua script '") + path + "' doesn't register a conversion");
+		for(const auto& name : names)
+			odc::ConversionRegistry::Register(std::make_shared<LuaConversionType>(script, name));
+		return 0;
+	}
+	catch(const std::exception& e)
+	{
+		if(error && error_size)
+			snprintf(error, error_size, "%s", e.what());
+		return -1;
+	}
 }

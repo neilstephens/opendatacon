@@ -1010,6 +1010,8 @@ Protobuf), layouts, conversions; KafkaPort, LuaWrappers and C API (2.0) migrated
 - **Protobuf:** the layout is checked against the descriptor when the codec is made for names and nesting (including fragments, switches and oneofs), not for the types: a value that doesn't
   fit its field is an error for that event. A oneof is written by its name (`"value" : {...}`) or by naming the member, and read both ways. Map fields aren't supported. Fields without
   presence are always there when reading (their default, if not set). `Framing`: `ConfluentSchemaRegistry` (a fixed schema id; message indexes zigzag varints, `[0]` is one byte) and `LengthPrefix` (a varint).
+- **Lua:** `odc.Translation` (`Code/Libs/LuaWrappers/README.md`) is the engine for a script, as the C API's `translation_*` functions are (it also has `drain()`, which the C API doesn't). It is in every Lua host,
+  so a LuaPort can stand in for an MQTT port. `TranslationEngine::CreateFromConfig()` builds an engine from JSON for both.
 - **Sparkplug:** there's no MQTT port, so it's tested through the engine only. A death message needs a port that calls `FeedBatch` with the `death` variant and no events (not tested).
 - **Performance:** see `Design/PayloadSerialisation/bench/README.md`. The serialiser is about 10% (template) to 5x (CBOR with point fields) slower than before in absolute terms (about 0.2 to 1.4 us an event),
   memory per point is about double, and build time for 60,000 points is 0.4 s.

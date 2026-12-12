@@ -255,13 +255,13 @@ public:
 			t.join();
 		threads.clear();
 	}
-	//Destroys the port (as when ODC shuts down) and checks that every network object it made has been destroyed
+	//Destroys the port (as when ODC shuts down) and checks that every network and translation object it made has been destroyed
 	void Destroy()
 	{
 		if(!PUT)
 			return;
 		PUT.reset();
-		CHECK(WaitFor([](){ return NetObjectCount() == 0; }));
+		CHECK(WaitFor([](){ return NetObjectCount() == 0 && TranslationObjectCount() == 0; }));
 	}
 
 	std::string Expect(const std::string& tag, std::chrono::milliseconds timeout = 20000ms)

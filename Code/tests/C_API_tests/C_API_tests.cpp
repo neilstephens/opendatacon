@@ -34,6 +34,7 @@
 #include <spdlog/sinks/ostream_sink.h>
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <mutex>
 #include <sstream>
 #include <vector>
@@ -993,6 +994,24 @@ TEST_CASE("C_API - translation")
 	CHECK(results.Events.size() == 1);
 
 	c_odc->translation_flush(engine);
+
+	// drain: the messages of what was fed are out by the time it says so
+	for(int i = 0; i < 3; ++i)
+	{
+		evt.index = 1;
+		REQUIRE(c_odc->translation_feed(engine, &evt, "sender", nullptr, 0, nullptr, nullptr) == 0);
+	}
+	std::promise<size_t> drained;
+	struct DrainState { TranslationResults* Results; std::promise<size_t>* Promise; } drain_state{&results, &drained};
+	c_odc->translation_drain(engine, [](void* user)
+		{
+			auto s = static_cast<DrainState*>(user);
+			std::scoped_lock lck(s->Results->Mutex);
+			s->Promise->set_value(s->Results->Messages.size());
+		}, &drain_state);
+	auto drained_future = drained.get_future();
+	REQUIRE(drained_future.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+	CHECK(drained_future.get() == 4);
 	c_odc->translation_destroy(engine);
 
 	// config errors

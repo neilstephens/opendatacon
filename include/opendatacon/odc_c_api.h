@@ -42,7 +42,7 @@ extern "C" {
      - major is bumped when something is removed, reordered or changes signature
    2.0: the datetime functions take C_DateTimeOptions instead of a format string. The translation functions have callbacks
         for their results (and a variant for each message): translation_create() takes the callbacks, and translation_feed(),
-        translation_feed_payload() and translation_flush() replace the serialise and deserialise functions */
+        translation_feed_payload(), translation_flush() and translation_drain() replace the serialise and deserialise functions */
 #define ODC_C_API_VERSION "2.0"
 /* ------------------------------------------------------------------ */
 /*  Version detection                                                 */
@@ -565,6 +565,11 @@ struct C_ODC_HostAPI
 
 	/* Ask the codecs that hold events back to emit them */
 	void (*translation_flush)(C_TranslationEngine* engine);
+
+	/* Flush, then call done(user) once everything fed before this call has been processed and its callbacks made. done can be called from any thread, even
+	   before this returns. A port does this in Disable(), and destroys the engine in done: translation_destroy() drops what hasn't been processed.
+	   Nothing is called after translation_destroy() returns, done included. */
+	void (*translation_drain)(C_TranslationEngine* engine, void (*done)(void* user), void* user);
 
 	/* The channels (eg. topics to subscribe to) the engine knows about: the default and any per-point.
 	   The strings are owned by the engine. */
