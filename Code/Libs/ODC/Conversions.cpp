@@ -133,19 +133,6 @@ std::string MapKeyText(const Value& v)
 	return ValueDescription(v);
 }
 
-std::string JsonKeyText(const Json::Value& v)
-{
-	if(v.isBool())
-		return v.asBool() ? "true" : "false";
-	if(v.isString())
-		return v.asString();
-	if(v.isInt64())
-		return std::to_string(v.asInt64());
-	if(v.isUInt64())
-		return std::to_string(v.asUInt64());
-	return fmt::format("{}", v.asDouble());
-}
-
 bool JsonToValue(const Json::Value& j, Value& out)
 {
 	if(j.isBool()) out = j.asBool();
@@ -274,7 +261,8 @@ std::shared_ptr<const ICompiledConversion> CompileScale(const ConversionSpec& sp
 	const double factor = spec.Options["Factor"].asDouble();
 	auto cc = spec.Context;
 	auto pol = spec.Policy;
-	auto scale = [=](double f)
+	//(reading divides, rather than multiplying by 1/Factor, which rounds: 3 * (1/10) isn't 0.3)
+	auto scale = [=](bool divide)
 			 {
 				 return [=](const Value& in, Value& out)->ConvResult
 					  {
@@ -285,11 +273,11 @@ std::shared_ptr<const ICompiledConversion> CompileScale(const ConversionSpec& sp
 							  out = in;
 							  return res;
 						  }
-						  out = std::get<double>(d) * f;
+						  out = divide ? std::get<double>(d) / factor : std::get<double>(d) * factor;
 						  return {};
 					  };
 			 };
-	return std::make_shared<FunctionConversion>(scale(factor), scale(1.0/factor));
+	return std::make_shared<FunctionConversion>(scale(false), scale(true));
 }
 
 std::shared_ptr<const ICompiledConversion> CompileInt32Bits(const ConversionSpec& spec, std::string&)

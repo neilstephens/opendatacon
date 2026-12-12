@@ -29,16 +29,16 @@
  *
  *  A Lua script (a codec's Code or File) defines some of these global functions:
  *
- *    serialise(event, sender_name, extra_fields, dyn, variant) -> string | table of strings | nil
+ *    serialise(event, sender_name, extra_fields, dyn, variant) -> string | nil
  *        Serialise an event to a message payload. extra_fields has the point's <POINT:...> values (strings), dyn the values that the port gave
  *        (<DYN:...>), and variant the layout that the port asks for. nil holds the event back: emit later with odc.emit().
  *
- *    deserialise(payload, key, hint, dyn, variant) -> event | list of events | nil
+ *    deserialise(payload, key, hint, variant) -> event | list of events | nil
  *        Deserialise a message payload to an event table (or a list of them, all or nothing), or nil. key is the message key (a string),
  *        or nil if there wasn't one. hint is nil, or { EventType, Index, SourcePort } if the key identifies the point (the key wins).
  *
- *    key(event, sender_name, extra_fields) -> string | nil
- *        The key for a point. Without KeyClashDetection DYNAMIC it can only depend on the point's identity.
+ *    key(event, sender_name, extra_fields) -> string
+ *        The key for a point (it's needed now: it can't be held back). Without KeyClashDetection DYNAMIC it can only depend on the point's identity.
  *
  *    flush()
  *        Optional. Release anything that's held back (call odc.emit()).

@@ -15,7 +15,7 @@ Matching is exact (case and whitespace sensitive). Two points with the same comb
 
 An index or event type in the payload (<INDEX>, <EVENTTYPE>), or a key that identifies the point, takes precedence
 over the lookup. Messages that don't match any point are dropped, with an error in the log
-("Failed to translate kafka record"; the lookup miss itself is only logged at debug level).
+("Failed to translate a kafka record to events").
 
 The KafkaConsumer only consumes while something downstream is connected (its "ServerType" is ONDEMAND by default).
 Here that's the JSON client, which connects to a JSON server on port 2598 and sends the events it receives there

@@ -6,6 +6,39 @@
     * Batch period adapts to command rate, like the outstation update batching
     * Configured with `MaxCommandBatchCount`, `MaxCommandBatchPeriodms` and `CommandBatchResponseWeight` (off by default)
     * Warns at startup if the batch size could exceed the fragment size or `MaxControlsPerRequest`
+  * Event translation ((de)serialisation) redesigned.
+    * **Breaking: 1.12 translation configs need updating.**
+    * See the TLDR at the top of `Code/Libs/ODC/TranslationConfig.md`
+    * Named codecs
+    * Codec types: `Template`, `JSON` (new), `CBOR`, `Protobuf` (new), `Lua` and `Literal`
+      * Protobuf codec, from descriptor sets made by `protoc` (no code generation)
+    * Preconfigured codecs
+        * `builtin:default-template`,
+        * `builtin:default-json`,
+        * `builtin:default-cbor`,
+        * Sparkplug B:
+          * `builtin:sparkplug_b`,
+          * `builtin:sparkplug_b-topic`
+    * Layouts with envelopes (batches), items, variants, fragments and `$Switch`
+    * Conversions per field (`$As`, `Fields`): `DateTime`, `Map`, `Scale`, `Int32Bits`, ...
+      * Libraries and Lua scripts can add more
+    * New placeholders: `<DYN:name>` (values from the port), `<PARAM:name>`, `<NOW>`, `<UUID>`
+    * Points can be found from alternative lists of fields (`PointIdentities`)
+    * Times default to RFC 3339 in UTC; `DateTimeFormat`/`DateTimeIsUTC` are replaced by `DateTimeOptions`
+  * KafkaPort
+    * `PublishSequenceGuarantee` (default `true`) keeps each codec's output in order; `false` lets a codec run in parallel with itself
+    * Consumer: `MaxRecordsInFlight` (default 10000) limits the records waiting to be translated
+    * Ports finish translating and sending what they have before they're disabled
+  * Lua
+    * `odc.Translation`: the translation engine for any Lua script (so a LuaPort can speak any protocol the codecs describe)
+    * The lua-protobuf modules (`pb`, `pb.io`, `protoc`, ...) are available to every script by `require`
+    * A LuaPort reports `Enabled()` correctly
+  * C API 2.0. **Breaking: 1.x libraries don't load.**
+    * Access to the new translation API
+    * Datetime functions take `C_DateTimeOptions`.
+    * A C API port reports `Enabled()` correctly
+  * A port's `ConfOverrides` can have an `Inherits` list
+  * An `Inherits` loop is an error (diamond still OK)
 
 ## 1.12.0
   * New ICCPPort for IEC 60870-6 TASE.2

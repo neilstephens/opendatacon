@@ -68,7 +68,7 @@ function Enable()
 	b:pack("v", 150)
 	local bytes = b:result()
 	report("buffer", pb.tohex(bytes))
-	local name = os.tmpname()
+	local name = "ProtobufModuleTest.bin"
 	assert(io_.dump(name, bytes))
 	report("io", tostring(io_.read(name) == bytes))
 	os.remove(name)
@@ -81,7 +81,7 @@ end
 	CHECK(h.Expect("conv") == "5,-3");
 }
 
-TEST_CASE(SUITE("The modules are only there when a script asks, and each script has its own descriptors"))
+TEST_CASE(SUITE("The modules are only there when a script asks, and a new script starts with no descriptors"))
 {
 	LuaHarness h(R"lua(
 function Enable()

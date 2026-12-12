@@ -101,9 +101,10 @@ void KafkaConsumerPort::BuildConsumer()
 {
 	try
 	{
-		pKafkaConsumer = KafkaPort::Build<KCC::KafkaConsumer>("Consumer");
-		if(!pKafkaConsumer)
+		auto pConsumer = KafkaPort::Build<KCC::KafkaConsumer>("Consumer");
+		if(!pConsumer)
 			throw std::runtime_error("Build<KCC::KafkaConsumer> returned nullptr");
+		std::atomic_store(&pKafkaConsumer, pConsumer);
 	}
 	catch(const std::exception& e)
 	{
@@ -114,7 +115,7 @@ void KafkaConsumerPort::BuildConsumer()
 
 void KafkaConsumerPort::RebalanceCallback(kafka::clients::consumer::RebalanceEventType et, const kafka::TopicPartitions& tps)
 {
-	Log.Debug("Partitions {}: {}", et == kafka::clients::consumer::RebalanceEventType::PartitionsAssigned ? "assigned" : "revoked", kafka::toString(tps));
+	Log.Debug("{}: Partitions {}: {}", Name, et == kafka::clients::consumer::RebalanceEventType::PartitionsAssigned ? "assigned" : "revoked", kafka::toString(tps));
 	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
 	//(the consumer is gone from the port when it's being closed)
 	auto pConsumer = std::atomic_load(&pKafkaConsumer);
@@ -174,13 +175,23 @@ void KafkaConsumerPort::RebalanceCallback(kafka::clients::consumer::RebalanceEve
 void KafkaConsumerPort::Subscribe()
 {
 	if(subscribed) return;
+	//(there's none if it couldn't be built, or the port is going down)
+	auto pConsumer = std::atomic_load(&pKafkaConsumer);
+	if(!pConsumer)
+		return;
 	try
 	{
 		//FIXME: this is blocking and throws on timeout!
-		pKafkaConsumer->subscribe(mTopics,[this](kafka::clients::consumer::RebalanceEventType et, const kafka::TopicPartitions& tps){RebalanceCallback(et,tps);});
+		//(the consumer can outlive the port, while the codecs finish: its callbacks mustn't use a port that's gone)
+		auto weak_self = weak_from_this();
+		pConsumer->subscribe(mTopics,[weak_self,this](kafka::clients::consumer::RebalanceEventType et, const kafka::TopicPartitions& tps)
+			{
+				if(auto self = weak_self.lock())
+					RebalanceCallback(et,tps);
+			});
 		subscribed = true;
 		PublishEvent(ConnectState::CONNECTED);
-		pKafkaConsumer->resume();
+		pConsumer->resume();
 	}
 	catch(const std::exception& e)
 	{
@@ -204,7 +215,7 @@ void KafkaConsumerPort::PortUp()
 //only call this on the pStateSync strand
 void KafkaConsumerPort::PortDown()
 {
-	if(!pPollTimer || !std::atomic_load(&pKafkaConsumer))
+	if(!pPollTimer)
 		return;
 
 	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
@@ -215,6 +226,9 @@ void KafkaConsumerPort::PortDown()
 		std::scoped_lock lck(FedMutex);
 		FedOffsets.clear();
 	}
+	//(none, if it couldn't be built)
+	if(!pConsumer)
+		return;
 	//what's been fed to the codecs is finished and published before the consumer is closed (its offsets were committed when it was fed)
 	pConf->pEngine->Drain([pConsumer](bool){});
 }
@@ -235,8 +249,9 @@ void KafkaConsumerPort::Poll(std::weak_ptr<asio::steady_timer> wTimer)
 	//if the codecs are behind, don't poll: that's the same as there being nothing to poll, and backs off in the same way
 	const bool codecs_behind = RecordsInFlight >= pConf->MaxRecordsInFlight;
 
-	std::vector<KCC::ConsumerRecord> Records;
+	//(the records go before the consumer: they mustn't outlive it, and this can be the last reference to it)
 	auto pConsumer = std::atomic_load(&pKafkaConsumer);
+	std::vector<KCC::ConsumerRecord> Records;
 
 	if(subscribed && pConsumer && !codecs_behind)
 	{
@@ -246,8 +261,8 @@ void KafkaConsumerPort::Poll(std::weak_ptr<asio::steady_timer> wTimer)
 		}
 		catch(const std::exception& e)
 		{
+			//(and back off, as for nothing to read: polling carries on)
 			Log.Error("{}: Failed to poll records: {}", Name, e.what());
-			return;
 		}
 	}
 

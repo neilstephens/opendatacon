@@ -149,7 +149,14 @@ void KafkaPort::ProcessElements(const Json::Value& JSONRoot)
 		pConf->SharedKafkaClientKey = JSONRoot["SharedKafkaClientKey"].asString();
 	}
 	if(JSONRoot.isMember("MaxRecordsInFlight"))
+	{
 		pConf->MaxRecordsInFlight = JSONRoot["MaxRecordsInFlight"].asUInt();
+		if(pConf->MaxRecordsInFlight == 0)
+		{
+			Log.Error("{}: MaxRecordsInFlight has to be at least 1 (with 0 nothing would be read). Using 1.", Name);
+			pConf->MaxRecordsInFlight = 1;
+		}
+	}
 	if(JSONRoot.isMember("MaxPollIntervalms"))
 	{
 		pConf->MaxPollIntervalms = JSONRoot["MaxPollIntervalms"].asUInt();
@@ -159,7 +166,7 @@ void KafkaPort::ProcessElements(const Json::Value& JSONRoot)
 		pConf->Translation.DefaultChannel = JSONRoot["DefaultTopic"].asString();
 	}
 
-	//The payload/key translation options, ie. TranslationMethod, DefaultTemplate, DefaultKey, OctetStringFormat etc.
+	//The payload/key translation options, ie. Codecs, DefaultPayloadCodec, DefaultKeyCodec, OctetStringFormat etc.
 	ParseTranslationSettings(JSONRoot, pConf->Translation);
 
 	if(JSONRoot.isMember("BlockUnknownPoints"))

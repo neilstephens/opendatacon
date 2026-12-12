@@ -947,3 +947,41 @@ TEST_CASE(SUITE("Engine - errors"))
 	CHECK(engine.Errors[0].find("Snd") != std::string::npos);
 	CHECK(engine.Messages.empty());
 }
+
+TEST_CASE(SUITE("An engine built both ways keeps the variants of its points' codecs"))
+{
+	TranslationSettings s;
+	ParseTranslationSettings(ParseJSON(R"({"KeyClashDetection": "DYNAMIC", "Codecs": {"v": {"Type": "Template", "Template": "<INDEX>", "Variants": {"short": {"Template": "<INDEX>"}}}},
+		"DefaultPayloadCodec": "v"})"), s);
+	TestEngine engine(s, ParsePTM(R"({"Analog": [{"Index": 1}]})"), TranslationEngine::Direction::Both);
+	//(the reverse build used to wipe the payload codecs of the mapped points)
+	CHECK(engine.Engine->PayloadVariants({"", 1, EventType::Analog}) == std::set<std::string>{"short"});
+}
+
+TEST_CASE(SUITE("Feeding an event to an engine that only reads is an error"))
+{
+	TranslationSettings s;
+	ParseTranslationSettings(ParseJSON(R"({"KeyClashDetection": "DYNAMIC"})"), s);
+	TestEngine engine(s, {}, TranslationEngine::Direction::Reverse);
+	CHECK_THROWS(engine.Serialise(MakeAnalog(1, 1.0), ""));
+	REQUIRE(engine.Errors.size() == 1);
+	CHECK(engine.Errors[0].find("read messages only") != std::string::npos);
+}
+
+TEST_CASE(SUITE("A Range with an Increment of 0 is skipped, and one that ends at the last index stops"))
+{
+	auto ptm = ParsePTM(R"({"Analog": [{"Range": {"Start": 1, "Stop": 3, "Increment": 0}}, {"Range": {"Start": 2, "Stop": 7, "Increment": 2}}]})");
+	CHECK(ptm.size() == 3);
+	CHECK(ptm.count({"", 2, EventType::Analog}) == 1);
+	CHECK(ptm.count({"", 6, EventType::Analog}) == 1);
+	CHECK(ptm.count({"", 1, EventType::Analog}) == 0);
+	const auto last = std::to_string(std::numeric_limits<uint32_t>::max());
+	CHECK(ParsePTM(R"({"Analog": [{"Range": {"Start": )" + last + R"(, "Stop": )" + last + R"(}}]})").size() == 1);
+}
+
+TEST_CASE(SUITE("<ITEMS> and <ITEMCOUNT> can only be in an envelope"))
+{
+	CHECK_THROWS_WITH(SerialiserHarness(R"({"Type": "JSON", "Item": {"x": ["<ITEMS>", 1]}})"), Catch::Contains("only be in an Envelope"));
+	CHECK_THROWS(SerialiserHarness(R"({"Type": "JSON", "Item": {"n": "<ITEMCOUNT>"}})"));
+	CHECK_NOTHROW(SerialiserHarness(R"({"Type": "JSON", "Envelope": {"n": "<ITEMCOUNT>", "x": "<ITEMS>"}, "Item": {"i": "<INDEX>"}})"));
+}

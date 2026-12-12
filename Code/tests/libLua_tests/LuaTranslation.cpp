@@ -659,17 +659,27 @@ TEST_CASE(SUITE("A translator is quiet once the engine is gone"))
 {
 	Threads threads;
 	RegisterLuaTranslation();
-	std::atomic<int> messages {0};
+	//the outputs outlive the engine, and count what arrives after it's gone
+	auto messages = std::make_shared<std::atomic<int>>(0);
+	auto late = std::make_shared<std::atomic<int>>(0);
+	auto gone = std::make_shared<std::atomic<bool>>(false);
 	{
-		AsyncEngine engine(LuaSettings(R"lua(
+		auto engine = TranslationEngine::Create(LuaSettings(R"lua(
 function serialise(event) odc.msTimerCallback(100, function() odc.emit("late") end) return "x" end
-)lua"), TranslationEngine::Direction::Forward);
-		engine.Feed(MakeAnalog(1, 1), "");
-		REQUIRE(engine.Wait(engine.Messages, 1));
+)lua"), {}, TranslationEngine::Direction::Forward);
+		engine->SetOutputs([messages,late,gone](TranslationEngine::Message&&){ ++*messages; if(*gone) ++*late;},
+			[](EventsOut&&){}, [](const std::string&){});
+		engine->Feed(MakeAnalog(1, 1), "");
+		for(int i = 0; i < 500 && *messages == 0; ++i)
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		REQUIRE(*messages == 1);
+		engine.reset();
+		*gone = true;
 	}
-	//the timer fires after the engine's destroyed: nothing blows up
+	//the timer fires after the engine's destroyed: its message goes nowhere
 	std::this_thread::sleep_for(std::chrono::milliseconds(250));
-	CHECK(messages == 0);
+	CHECK(*late == 0);
+	CHECK(*messages == 1);
 }
 
 extern "C" int odc_load_conversion_script(const char* path, char* error, size_t error_size);

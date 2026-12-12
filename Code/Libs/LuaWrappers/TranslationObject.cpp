@@ -84,7 +84,8 @@ bool LuaToJson(lua_State* L, int idx, Json::Value& out, std::string& why, int de
 			why = std::string("a ")+luaL_typename(L,idx)+" has no JSON form";
 			return false;
 	}
-	if(depth > MaxConfigDepth)
+	//(each level of a table uses a few slots of the Lua stack)
+	if(depth > MaxConfigDepth || !lua_checkstack(L,4))
 	{
 		why = "it is nested too deeply";
 		return false;
@@ -244,7 +245,9 @@ public:
 		auto event = EventArg(L);
 		if(!event)
 			return PushError(L,"invalid_options: event");
-		const std::string sender = OptString(L,3);
+		std::string sender;
+		if(!OptString(L,3,sender))
+			return PushError(L,"invalid_options: sender");
 		odc::DynamicFields dyn;
 		if(!lua_isnoneornil(L,4))
 		{
@@ -263,7 +266,9 @@ public:
 				lua_pop(L,1);
 			}
 		}
-		const std::string variant = OptString(L,5);
+		std::string variant;
+		if(!OptString(L,5,variant))
+			return PushError(L,"invalid_options: variant");
 		std::shared_ptr<void> cookie;
 		if(!CookieArg(L,6,cookie))
 			return PushError(L,"invalid_options: cookie");
@@ -294,19 +299,23 @@ public:
 	{
 		if(closed)
 			return PushError(L,"closed");
-		size_t chan_len = 0, key_len = 0, val_len = 0;
-		auto channel = luaL_checklstring(L,2,&chan_len);
-		const char* key = nullptr;
-		if(!lua_isnoneornil(L,3))
-			key = luaL_checklstring(L,3,&key_len);
-		auto value = luaL_checklstring(L,4,&val_len);
-		const std::string variant = OptString(L,5);
+		std::string channel, key, value, variant;
+		if(!OptString(L,2,channel))
+			return PushError(L,"invalid_options: channel");
+		if(!OptString(L,3,key))
+			return PushError(L,"invalid_options: key");
+		if(lua_type(L,4) != LUA_TSTRING || !OptString(L,4,value))
+			return PushError(L,"invalid_options: value");
+		if(!OptString(L,5,variant))
+			return PushError(L,"invalid_options: variant");
+		const bool has_key = !lua_isnoneornil(L,3);
 		std::shared_ptr<void> cookie;
 		if(!CookieArg(L,6,cookie))
 			return PushError(L,"invalid_options: cookie");
 		try
 		{
-			if(!engine->FeedPayload(std::string(channel,chan_len),reinterpret_cast<const uint8_t*>(key),key_len,reinterpret_cast<const uint8_t*>(value),val_len,variant,nullptr,cookie))
+			if(!engine->FeedPayload(channel,has_key ? reinterpret_cast<const uint8_t*>(key.data()) : nullptr,key.size(),
+				reinterpret_cast<const uint8_t*>(value.data()),value.size(),variant,nullptr,cookie))
 			{
 				lua_pushboolean(L,false);
 				lua_pushstring(L,"no_match");
@@ -327,9 +336,12 @@ public:
 		auto event = EventArg(L);
 		if(!event)
 			return PushError(L,"invalid_options: event");
+		std::string sender;
+		if(!OptString(L,3,sender))
+			return PushError(L,"invalid_options: sender");
 		try
 		{
-			lua_pushboolean(L,engine->IsMapped(event,OptString(L,3)));
+			lua_pushboolean(L,engine->IsMapped(event,sender));
 		}
 		catch(const std::exception& e)
 		{
@@ -342,7 +354,14 @@ public:
 	{
 		if(closed)
 			return PushError(L,"closed");
-		engine->Flush();
+		try
+		{
+			engine->Flush();
+		}
+		catch(const std::exception& e)
+		{
+			return PushError(L,e.what());
+		}
 		return PushTrue(L);
 	}
 
@@ -356,11 +375,20 @@ public:
 		const auto id = ++drain_id;
 		drains[id] = luaL_ref(L,LUA_REGISTRYINDEX);
 		auto weak = weak_from_this();
-		engine->Drain([weak,id](bool)
-			{
-				if(auto self = weak.lock())
-					self->Hop([id](TransObj& o){ o.OnDrained(id); });
-			});
+		try
+		{
+			engine->Drain([weak,id](bool)
+				{
+					if(auto self = weak.lock())
+						self->Hop([id](TransObj& o){ o.OnDrained(id); });
+				});
+		}
+		catch(const std::exception& e)
+		{
+			luaL_unref(L,LUA_REGISTRYINDEX,drains[id]);
+			drains.erase(id);
+			return PushError(L,e.what());
+		}
 		return PushTrue(L);
 	}
 
@@ -431,13 +459,18 @@ private:
 			});
 	}
 
-	static std::string OptString(lua_State* L, int idx)
+	//An optional string argument. False if it's something else. (It doesn't raise a Lua error: that would jump over the C++ objects that the caller has.)
+	static bool OptString(lua_State* L, int idx, std::string& out)
 	{
+		out.clear();
 		if(lua_isnoneornil(L,idx))
-			return std::string();
+			return true;
+		if(lua_type(L,idx) != LUA_TSTRING)
+			return false;
 		size_t len = 0;
-		auto s = luaL_checklstring(L,idx,&len);
-		return std::string(s,len);
+		auto s = lua_tolstring(L,idx,&len);
+		out.assign(s,len);
+		return true;
 	}
 
 	static int PushTrue(lua_State* L)

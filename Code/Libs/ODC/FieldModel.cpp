@@ -25,6 +25,8 @@
 
 #include <opendatacon/FieldModel.h>
 #include <algorithm>
+#include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -531,7 +533,7 @@ ConvResult ConvertValue(const Value& in, FieldType to, Value& out, OnRangeError 
 				auto msg = "Value doesn't fit a 32 bit float: " + ValueDescription(in);
 				if(pol == OnRangeError::Error)
 					return ConvResult::Range(msg);
-				out = pol == OnRangeError::Clamp ? std::copysign(std::numeric_limits<float>::max(), static_cast<float>(d)) : 0.0f;
+				out = pol == OnRangeError::Clamp ? static_cast<float>(std::copysign(static_cast<double>(std::numeric_limits<float>::max()), d)) : 0.0f;
 				res.Message = msg + (pol == OnRangeError::Clamp ? ". Clamped." : ". Using the default.");
 				return res;
 			}

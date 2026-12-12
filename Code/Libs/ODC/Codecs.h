@@ -21,10 +21,6 @@
  * Codecs.h
  *
  *  Author: Neil Stephens
- */
-
-/*
- * Codecs.h
  *
  *  The built in codec types: Template, JSON, CBOR, Protobuf and Literal. Registered in the TranslationFactory when it's first used.
  */

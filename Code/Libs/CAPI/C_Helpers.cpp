@@ -1076,7 +1076,7 @@ extern "C" int odc_TranslationFeed(C_TranslationEngine* engine, const struct C_E
 extern "C" int odc_TranslationFeedPayload(C_TranslationEngine* engine, const char* channel,
 	const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size, const char* variant, void* cookie)
 {
-	if(!engine || (!value && value_size))
+	if(!engine || (!value && value_size) || (!key && key_size))
 	{
 		TranslationLastError() = "Null argument";
 		return C_TRANSLATION_NO_MATCH;
@@ -1101,8 +1101,16 @@ extern "C" int odc_TranslationFeedPayload(C_TranslationEngine* engine, const cha
 
 extern "C" void odc_TranslationFlush(C_TranslationEngine* engine)
 {
-	if(engine)
+	if(!engine)
+		return;
+	try
+	{
 		engine->pEngine->Flush();
+	}
+	catch(const std::exception& e)
+	{
+		TranslationLastError() = e.what();
+	}
 }
 
 extern "C" void odc_TranslationDrain(C_TranslationEngine* engine, void (*done)(void*), void* user)
@@ -1110,16 +1118,24 @@ extern "C" void odc_TranslationDrain(C_TranslationEngine* engine, void (*done)(v
 	if(!engine || !done)
 		return;
 	//like the callbacks: not called once the engine is being destroyed
+	//(done is called with the lock held, so that it can't be called after translation_destroy(): so it can't destroy the engine itself)
 	std::weak_ptr<TranslationCallbackState> weak_state = engine->pState;
-	engine->pEngine->Drain([weak_state, done, user](bool)
-		{
-			auto state = weak_state.lock();
-			if(!state)
-				return;
-			std::shared_lock lock(state->Mutex);
-			if(!state->Closed)
-				done(user);
-		});
+	try
+	{
+		engine->pEngine->Drain([weak_state, done, user](bool)
+			{
+				auto state = weak_state.lock();
+				if(!state)
+					return;
+				std::shared_lock lock(state->Mutex);
+				if(!state->Closed)
+					done(user);
+			});
+	}
+	catch(const std::exception& e)
+	{
+		TranslationLastError() = e.what();
+	}
 }
 
 extern "C" size_t odc_TranslationChannelCount(C_TranslationEngine* engine)
@@ -1348,7 +1364,17 @@ void LoadTranslationLibraries(const Json::Value& list)
 				throw std::runtime_error(error);
 			continue;
 		}
-		if(auto init = reinterpret_cast<void (*)(C_ODC_HostAPI*)>(LoadSymbol(lib, "odc_library_init")))
+		auto init = reinterpret_cast<void (*)(C_ODC_HostAPI*)>(LoadSymbol(lib, "odc_library_init"));
+		auto version = reinterpret_cast<const char* (*)()>(LoadSymbol(lib, "odc_c_api_version"));
+		//(a C++ library that links libODC registers directly, and needn't have either. One that uses the host table has to be built for this version of it)
+		if(init || version)
+		{
+			if(!version)
+				throw std::runtime_error("TranslationLibraries: '" + name + "' has odc_library_init() but no odc_c_api_version()");
+			if(!CAPIVersionCompatible(version()))
+				throw std::runtime_error("TranslationLibraries: '" + name + "' is built for C API " + version() + ", and this is " + ODC_C_API_VERSION);
+		}
+		if(init)
 			init(&::g_host_api);
 		auto reg = reinterpret_cast<void (*)()>(LoadSymbol(lib, "odc_translation_init"));
 		if(!reg)

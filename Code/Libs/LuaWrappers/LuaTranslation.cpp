@@ -215,7 +215,8 @@ public:
 		if(key.Key)
 			key_bytes = std::string(reinterpret_cast<const char*>(key.Key),key.KeySize);
 		auto hint = key.Hint;
-		Post([payload,key_bytes,hint,variant,done](LuaTranslator& self){ self.DoDeserialise(payload,key_bytes,hint,variant,done); },done);
+		auto cookie = key.Cookie;
+		Post([payload,key_bytes,hint,variant,cookie,done](LuaTranslator& self){ self.DoDeserialise(payload,key_bytes,hint,variant,cookie,done); },done);
 	}
 
 private:
@@ -308,7 +309,8 @@ private:
 		MsgSink(odc::MessageOut{route,cookie,std::move(key),std::vector<uint8_t>(payload.begin(),payload.end()),variant});
 	}
 
-	void DoDeserialise(const std::string& payload, const std::optional<std::string>& key, const std::optional<odc::PointIdentity>& hint, const std::string& variant, const odc::DoneCallback& done)
+	void DoDeserialise(const std::string& payload, const std::optional<std::string>& key, const std::optional<odc::PointIdentity>& hint, const std::string& variant,
+		const std::shared_ptr<void>& cookie, const odc::DoneCallback& done)
 	{
 		StackGuard guard(L);
 		lua_getglobal(L,"deserialise");
@@ -345,6 +347,7 @@ private:
 		if(!lua_isnil(L,-1))
 		{
 			odc::EventsOut out;
+			out.Cookie = cookie;
 			ok = EventsFromTop(out,hint);
 			if(ok && !out.Items.empty() && EvSink && !closed)
 				EvSink(std::move(out));
@@ -455,28 +458,31 @@ private:
 				auto self = static_cast<LuaTranslator*>(lua_touserdata(L,lua_upvalueindex(1)));
 				if(!self->EvSink)
 					return luaL_error(L,"odc.emit_events() is only for scripts that deserialise");
-				odc::EventsOut out;
-				lua_settop(L,2);
-				lua_pushvalue(L,1);
-				std::string err;
+				//(the C++ objects are in a scope of their own: a Lua error jumps, and mustn't skip their destructors)
 				bool ok;
 				{
+					odc::EventsOut out;
+					lua_settop(L,2);
+					lua_pushvalue(L,1);
 					ok = self->EventsFromTop(out,std::nullopt);
+					if(ok)
+					{
+						if(lua_istable(L,2))
+						{
+							lua_pushnil(L);
+							while(lua_next(L,2) != 0)
+							{
+								if(lua_type(L,-2) == LUA_TSTRING)
+									out.Envelope.emplace_back(lua_tostring(L,-2),FieldValueFromLua(L,-1));
+								lua_pop(L,1);
+							}
+						}
+						if(!self->closed && !out.Items.empty())
+							self->EvSink(std::move(out));
+					}
 				}
 				if(!ok)
 					return luaL_error(L,"odc.emit_events() needs an event or a list of events");
-				if(lua_istable(L,2))
-				{
-					lua_pushnil(L);
-					while(lua_next(L,2) != 0)
-					{
-						if(lua_type(L,-2) == LUA_TSTRING)
-							out.Envelope.emplace_back(lua_tostring(L,-2),FieldValueFromLua(L,-1));
-						lua_pop(L,1);
-					}
-				}
-				if(!self->closed && !out.Items.empty())
-					self->EvSink(std::move(out));
 				return 0;
 			},1);
 		lua_setfield(L,-2,"emit_events");
