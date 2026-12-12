@@ -572,6 +572,14 @@ local t, err = odc.Translation{
 * **Lifetime** is the network objects': the object keeps itself alive from when it is made until `t:close()`, so a script need not hold a reference (and a script that doesn't close it keeps the engine and its callbacks running). After `close()` nothing is called and the methods return `nil, "closed"`. When the host is destroyed what is still open is torn down without a callback.
 * **Threads:** the codecs work on the io service's threads, so the results arrive some time after the call. A Lua codec in the config has its own Lua state.
 
+## Protobuf: `pb`, `protoc` and the rest
+
+The modules of [lua-protobuf](https://github.com/starwing/lua-protobuf) (MIT) are in every Lua host, by `require`: `pb` (load descriptors, `pb.encode` and `pb.decode` with Lua tables, ...), `pb.io` (read and write files of bytes), `pb.conv`, `pb.slice`, `pb.buffer`, `pb.unsafe` and `protoc`, which parses `.proto` text (`require("protoc").new():load(text)`), so a script needs no `protoc` and no descriptor set. Nothing is loaded until a script asks. See that project's README for the API.
+
+* A script's descriptors are its own: they aren't shared with other scripts or with the [Protobuf codec](../ODC/TranslationConfig.md#protobuf) of an `odc.Translation`, which has its own schema from a descriptor set. (`pb.encode` makes the members of a table in no particular order, so the bytes aren't always the same ones; the codec writes them in field number order.)
+* `pb.io` and `protoc` read files like the `io` library does, with the permissions of opendatacon.
+* `protoc` has the limits of a parser that's written in Lua: imports are found with `protoc.paths`, and the well-known types need their `.proto` text.
+
 ## Moving ODC events over a network
 
 `ExampleConfig/Lua-Transport` holds four runnable configurations (`TCP`, `TLS`, `HTTP`, `HTTPS`), each one opendatacon process on loopback with four Lua ports: `Source` (generates every event type and answers controls) -> `Sender` ==transport==> `Receiver` -> `Sink` (logs the events and issues six controls). The Sender's `Event()` serialises what it is given and sends it with the objects above, the Receiver deserialises and publishes it with `odc.PublishEvent`, and a control issued at the Sink goes back the same way, its `CommandStatus` returned to the originator through the status callback of `Event()`. That is the pattern for any ODC-to-ODC or ODC-to-something link written in Lua. The [example README](../../../ExampleConfig/Lua-Transport/README.md) has how to run each one (the TLS and HTTPS ones need `make-certs` first), what the log shows, and the wire format.

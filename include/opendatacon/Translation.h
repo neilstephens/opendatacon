@@ -323,9 +323,9 @@ struct CodecEnv
 };
 
 //Factory/registry for codec types, by name.
-//	Template, JSON, CBOR and Literal are built in. Other types can be registered by the module that implements them.
-//	Lua is implemented by the LuaWrappers library, and Protobuf by ODCProtobuf: if one hasn't been registered when it's first
-//	needed, the factory loads the shared library (if there is one) and registers it.
+//	Template, JSON, CBOR, Protobuf and Literal are built in. Other types can be registered by the module that implements them.
+//	Lua is implemented by the LuaWrappers library: if it hasn't been registered when it's first needed, the factory loads
+//	the shared library (if there is one) and registers it.
 class TranslationFactory
 {
 public:

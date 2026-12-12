@@ -61,6 +61,21 @@ if(NOT EXISTS "${CMAKE_SOURCE_DIR}/Code/submodules/jsoncons/.git")
 endif()
 target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/Code/submodules/jsoncons/include")
 
+#the Protobuf codec's schema and wire format: starwing's lua-protobuf pb.h, a single C header (the Lua binding, pb.c, is in LuaWrappers).
+#	Its implementation is compiled once, as C, in pb_impl.c. PB_API=extern, because on Windows the default is dllexport/dllimport.
+if(NOT EXISTS "${CMAKE_SOURCE_DIR}/Code/submodules/lua-protobuf/.git")
+	execute_process(COMMAND git submodule update --init -- Code/submodules/lua-protobuf
+	WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endif()
+target_sources(${PROJECT_NAME} PRIVATE pb_impl.c)
+target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/Code/submodules/lua-protobuf")
+target_compile_definitions(${PROJECT_NAME} PRIVATE PB_API=extern)
+set_source_files_properties(pb_impl.c PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+if(NOT MSVC)
+	#third party: no warnings from it, and don't export its functions from libODC
+	set_source_files_properties(pb_impl.c PROPERTIES COMPILE_OPTIONS "-w;-fvisibility=hidden")
+endif()
+
 set(ODC_ASIO_SSL OFF CACHE BOOL "Enable TLS/SSL is ASIO compiled into libODC (requires OpenSSL)")
 if(FULL)
 	set(ODC_ASIO_SSL ON CACHE BOOL "Enable TLS/SSL is ASIO compiled into libODC (requires OpenSSL)" FORCE)

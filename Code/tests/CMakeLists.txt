@@ -66,10 +66,6 @@ if(LUAPORT)
 add_subdirectory(LuaPort_tests)
 endif()
 
-if(PROTOBUFCODEC)
-add_subdirectory(ODCProtobuf_tests)
-endif()
-
 if(KAFKAPORT)
 add_subdirectory(KafkaPort_tests)
 endif()

@@ -422,6 +422,8 @@ Registry& GetRegistry()
 		reg->Deserialisers["JSON"] = CreateJSONDeserialiser;
 		reg->Serialisers["CBOR"] = CreateCBORSerialiser;
 		reg->Deserialisers["CBOR"] = CreateCBORDeserialiser;
+		reg->Serialisers["Protobuf"] = CreateProtobufSerialiser;
+		reg->Deserialisers["Protobuf"] = CreateProtobufDeserialiser;
 		reg->Serialisers["Literal"] = CreateLiteralSerialiser;
 		reg->Deserialisers["Literal"] = [](const Json::Value&, const CodecEnv&)->std::shared_ptr<IDeserialiser>
 							  {
@@ -442,7 +444,6 @@ struct LazyType
 const LazyType lazy_types[] =
 {
 	{"Lua", "LuaWrappers", "RegisterLuaTranslation"},
-	{"Protobuf", "ODCProtobuf", "RegisterProtobufCodec"},
 };
 
 //Loads the library that has a type, and lets it register. Returns whether the type is then registered.

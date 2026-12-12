@@ -190,6 +190,50 @@ static void Scenario(const char* name, const std::string& settings, const std::s
 	Row(name, ser, des);
 }
 
+//Sparkplug B points, all of one device
+static std::string SPB_PTM(size_t n)
+{
+	std::string s = R"({"Analog":[)";
+	for(size_t i = 0; i < n; ++i)
+		s += std::string(i ? "," : "") + R"({"Index":)" + std::to_string(i) + R"(,"Device":"RTU7","Name":"Pt)" + std::to_string(i) + R"(","Alias":")" + std::to_string(i + 10) + R"(","DataType":"Double","DataTypeId":"10"})";
+	return s + "]}";
+}
+const char* SPB_SETTINGS = R"({"KeyClashDetection": "DYNAMIC", "DefaultPayloadCodec": "builtin:sparkplug_b",
+	"DefaultKeyCodec": {"Codec": "builtin:sparkplug_b-topic", "Params": {"Group": "Plant1", "Node": "odc-01"}}})";
+
+//A birth message: all the points in one message, written and then read (the cost is per message)
+static void BatchScenario(const char* name, size_t points)
+{
+	if(!Want(name)) return;
+	Sinks sinks;
+	auto engine = Make(SPB_SETTINGS, SPB_PTM(points), TranslationEngine::Direction::Both, sinks);
+	std::vector<std::shared_ptr<const EventInfo>> events;
+	for(size_t i = 0; i < points; ++i)
+		events.push_back(MakeAnalog(i, 230.5 + i));
+	const size_t N = getenv("BENCH_N") ? std::atoi(getenv("BENCH_N")) / 100 : 1000;
+	auto clear = [&]{ std::scoped_lock lck(sinks.Mutex); sinks.Messages.clear(); };
+	auto wait = [&]{ WaitFor(*engine); clear(); };
+	auto ser = Measure([&](size_t)
+		{
+			engine->FeedBatch(events, "Sender", {
+			{"seq", Value(int64_t(1))}
+		}, "birth");
+		}, N, wait);
+	engine->FeedBatch(events, "Sender", {
+		{"seq", Value(int64_t(1))}
+	}, "birth");
+	WaitFor(*engine);
+	TranslationEngine::Message msg;
+	{
+		std::scoped_lock lck(sinks.Mutex);
+		msg = sinks.Messages.at(0);
+	}
+	auto des = Measure([&](size_t){ engine->FeedPayload(msg.Channel, msg.Key.data(), msg.Key.size(), msg.Value.data(), msg.Value.size(), "birth"); }, N, wait);
+	if(sinks.EventCount == 0) std::fprintf(stderr, "no events came out of %s\n", name);
+	std::printf("(%zu byte message) ", msg.Value.size());
+	Row(name, ser, des);
+}
+
 const char* TEMPLATE_POINTS = R"("Codecs": {"t": {"Type": "Template",
 	"Template": "{\"Id\":\"<POINT:Site>.<POINT:Device>.<POINT:Name>\",\"Index\":<INDEX>,\"Value\":<PAYLOAD>,\"Quality\":<QUALITY_NUMBER>,\"Time\":\"<TIME_TEXT>\"}",
 	"Fields": [{"$Alias": "QUALITY_NUMBER", "$Field": "<QUALITY>", "$As": "Integer"}, {"$Alias": "TIME_TEXT", "$Field": "<TIMESTAMP>", "$As": "DateTime"}]},
@@ -207,6 +251,10 @@ int main(int argc, char** argv)
 	Scenario("default JSON, no point map", R"({"KeyClashDetection": "DYNAMIC", "DefaultPayloadCodec": "builtin:default-json"})", "", 1);
 	Scenario("CBOR + point fields, 300 points", R"({"Codecs": {"c": {"Type": "CBOR", "Item": ["<TIMESTAMP>", "<EVENTTYPE>", "<SOURCEPORT>", "<INDEX>", "<QUALITY>", "<PAYLOAD>", "<POINT:Site>", "<POINT:Name>"]},
 		"k": {"Type": "Template", "Template": "<POINT:Site>/<POINT:Device>/<POINT:Name>"}}, "DefaultPayloadCodec": "c", "DefaultKeyCodec": "k"})", PTM(300), 300);
+	Scenario("Sparkplug B data, 1 point", SPB_SETTINGS, SPB_PTM(1), 1);
+	Scenario("Sparkplug B data, 300 points", SPB_SETTINGS, SPB_PTM(300), 300);
+	BatchScenario("Sparkplug B birth, 10 points", 10);
+	BatchScenario("Sparkplug B birth, 300 points", 300);
 	if(Want("dynamic key"))
 	{
 		Sinks sinks;

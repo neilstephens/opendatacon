@@ -29,3 +29,6 @@
 	path = Code/submodules/exe4cpp
 	url = https://github.com/neilstephens/exe4cpp.git
 	branch = asio-1-38-0
+[submodule "Code/submodules/lua-protobuf"]
+	path = Code/submodules/lua-protobuf
+	url = https://github.com/starwing/lua-protobuf.git
