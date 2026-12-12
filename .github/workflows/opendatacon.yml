@@ -112,6 +112,24 @@ jobs:
       if: ${{ matrix.build-on == 'all' || github.ref_type == 'tag' }}
       run: ${{ matrix.setup-cmds }}
       
+    - name: Probe native 32-bit ARM support
+      id: arm32-probe
+      if: ${{ (matrix.build-on == 'all' || github.ref_type == 'tag') && contains(matrix.docker-args, 'linux/arm/v6') }}
+      run: |
+        if docker run --rm --platform linux/arm/v6 2000cubits/raspbian:bookworm true; then
+          echo "Native AArch32 execution works"
+          echo "native=true" >> $GITHUB_OUTPUT
+        else
+          echo "No native AArch32 on this runner, falling back to QEMU"
+          echo "native=false" >> $GITHUB_OUTPUT
+        fi
+
+    - name: Set up QEMU (fallback)
+      if: ${{ steps.arm32-probe.outputs.native == 'false' }}
+      uses: docker/setup-qemu-action@v3
+      with:
+        platforms: arm
+
     - name: Dockerfile Build
       if: ${{ matrix.build-on == 'all' || github.ref_type == 'tag' }}
       run: |
