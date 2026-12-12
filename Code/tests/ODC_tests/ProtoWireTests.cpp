@@ -354,9 +354,11 @@ TEST_CASE(SUITE("A message that's nested too deeply is an error"))
 				Set(payload, "metrics", metrics);
 				return payload;
 			};
-	const auto ok = Enc(*f, nest(20));
+	const auto ok = Enc(*f, nest(10));
 	CHECK(Hex(Enc(*f, Dec(*f, ok))) == Hex(ok));
 	CHECK_THROWS(Enc(*f, nest(100)));
+	//(a message nested in oneofs is in the Data twice for each level, so this has to be stopped before it's 2^30 nodes)
+	CHECK_THROWS_WITH(Dec(*f, Enc(*f, nest(30))), Catch::Contains("nested too deeply"));
 
 	std::string wire; //hand made: 300 levels
 	for(int i = 0; i < 300; ++i)

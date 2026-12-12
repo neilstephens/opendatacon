@@ -604,7 +604,7 @@ What's new is that the fields can be **alternatives**, in priority order:
 { "PointIdentities" : [ ["Alias"], ["Name"] ] }
 ```
 
-The first list of fields that the message has *all* of is used to find the point. A message that has an alias is found by it, and one that only has a name by that. With no `PointIdentities`, the identity is all the `<POINT:>` fields that the codec has, as in 1.12. The point's source is part of it, as in 1.12 (with `PointTranslationSource` `SourcePort`).
+The first list of fields that the message has *all* of is used to find the point. A message that has an alias is found by it, and one that only has a name by that. With no `PointIdentities`, there is one list for each layout (the base, then each variant), made of the `<POINT:>` fields it uses; a field that only picks a `$Switch` case isn't part of it. The engine logs the lists at debug level. The point's source is part of it, as in 1.12 (with `PointTranslationSource` `SourcePort`).
 
 ```mermaid
 flowchart TD

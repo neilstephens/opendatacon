@@ -1022,3 +1022,5 @@ Protobuf), layouts, conversions; KafkaPort, LuaWrappers and C API (2.0) migrated
   from (`FeedPayload` has a cookie that comes back in `EventsOut`).
 - **Performance:** see `Design/PayloadSerialisation/bench/README.md`. The serialiser is about 10% (template) to 5x (CBOR with point fields) slower than before in absolute terms (about 0.2 to 1.4 us an event),
   memory per point is about double, and build time for 60,000 points is 0.4 s.
+
+- Default `PointIdentities`: one list per layout set (base, then variants), excluding switch-only fields; logged at debug.

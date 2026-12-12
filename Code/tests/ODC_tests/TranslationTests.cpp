@@ -985,3 +985,17 @@ TEST_CASE(SUITE("<ITEMS> and <ITEMCOUNT> can only be in an envelope"))
 	CHECK_THROWS(SerialiserHarness(R"({"Type": "JSON", "Item": {"n": "<ITEMCOUNT>"}})"));
 	CHECK_NOTHROW(SerialiserHarness(R"({"Type": "JSON", "Envelope": {"n": "<ITEMCOUNT>", "x": "<ITEMS>"}, "Item": {"i": "<INDEX>"}})"));
 }
+
+TEST_CASE(SUITE("The default point identities are one list for each layout, and leave out fields that only switch"))
+{
+	using Lists = std::vector<std::vector<std::string>>;
+	DeserialiserHarness json(R"({"Type": "JSON", "Item": {"a": "<POINT:Alias>"},
+		"Variants": {"birth": {"Item": {"n": "<POINT:Name>", "a": "<POINT:Alias>", "u": {"$Switch": "<POINT:Unit>", "$Cases": {"x": 1}}}}}})");
+	CHECK(json.Des->PointIdentities() == Lists{
+		{"Alias"}, {"Alias", "Name"}
+	});
+	DeserialiserHarness tmpl(R"({"Type": "Template", "Template": "<POINT:Alias>=<VALUE>", "Variants": {"birth": {"Template": "<POINT:Name>/<POINT:Alias>=<VALUE>"}}})");
+	CHECK(tmpl.Des->PointIdentities() == Lists{
+		{"Alias"}, {"Name", "Alias"}
+	});
+}

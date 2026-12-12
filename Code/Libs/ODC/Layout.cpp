@@ -544,6 +544,41 @@ private:
 	}
 };
 
+
+void CollectPointFields(const NodePtr& node, std::vector<std::string>& names)
+{
+	if(!node)
+		return;
+	auto add = [&names](const FieldSpec& f)
+		     {
+			     if(f.Ref.Kind == FieldKind::PointField && std::find(names.begin(), names.end(), f.Ref.Name) == names.end())
+				     names.push_back(f.Ref.Name);
+		     };
+	switch(node->Type)
+	{
+		case LayoutNode::Kind::Field:
+			add(node->Field);
+			break;
+		case LayoutNode::Kind::Text:
+			for(const auto& p : node->Pieces)
+				if(p.Field)
+					add(*p.Field);
+			break;
+		default:
+			break;
+	}
+	for(const auto& [k, v] : node->Members)
+	{
+		CollectPointFields(k, names);
+		CollectPointFields(v, names);
+	}
+	for(const auto& e : node->Elements)
+		CollectPointFields(e, names);
+	for(const auto& [c, n] : node->Cases)
+		CollectPointFields(n, names);
+	CollectPointFields(node->Default, names);
+}
+
 }
 
 const CodecLayouts::Set& CodecLayouts::Get(const std::string& variant) const
@@ -552,6 +587,20 @@ const CodecLayouts::Set& CodecLayouts::Get(const std::string& variant) const
 		return Base;
 	auto it = Variants.find(variant);
 	return it == Variants.end() ? Base : it->second;
+}
+
+std::vector<std::vector<std::string>> CodecLayouts::DefaultPointIdentities() const
+{
+	std::vector<std::vector<std::string>> lists;
+	auto add = [&lists](const std::vector<std::string>& l)
+		     {
+			     if(!l.empty() && std::find(lists.begin(), lists.end(), l) == lists.end())
+				     lists.push_back(l);
+		     };
+	add(Base.PointFieldNames);
+	for(const auto& [name, set] : Variants)
+		add(set.PointFieldNames);
+	return lists;
 }
 
 CodecLayouts CodecLayouts::Compile(const Json::Value& def, const CodecCommon& common, bool reading)
@@ -575,6 +624,8 @@ CodecLayouts CodecLayouts::Compile(const Json::Value& def, const CodecCommon& co
 					 }
 					 else if(fallback)
 						 set.Envelope = fallback->Envelope;
+					 CollectPointFields(set.Item, set.PointFieldNames);
+					 CollectPointFields(set.Envelope, set.PointFieldNames);
 					 return set;
 				 };
 	layouts.Base = compile_set(def, nullptr);

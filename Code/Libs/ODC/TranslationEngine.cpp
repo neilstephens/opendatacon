@@ -417,6 +417,13 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		return r;
 	}
 
+	//A codec's output can hold the last reference to the engine, and a codec can't be destroyed from inside its own output (Lua waits for its handlers)
+	static void LetGo(std::shared_ptr<Impl> self)
+	{
+		if(self.use_count() == 1)
+			asio_service::Get()->post([self = std::move(self)](){});
+	}
+
 	std::shared_ptr<ISerialiser> GetSerialiser(const Resolved& r)
 	{
 		auto it = SerialiserCache.find(r.CacheKey);
@@ -427,12 +434,18 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		pSer->SetOutput([weak](MessageOut&& m)
 			{
 				if(auto self = weak.lock())
+				{
 					self->EmitMessage(std::move(m));
+					LetGo(std::move(self));
+				}
 			},
 			[weak](const std::string& err)
 			{
 				if(auto self = weak.lock())
+				{
 					self->EmitError(err);
+					LetGo(std::move(self));
+				}
 			});
 		SerialiserCache[r.CacheKey] = pSer;
 		return pSer;
@@ -448,13 +461,19 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		pDes->SetOutput([weak](EventsOut&& e)
 			{
 				if(auto self = weak.lock())
+				{
 					if(self->OnEvents)
 						self->OnEvents(std::move(e));
+					LetGo(std::move(self));
+				}
 			},
 			[weak](const std::string& err)
 			{
 				if(auto self = weak.lock())
+				{
 					self->EmitError(err);
+					LetGo(std::move(self));
+				}
 			});
 		DeserialiserCache[r.CacheKey] = pDes;
 		return pDes;
@@ -605,6 +624,17 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		auto lists = first_des->PointIdentities();
 		if(lists.empty())
 			return nullptr;
+		{
+			std::string text;
+			for(const auto& l : lists)
+			{
+				text += text.empty() ? "[" : ", [";
+				for(size_t i = 0; i < l.size(); ++i)
+					text += (i ? "," : "") + l[i];
+				text += "]";
+			}
+			Log.Debug("A codec finds its points by: {}", text);
+		}
 
 		auto pResolver = std::make_shared<PointResolver>();
 		pResolver->Lists = lists;

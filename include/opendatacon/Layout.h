@@ -137,6 +137,8 @@ struct CodecLayouts
 	{
 		NodePtr Item;
 		NodePtr Envelope;
+		//the point fields that this layout set uses (not those only used to switch), in order
+		std::vector<std::string> PointFieldNames;
 	};
 	Set Base;
 	std::map<std::string,Set> Variants;
@@ -146,6 +148,8 @@ struct CodecLayouts
 	std::vector<FieldSpec> PointSpecs;
 	//all the point fields that the layouts use, in order
 	std::vector<std::string> PointFieldNames;
+	//one list for the base and each variant (without repeats) that has point fields: the default identities of a point
+	std::vector<std::vector<std::string>> DefaultPointIdentities() const;
 	const Set& Get(const std::string& variant) const;
 	static CodecLayouts Compile(const Json::Value& definition, const CodecCommon& common, bool reading);
 };

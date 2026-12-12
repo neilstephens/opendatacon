@@ -369,10 +369,7 @@ public:
 	{
 		if(!Set.Common.PointIdentities.empty())
 			return Set.Common.PointIdentities;
-		if(Set.Layouts.PointFieldNames.empty())
-			return {}
-		;
-		return {Set.Layouts.PointFieldNames};
+		return Set.Layouts.DefaultPointIdentities();
 	}
 
 	std::set<std::string> VariantNames() const override { return Set.VariantNames(); }
