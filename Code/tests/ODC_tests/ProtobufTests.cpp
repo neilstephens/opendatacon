@@ -330,11 +330,12 @@ TEST_CASE(SUITE("Sparkplug B: the node's messages have no events, only an envelo
 		REQUIRE(engine.Events.size() == 1);
 		CHECK(engine.Events[0].Items.empty());
 		CHECK(engine.Events[0].Envelope.size() == node.Dyn.size());
-		for(const auto& [name, value] : node.Dyn)
+		for(const auto& dyn : node.Dyn)
 		{
+			const std::string& name = dyn.first;
 			auto found = std::find_if(engine.Events[0].Envelope.begin(), engine.Events[0].Envelope.end(), [&](const auto& d){ return d.first == name; });
 			REQUIRE(found != engine.Events[0].Envelope.end());
-			CHECK(ValueToText(found->second, ConvContext{}) == ValueToText(value, ConvContext{})); //(an unsigned field gives an unsigned value)
+			CHECK(ValueToText(found->second, ConvContext{}) == ValueToText(dyn.second, ConvContext{})); //(an unsigned field gives an unsigned value)
 		}
 	}
 }
