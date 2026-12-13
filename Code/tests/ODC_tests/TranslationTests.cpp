@@ -29,7 +29,7 @@
  *  The Template codec, the settings and point map, and the engine: points, keys, channels and (de)serialiser lookup.
  */
 
-#include "TranslationTestHelpers.h"
+#include "../TranslationTestHelpers.h"
 #include <opendatacon/TranslationEngine.h>
 #include <catch.hpp>
 #include <limits>

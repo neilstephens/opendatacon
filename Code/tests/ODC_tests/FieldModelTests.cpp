@@ -29,7 +29,7 @@
  *  Placeholders, value conversions, the conversion registry, and the parts of payloads and quality.
  */
 
-#include "TranslationTestHelpers.h"
+#include "../TranslationTestHelpers.h"
 #include <opendatacon/FieldModel.h>
 #include <catch.hpp>
 #include <cmath>

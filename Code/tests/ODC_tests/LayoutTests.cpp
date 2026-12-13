@@ -30,7 +30,7 @@
  *  (Members of an object are in alphabetical order, because that's how the config is read.)
  */
 
-#include "TranslationTestHelpers.h"
+#include "../TranslationTestHelpers.h"
 #include <catch.hpp>
 #include <cmath>
 #include <regex>

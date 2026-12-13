@@ -36,7 +36,7 @@
  *  Where a test pins behaviour that is a known limitation, a comment says so.
  */
 
-#include "TranslationTestHelpers.h"
+#include "../TranslationTestHelpers.h"
 #include <opendatacon/TranslationEngine.h>
 #include <catch.hpp>
 #include <sstream>

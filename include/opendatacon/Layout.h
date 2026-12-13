@@ -77,7 +77,6 @@ struct FieldSpec
 	//what's written in the layout, to find it in the codec's Fields, and in messages
 	std::string Key;
 	std::shared_ptr<const ICompiledConversion> Conversion;
-	std::string ConversionName;
 	OnRangeError Policy = OnRangeError::Error;
 	IfAbsent Absent;
 };
@@ -92,8 +91,6 @@ struct CodecCommon
 	std::map<std::string,FieldSpec> Fields;
 	//lists of <POINT:> fields. Empty if not given.
 	std::vector<std::vector<std::string>> PointIdentities;
-	std::set<std::string> Variants;
-	std::string Origin;
 
 	//Reads the common members, and checks the required parameters. Throws TranslationError.
 	static CodecCommon Parse(const Json::Value& definition, const CodecEnv& env);
@@ -137,6 +134,8 @@ struct CodecLayouts
 	{
 		NodePtr Item;
 		NodePtr Envelope;
+		//whether the envelope has <ITEMS> (one that doesn't is a message of its own)
+		bool EnvelopeHasItems = false;
 		//the point fields that this layout set uses (not those only used to switch), in order
 		std::vector<std::string> PointFieldNames;
 	};
@@ -197,7 +196,6 @@ std::vector<LayoutNode::Piece> ScanPieces(const std::string& text, const CodecCo
 bool ReadLayout(const LayoutNode& node, const Data* data, ReadEnv& env, std::string& why);
 
 //Whether a layout has <ITEMS> in it
-bool LayoutHasItems(const LayoutNode& node);
 
 //The first field in a layout that makes the output depend on more than the point (or empty if it's static for any one point)
 std::string FirstNonStaticField(const LayoutNode& node, SourceLookupMethod lookup);

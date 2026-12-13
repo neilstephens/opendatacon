@@ -58,27 +58,39 @@ const int MaxDepth = 64;
 void CheckNode(const Json::Value& node, const Message& msg, const Json::Value& fragments, const std::string& path, int depth);
 void CheckOneof(const Json::Value& node, const Message& msg, const Oneof& oneof, const Json::Value& fragments, const std::string& path, int depth);
 
-//a value that goes in a field
-void CheckFieldValue(const Json::Value& node, const Field& field, const Json::Value& fragments, const std::string& path, int depth)
+//Checks the depth, and follows a $Ref or $Switch by calling check on what's in it (the fragment, or each case). Returns false if node is neither.
+template<typename F>
+bool FollowDirective(const Json::Value& node, const Json::Value& fragments, const std::string& path, int depth, F&& check)
 {
 	if(depth > MaxDepth)
 		throw TranslationError("The layout is nested too deeply, or has a $Ref that refers to itself (" + path + ")");
-	if(node.isObject() && node.isMember("$Ref"))
+	if(!node.isObject())
+		return false;
+	if(node.isMember("$Ref"))
 	{
 		const auto name = node["$Ref"].asString();
 		if(!fragments.isMember(name))
 			throw TranslationError("There's no fragment called '" + name + "' (" + path + ")");
-		return CheckFieldValue(fragments[name], field, fragments, path, depth + 1);
+		check(fragments[name]);
+		return true;
 	}
-	if(node.isObject() && node.isMember("$Switch"))
+	if(node.isMember("$Switch"))
 	{
 		if(node.isMember("$Cases"))
 			for(const auto& name : node["$Cases"].getMemberNames())
-				CheckFieldValue(node["$Cases"][name], field, fragments, path, depth + 1);
+				check(node["$Cases"][name]);
 		if(node.isMember("$Default"))
-			CheckFieldValue(node["$Default"], field, fragments, path, depth + 1);
-		return;
+			check(node["$Default"]);
+		return true;
 	}
+	return false;
+}
+
+//a value that goes in a field
+void CheckFieldValue(const Json::Value& node, const Field& field, const Json::Value& fragments, const std::string& path, int depth)
+{
+	if(FollowDirective(node, fragments, path, depth, [&](const Json::Value& n){ CheckFieldValue(n, field, fragments, path, depth + 1); }))
+		return;
 	if(node.isObject() && node.isMember("$Field"))
 		return;
 	const bool is_message = field.Type == Kind::Message;
@@ -107,24 +119,8 @@ void CheckFieldValue(const Json::Value& node, const Field& field, const Json::Va
 //an object, whose members are fields of the message
 void CheckNode(const Json::Value& node, const Message& msg, const Json::Value& fragments, const std::string& path, int depth)
 {
-	if(depth > MaxDepth)
-		throw TranslationError("The layout is nested too deeply, or has a $Ref that refers to itself (" + path + ")");
-	if(node.isObject() && node.isMember("$Ref"))
-	{
-		const auto name = node["$Ref"].asString();
-		if(!fragments.isMember(name))
-			throw TranslationError("There's no fragment called '" + name + "' (" + path + ")");
-		return CheckNode(fragments[name], msg, fragments, path, depth + 1);
-	}
-	if(node.isObject() && node.isMember("$Switch"))
-	{
-		if(node.isMember("$Cases"))
-			for(const auto& name : node["$Cases"].getMemberNames())
-				CheckNode(node["$Cases"][name], msg, fragments, path, depth + 1);
-		if(node.isMember("$Default"))
-			CheckNode(node["$Default"], msg, fragments, path, depth + 1);
+	if(FollowDirective(node, fragments, path, depth, [&](const Json::Value& n){ CheckNode(n, msg, fragments, path, depth + 1); }))
 		return;
-	}
 	if(!node.isObject())
 		throw TranslationError("'" + path + "' has to be an object, to be a message " + msg.FullName);
 	for(const auto& name : node.getMemberNames())
@@ -155,24 +151,8 @@ void CheckNode(const Json::Value& node, const Message& msg, const Json::Value& f
 //what's under a oneof's name: the member, in a fragment or switch, or direct
 void CheckOneof(const Json::Value& node, const Message& msg, const Oneof& oneof, const Json::Value& fragments, const std::string& path, int depth)
 {
-	if(depth > MaxDepth)
-		throw TranslationError("The layout is nested too deeply, or has a $Ref that refers to itself (" + path + ")");
-	if(node.isObject() && node.isMember("$Ref"))
-	{
-		const auto name = node["$Ref"].asString();
-		if(!fragments.isMember(name))
-			throw TranslationError("There's no fragment called '" + name + "' (" + path + ")");
-		return CheckOneof(fragments[name], msg, oneof, fragments, path, depth + 1);
-	}
-	if(node.isObject() && node.isMember("$Switch"))
-	{
-		if(node.isMember("$Cases"))
-			for(const auto& name : node["$Cases"].getMemberNames())
-				CheckOneof(node["$Cases"][name], msg, oneof, fragments, path, depth + 1);
-		if(node.isMember("$Default"))
-			CheckOneof(node["$Default"], msg, oneof, fragments, path, depth + 1);
+	if(FollowDirective(node, fragments, path, depth, [&](const Json::Value& n){ CheckOneof(n, msg, oneof, fragments, path, depth + 1); }))
 		return;
-	}
 	for(const auto& name : node.getMemberNames())
 	{
 		if(!name.empty() && name[0] == '$')
@@ -299,6 +279,7 @@ public:
 	void Tag(const Field& f, uint32_t wire_type) { Need(pb_addvarint32(&b, pb_pair(f.Number, wire_type))); }
 	void Fixed32(uint32_t v) { Need(pb_addfixed32(&b, v)); }
 	void Fixed64(uint64_t v) { Need(pb_addfixed64(&b, v)); }
+	void Raw(const uint8_t* p, size_t n) { Need(pb_addslice(&b, pb_lslice(reinterpret_cast<const char*>(p), n))); }
 	void Str(const char* p, size_t n) { Need(pb_addbytes(&b, pb_lslice(p, n))); }
 	//a length delimited part: the length goes in front of what f writes
 	template<typename F>
@@ -833,32 +814,6 @@ Data DecodeMessage(const Message& msg, pb_Slice s, int depth)
 /*  Framing                                                          */
 /*********************************************************************/
 
-void PutVarint(Bytes& out, uint64_t v)
-{
-	while(v >= 0x80)
-	{
-		out.push_back(static_cast<uint8_t>(v | 0x80));
-		v >>= 7;
-	}
-	out.push_back(static_cast<uint8_t>(v));
-}
-uint64_t GetVarint(const uint8_t*& p, const uint8_t* end)
-{
-	uint64_t v = 0;
-	for(int shift = 0; shift < 64; shift += 7)
-	{
-		if(p == end)
-			Fail("The message ends inside its header");
-		const uint8_t b = *p++;
-		v |= static_cast<uint64_t>(b & 0x7F) << shift;
-		if(!(b & 0x80))
-			return v;
-	}
-	Fail("The header has a bad length");
-}
-uint64_t ZigZag(int64_t n) { return (static_cast<uint64_t>(n) << 1) ^ static_cast<uint64_t>(n >> 63); }
-int64_t UnZigZag(uint64_t n) { return static_cast<int64_t>(n >> 1) ^ -static_cast<int64_t>(n & 1); }
-
 class Framing
 {
 public:
@@ -894,66 +849,67 @@ public:
 			Fail("The framing '" + type + "' isn't known: it can be ConfluentSchemaRegistry or LengthPrefix");
 	}
 
-	Bytes Wrap(Bytes&& body) const
+	//Writes the header and then the message (which is f), so that nothing is copied
+	template<typename F>
+	void Write(Writer& w, F&& f) const
 	{
 		switch(Type)
 		{
-			case Kind::None: return std::move(body);
+			case Kind::None:
+				return f();
 			case Kind::LengthPrefix:
-			{
-				Bytes out;
-				PutVarint(out, body.size());
-				out.insert(out.end(), body.begin(), body.end());
-				return out;
-			}
+				return w.Delimited(f);
 			case Kind::Confluent:
 			{
-				Bytes out {0};
-				for(int shift = 24; shift >= 0; shift -= 8)
-					out.push_back(static_cast<uint8_t>(SchemaId >> shift));
+				const uint8_t head[5] = {0, static_cast<uint8_t>(SchemaId >> 24), static_cast<uint8_t>(SchemaId >> 16), static_cast<uint8_t>(SchemaId >> 8), static_cast<uint8_t>(SchemaId)};
+				w.Raw(head, sizeof(head));
 				//[0] is one byte
 				if(Indexes.size() == 1 && Indexes[0] == 0)
-					out.push_back(0);
+					w.Varint(0);
 				else
 				{
-					PutVarint(out, ZigZag(static_cast<int64_t>(Indexes.size())));
+					w.Varint(pb_encode_sint64(static_cast<int64_t>(Indexes.size())));
 					for(auto i : Indexes)
-						PutVarint(out, ZigZag(i));
+						w.Varint(pb_encode_sint64(i));
 				}
-				out.insert(out.end(), body.begin(), body.end());
-				return out;
+				return f();
 			}
 		}
-		return body;
 	}
 
 	//Returns where the message starts
 	std::pair<const uint8_t*, size_t> Unwrap(const uint8_t* data, size_t size) const
 	{
-		const auto* p = data;
-		const auto* end = data + size;
+		auto s = pb_lslice(reinterpret_cast<const char*>(data), size);
+		auto header_varint = [&s]
+					   {
+						   uint64_t v;
+						   if(!pb_readvarint64(&s, &v))
+							   Fail("The message ends inside its header, or the header has a bad length");
+						   return v;
+					   };
 		switch(Type)
 		{
 			case Kind::None: break;
 			case Kind::LengthPrefix:
 			{
-				const auto length = GetVarint(p, end);
-				if(length != static_cast<uint64_t>(end - p))
-					Fail("The length prefix says " + std::to_string(length) + " bytes, but the message has " + std::to_string(end - p));
+				const auto length = header_varint();
+				if(length != pb_len(s))
+					Fail("The length prefix says " + std::to_string(length) + " bytes, but the message has " + std::to_string(pb_len(s)));
 				break;
 			}
 			case Kind::Confluent:
 			{
-				if(size < 6 || *p != 0)
+				if(size < 6 || *data != 0)
 					Fail("The message doesn't start with the Confluent magic byte and schema id");
 				uint32_t id = 0;
 				for(int i = 1; i <= 4; ++i)
-					id = (id << 8) | p[i];
+					id = (id << 8) | data[i];
 				if(id != SchemaId)
 					Fail("The schema id is " + std::to_string(id) + ", not " + std::to_string(SchemaId));
-				p += 5;
+				s.p += 5;
 				std::vector<int64_t> indexes;
-				const auto count = UnZigZag(GetVarint(p, end));
+				const auto count = pb_decode_sint64(header_varint());
 				if(count == 0)
 					indexes = {0}
 				;
@@ -962,14 +918,14 @@ public:
 					if(count < 0 || count > 64)
 						Fail("The message indexes in the header are bad");
 					for(int64_t i = 0; i < count; ++i)
-						indexes.push_back(UnZigZag(GetVarint(p, end)));
+						indexes.push_back(pb_decode_sint64(header_varint()));
 				}
 				if(indexes != Indexes)
 					Fail("The message indexes in the header aren't the ones that the codec is for");
 				break;
 			}
 		}
-		return {p, static_cast<size_t>(end - p)};
+		return {reinterpret_cast<const uint8_t*>(s.p), pb_len(s)};
 	}
 
 private:
@@ -1000,8 +956,8 @@ public:
 		if(data.Type != Data::Kind::Map)
 			throw TranslationError("A Protobuf message has to be made of members");
 		Writer w;
-		EncodeMessage(w, Root, data, cc, 0);
-		return Frame.Wrap(w.Result());
+		Frame.Write(w, [&] { EncodeMessage(w, Root, data, cc, 0); });
+		return w.Result();
 	}
 
 	Data Decode(const uint8_t* data, size_t size) const override

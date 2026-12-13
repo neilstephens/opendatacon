@@ -74,6 +74,22 @@ void WaitForFiles()
 	std::this_thread::sleep_for(std::chrono::milliseconds(200));
 }
 
+//Whether a thing (a port or connector) was replaced by a reload. The old one is destroyed before the new one is made,
+//	so a replacement can land at the same address: it's replaced if the old one is gone, or the name is somewhere else
+template <typename T>
+struct Watch
+{
+	std::weak_ptr<T> Weak;
+	const T* Address;
+};
+
+bool WaitFor(const std::function<bool()>& condition)
+{
+	for(int i = 0; i < 50 && !condition(); ++i)
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	return condition();
+}
+
 struct Datacon
 {
 	std::shared_ptr<DataConcentrator> TheDataConcentrator;
@@ -155,26 +171,17 @@ TEST_CASE(SUITE("Files inherited by ConfOverrides"))
 	auto datacon = StartupDatacon("reload_inherit.conf");
 	auto& TheDataConcentrator = datacon.TheDataConcentrator;
 
-	//Whether a port was replaced by a reload: the old one is destroyed before the new one is made,
-	//	so check that it's gone, or at a different address (it can't be both still there and at the same address if it was replaced)
-	struct Watch
-	{
-		std::weak_ptr<DataPort> Weak;
-		const DataPort* Address;
-	};
 	auto Watching = [&](const std::string& name)
 			    {
-				    return Watch{TestHook::GetDataconPortWeak(TheDataConcentrator,name), TestHook::GetDataconPort(TheDataConcentrator,name)};
+				    return Watch<DataPort>{TestHook::GetDataconPortWeak(TheDataConcentrator,name), TestHook::GetDataconPort(TheDataConcentrator,name)};
 			    };
-	auto Replaced = [&](const std::string& name, const Watch& watch)
+	auto Replaced = [&](const std::string& name, const Watch<DataPort>& watch)
 			    {
 				    return watch.Weak.expired() || TestHook::GetDataconPort(TheDataConcentrator,name) != watch.Address;
 			    };
-	auto WaitForReplaced = [&](const std::string& name, const Watch& watch)
+	auto WaitForReplaced = [&](const std::string& name, const Watch<DataPort>& watch)
 				     {
-					     for(int i = 0; i < 50 && !Replaced(name,watch); ++i)
-						     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-					     return Replaced(name,watch);
+					     return WaitFor([&]{ return Replaced(name,watch); });
 				     };
 
 	//let it get going
@@ -280,13 +287,6 @@ TEST_CASE(SUITE("Change detection"))
 	auto& TheDataConcentrator = datacon.TheDataConcentrator;
 	std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
-	//Take note of a port, to tell later whether it's been replaced.
-	//The old one is destroyed before the new one is made, so check that it's gone, or at a different address
-	struct Watch
-	{
-		std::weak_ptr<DataPort> Weak;
-		const DataPort* Address;
-	};
 	const auto Exists = [&](const std::string& name)
 				  {
 					  try
@@ -299,23 +299,17 @@ TEST_CASE(SUITE("Change detection"))
 						  return false;
 					  }
 				  };
-	const auto Replaced = [&](const std::string& name, const Watch& watch)
+	const auto Replaced = [&](const std::string& name, const Watch<DataPort>& watch)
 				    {
 					    return Exists(name) && (watch.Weak.expired() || TestHook::GetDataconPort(TheDataConcentrator,name) != watch.Address);
 				    };
-	const auto WaitFor = [&](const std::function<bool()>& condition)
-				   {
-					   for(int i = 0; i < 50 && !condition(); ++i)
-						   std::this_thread::sleep_for(std::chrono::milliseconds(100));
-					   return condition();
-				   };
 	const std::vector<std::string> replaced_names = {"TypeChanged", "LibraryChanged", "OverridesChanged", "FileContent", "FileInheritedContent", "FileNameChanged", "InheritsRenamed", "InheritsCountChanged"};
 	const std::vector<std::string> kept_names = {"Same", "FileNameChangedSameContent", "InheritsRenamedSameContent"};
-	std::map<std::string,Watch> watches;
+	std::map<std::string,Watch<DataPort>> watches;
 	for(const auto& names : {replaced_names, kept_names, std::vector<std::string>{"Deleted"}
 	    })
 		for(const auto& name : names)
-			watches[name] = Watch{TestHook::GetDataconPortWeak(TheDataConcentrator,name), TestHook::GetDataconPort(TheDataConcentrator,name)}
+			watches[name] = Watch<DataPort>{TestHook::GetDataconPortWeak(TheDataConcentrator,name), TestHook::GetDataconPort(TheDataConcentrator,name)}
 	;
 	CHECK_FALSE(Exists("Created"));
 
@@ -444,11 +438,6 @@ TEST_CASE(SUITE("Change detection - Connectors"))
 	auto& TheDataConcentrator = datacon.TheDataConcentrator;
 	std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
-	struct Watch
-	{
-		std::weak_ptr<DataConnector> Weak;
-		const DataConnector* Address;
-	};
 	const auto Exists = [&](const std::string& name)
 				  {
 					  try
@@ -461,25 +450,19 @@ TEST_CASE(SUITE("Change detection - Connectors"))
 						  return false;
 					  }
 				  };
-	const auto Replaced = [&](const std::string& name, const Watch& watch)
+	const auto Replaced = [&](const std::string& name, const Watch<DataConnector>& watch)
 				    {
 					    return Exists(name) && (watch.Weak.expired() || TestHook::GetDataconConnector(TheDataConcentrator,name).get() != watch.Address);
 				    };
-	const auto WaitFor = [&](const std::function<bool()>& condition)
-				   {
-					   for(int i = 0; i < 50 && !condition(); ++i)
-						   std::this_thread::sleep_for(std::chrono::milliseconds(100));
-					   return condition();
-				   };
 	const std::vector<std::string> replaced_names = {"OverridesChanged", "FileContent", "FileInheritedContent", "InheritsContent", "InheritsRenamed"};
 	const std::vector<std::string> kept_names = {"Same", "PortReplaced", "InheritsRenamedSameContent"};
-	std::map<std::string,Watch> watches;
+	std::map<std::string,Watch<DataConnector>> watches;
 	for(const auto& names : {replaced_names, kept_names, std::vector<std::string>{"Deleted"}
 	    })
 		for(const auto& name : names)
 		{
 			const auto pConn = TestHook::GetDataconConnector(TheDataConcentrator,name);
-			watches[name] = Watch{pConn, pConn.get()};
+			watches[name] = Watch<DataConnector>{pConn, pConn.get()};
 		}
 	CHECK_FALSE(Exists("Created"));
 
@@ -544,17 +527,11 @@ TEST_CASE(SUITE("Inherits loops"))
 	auto& TheDataConcentrator = datacon.TheDataConcentrator;
 	std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
-	//the old port is destroyed before the new one is made, so a replacement can land at the same address: it's replaced if it's gone or elsewhere
-	struct Watch
-	{
-		std::weak_ptr<DataPort> Weak;
-		const DataPort* Address;
-	};
 	const auto Watching = [&](const std::string& name)
 				    {
-					    return Watch{TestHook::GetDataconPortWeak(TheDataConcentrator,name), TestHook::GetDataconPort(TheDataConcentrator,name)};
+					    return Watch<DataPort>{TestHook::GetDataconPortWeak(TheDataConcentrator,name), TestHook::GetDataconPort(TheDataConcentrator,name)};
 				    };
-	const auto Replaced = [&](const std::string& name, const Watch& watch)
+	const auto Replaced = [&](const std::string& name, const Watch<DataPort>& watch)
 				    {
 					    return watch.Weak.expired() || TestHook::GetDataconPort(TheDataConcentrator,name) != watch.Address;
 				    };
@@ -566,9 +543,7 @@ TEST_CASE(SUITE("Inherits loops"))
 
 	INFO("ReloadConfig: introducing a loop");
 	CHECK(TheDataConcentrator->ReloadConfig("reload_loop.conf",0));
-	for(int i = 0; i < 50 && !Replaced("LoopIntroduced",introduced); ++i)
-		std::this_thread::sleep_for(std::chrono::milliseconds(100));
-	CHECK(Replaced("LoopIntroduced",introduced));
+	CHECK(WaitFor([&]{ return Replaced("LoopIntroduced",introduced); }));
 	CHECK_FALSE(Replaced("LoopUnchanged",unchanged));
 
 	ShutdownDatacon(datacon);

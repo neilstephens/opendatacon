@@ -35,6 +35,7 @@
 
 #include <opendatacon/TranslationEngine.h>
 #include <opendatacon/Layout.h>
+#include "ThreadPool.h"
 #include <catch.hpp>
 #include <chrono>
 #include <future>
@@ -51,24 +52,10 @@ using namespace odc;
 constexpr msSinceEpoch_t TS = 1700000000123ULL;
 
 //The translators post their work to the io pool, so something has to run it. (Scoped: other tests run the io service to completion themselves.)
-class IoThreads
+class IoThreads: public ThreadPool
 {
 public:
-	IoThreads(): ios(asio_service::Get()), work(ios->make_work())
-	{
-		for(int i = 0; i < 3; ++i)
-			pool.emplace_back([this]{ ios->run(); });
-	}
-	~IoThreads()
-	{
-		work.reset();
-		for(auto& t : pool)
-			t.join();
-	}
-private:
-	std::shared_ptr<asio_service> ios;
-	decltype(ios->make_work()) work;
-	std::vector<std::thread> pool;
+	IoThreads(): ThreadPool(3) {}
 };
 
 //The threads are shared by the harnesses that exist at the same time, and stop when the last one goes (the work guard of one would keep the threads of another from stopping)

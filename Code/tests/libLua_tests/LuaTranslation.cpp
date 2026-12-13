@@ -30,6 +30,7 @@
  *  of a Lua codec arrive at the engine's outputs some time after Feed(), and are waited for here.
  */
 
+#include "../TranslationTestHelpers.h"
 #include <Lua/Translation.h>
 #include <opendatacon/TranslationEngine.h>
 #include <opendatacon/asio.h>
@@ -45,59 +46,12 @@
 #include <thread>
 
 using namespace odc;
+using namespace odctest;
 
 #define SUITE(name) "LuaTranslationTestSuite - " name
 
 namespace
 {
-std::shared_ptr<EventInfo> MakeAnalog(size_t index, double value, const std::string& source = "SrcPort")
-{
-	auto event = std::make_shared<EventInfo>(EventType::Analog, index, source, QualityFlags::ONLINE, 1700000000123);
-	event->SetPayload<EventType::Analog>(std::move(value));
-	return event;
-}
-
-std::string Str(const std::vector<uint8_t>& v)
-{
-	return std::string(v.begin(), v.end());
-}
-
-const uint8_t* Raw(const std::string& s)
-{
-	return reinterpret_cast<const uint8_t*>(s.data());
-}
-
-Json::Value ParseJSON(const std::string& str)
-{
-	Json::Value root;
-	Json::CharReaderBuilder builder;
-	std::string errs;
-	std::istringstream ss(str);
-	REQUIRE(Json::parseFromStream(builder, ss, &root, &errs));
-	return root;
-}
-
-//Threads running the io_service, so that the strands of the scripts run
-class Threads
-{
-public:
-	Threads(): ios(asio_service::Get()), work(ios->make_work())
-	{
-		for(int i = 0; i < 3; ++i)
-			pool.emplace_back([this]{ ios->run(); });
-	}
-	~Threads()
-	{
-		work.reset();
-		for(auto& t : pool)
-			t.join();
-	}
-private:
-	std::shared_ptr<asio_service> ios;
-	decltype(ios->make_work()) work;
-	std::vector<std::thread> pool;
-};
-
 //An engine, and everything that comes out of it
 struct AsyncEngine
 {
@@ -140,7 +94,7 @@ struct AsyncEngine
 	{
 		auto done = std::make_shared<std::promise<bool>>();
 		auto result = done->get_future();
-		bool matched = Engine->FeedPayload(channel, Raw(key), key.size(), Raw(value), value.size(), {}, [done](bool ok){ done->set_value(ok); });
+		bool matched = Engine->FeedPayload(channel, RawBytes(key), key.size(), RawBytes(value), value.size(), {}, [done](bool ok){ done->set_value(ok); });
 		REQUIRE(result.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
 		last_ok = result.get();
 		return matched;
@@ -188,7 +142,7 @@ end
 
 TEST_CASE(SUITE("Serialise and deserialise"))
 {
-	Threads threads;
+	IoThreads threads;
 	RegisterLuaTranslation();
 	auto s = LuaSettings(payload_script);
 
@@ -227,7 +181,7 @@ TEST_CASE(SUITE("Serialise and deserialise"))
 
 TEST_CASE(SUITE("The cookie and the route come back with a message"))
 {
-	Threads threads;
+	IoThreads threads;
 	RegisterLuaTranslation();
 	AsyncEngine engine(LuaSettings(payload_script), TranslationEngine::Direction::Forward);
 	auto cookie = std::make_shared<int>(7);
@@ -238,7 +192,7 @@ TEST_CASE(SUITE("The cookie and the route come back with a message"))
 
 TEST_CASE(SUITE("Per point scripts"))
 {
-	Threads threads;
+	IoThreads threads;
 	RegisterLuaTranslation();
 	auto s = LuaSettings(payload_script);
 	PointTranslationMap ptm;
@@ -255,7 +209,7 @@ TEST_CASE(SUITE("Per point scripts"))
 
 TEST_CASE(SUITE("Lua key with hint"))
 {
-	Threads threads;
+	IoThreads threads;
 	RegisterLuaTranslation();
 	auto s = LuaSettings(R"lua(
 		function serialise(event) return tostring(event.Payload) end
@@ -287,7 +241,7 @@ TEST_CASE(SUITE("Lua key with hint"))
 
 TEST_CASE(SUITE("Wrapper functions in scripts"))
 {
-	Threads threads;
+	IoThreads threads;
 	RegisterLuaTranslation();
 	{
 		AsyncEngine engine(LuaSettings(R"lua(
@@ -314,7 +268,7 @@ TEST_CASE(SUITE("Wrapper functions in scripts"))
 
 TEST_CASE(SUITE("Deserialise a list of events"))
 {
-	Threads threads;
+	IoThreads threads;
 	RegisterLuaTranslation();
 	auto s = LuaSettings(R"lua(
 function serialise(event, sender, extra) return "x" end
@@ -354,7 +308,7 @@ end
 
 TEST_CASE(SUITE("Serialise can hold messages back, and Flush releases them"))
 {
-	Threads threads;
+	IoThreads threads;
 	RegisterLuaTranslation();
 	AsyncEngine engine(LuaSettings(R"lua(
 local batch = {}
@@ -388,7 +342,7 @@ end
 
 TEST_CASE(SUITE("A script can emit later, from a timer"))
 {
-	Threads threads;
+	IoThreads threads;
 	RegisterLuaTranslation();
 	AsyncEngine engine(LuaSettings(R"lua(
 function serialise(event, sender, extra)
@@ -408,7 +362,7 @@ end
 
 TEST_CASE(SUITE("A script can emit events later"))
 {
-	Threads threads;
+	IoThreads threads;
 	RegisterLuaTranslation();
 	auto s = LuaSettings(R"lua(
 function deserialise(payload, key, hint)
@@ -430,7 +384,7 @@ end
 
 TEST_CASE(SUITE("Dynamic values and the variant are passed to the script"))
 {
-	Threads threads;
+	IoThreads threads;
 	RegisterLuaTranslation();
 	auto s = LuaSettings(R"lua(
 function serialise(event, sender, extra, dyn, variant)
@@ -489,7 +443,7 @@ void CHECK_BO(const std::shared_ptr<EventInfo>& event, size_t expected_index)
 
 TEST_CASE(SUITE("DOE message to 1815.2 schedule"))
 {
-	Threads threads;
+	IoThreads threads;
 	const std::string doe = R"json({
 		"messageId": "ABCD1234", "type": "Network", "connectionPointId": "12345678901",
 		"batterymRID": "12345678901aabbccddeeffgghhjjkkm",
@@ -550,7 +504,7 @@ TEST_CASE(SUITE("DOE message to 1815.2 schedule"))
 
 TEST_CASE(SUITE("DOE message skips unchanged values and splits into schedules of 100 steps"))
 {
-	Threads threads;
+	IoThreads threads;
 	//a day of 5 minute intervals, every value changing every interval
 	std::string doe = R"json({"publishTime": "2026-11-01T00:01:00+11:00", "publishDate": "2026-11-01", "intervalDuration": 300, "intervals": [)json";
 	for(int i = 1; i <= 288; i++)
@@ -588,7 +542,7 @@ TEST_CASE(SUITE("DOE message skips unchanged values and splits into schedules of
 
 TEST_CASE(SUITE("Lua file"))
 {
-	Threads threads;
+	IoThreads threads;
 	RegisterLuaTranslation();
 	auto file = (std::filesystem::temp_directory_path() / "odc_lua_translation_test.lua").string();
 	{
@@ -614,7 +568,7 @@ TEST_CASE(SUITE("Lua file"))
 
 TEST_CASE(SUITE("Bad scripts"))
 {
-	Threads threads;
+	IoThreads threads;
 	RegisterLuaTranslation();
 
 	//syntax error
@@ -657,7 +611,7 @@ TEST_CASE(SUITE("Bad scripts"))
 
 TEST_CASE(SUITE("A translator is quiet once the engine is gone"))
 {
-	Threads threads;
+	IoThreads threads;
 	RegisterLuaTranslation();
 	//the outputs outlive the engine, and count what arrives after it's gone
 	auto messages = std::make_shared<std::atomic<int>>(0);
@@ -686,7 +640,7 @@ extern "C" int odc_load_conversion_script(const char* path, char* error, size_t 
 
 TEST_CASE(SUITE("A conversion in Lua"))
 {
-	Threads threads;
+	IoThreads threads;
 	auto file = (std::filesystem::temp_directory_path() / "odc_lua_conversion_test.lua").string();
 	{
 		std::ofstream f(file);

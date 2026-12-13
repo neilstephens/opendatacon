@@ -141,10 +141,10 @@ FieldSpec BuildSpec(const Json::Value& obj, const FieldRef& ref, const std::stri
 		spec.Absent = ParseIfAbsent(obj["$IfAbsent"]);
 	if(obj.isMember("$As"))
 	{
-		spec.ConversionName = obj["$As"].asString();
-		auto type = ConversionRegistry::Find(spec.ConversionName);
+		const auto conversion_name = obj["$As"].asString();
+		auto type = ConversionRegistry::Find(conversion_name);
 		if(!type)
-			throw TranslationError("Unknown conversion '" + spec.ConversionName + "' for " + ref.Text());
+			throw TranslationError("Unknown conversion '" + conversion_name + "' for " + ref.Text());
 		ConversionSpec cs;
 		cs.Options = Json::Value(Json::objectValue);
 		for(const auto& m : obj.getMemberNames())
@@ -155,7 +155,7 @@ FieldSpec BuildSpec(const Json::Value& obj, const FieldRef& ref, const std::stri
 		std::string error;
 		spec.Conversion = type->Compile(cs, error);
 		if(!spec.Conversion)
-			throw TranslationError("The " + spec.ConversionName + " conversion for " + ref.Text() + ": " + error);
+			throw TranslationError("The " + conversion_name + " conversion for " + ref.Text() + ": " + error);
 	}
 	return spec;
 }
@@ -213,7 +213,6 @@ FieldSpec CodecCommon::CompileField(const Json::Value& json) const
 CodecCommon CodecCommon::Parse(const Json::Value& def, const CodecEnv& env)
 {
 	CodecCommon c;
-	c.Origin = env.Origin;
 	c.Conversion = env.Config.Conversion();
 	c.Policy = env.Config.RangeErrorPolicy;
 	c.PointIdentities = env.Config.PointIdentities;
@@ -282,15 +281,6 @@ CodecCommon CodecCommon::Parse(const Json::Value& def, const CodecEnv& env)
 				names.push_back(n.asString());
 			c.PointIdentities.push_back(std::move(names));
 		}
-	}
-	if(def.isMember("Variants"))
-	{
-		if(def["Variants"].isArray())
-			for(const auto& v : def["Variants"])
-				c.Variants.insert(v.asString());
-		else
-			for(const auto& v : def["Variants"].getMemberNames())
-				c.Variants.insert(v);
 	}
 	return c;
 }
@@ -545,6 +535,22 @@ private:
 };
 
 
+bool LayoutHasItems(const LayoutNode& node)
+{
+	if(node.Type == LayoutNode::Kind::Items)
+		return true;
+	for(const auto& e : node.Elements)
+		if(LayoutHasItems(*e))
+			return true;
+	for(const auto& [k, v] : node.Members)
+		if(LayoutHasItems(*v))
+			return true;
+	for(const auto& [name, c] : node.Cases)
+		if(LayoutHasItems(*c))
+			return true;
+	return node.Default && LayoutHasItems(*node.Default);
+}
+
 void CollectPointFields(const NodePtr& node, std::vector<std::string>& names)
 {
 	if(!node)
@@ -626,6 +632,7 @@ CodecLayouts CodecLayouts::Compile(const Json::Value& def, const CodecCommon& co
 						 set.Envelope = fallback->Envelope;
 					 CollectPointFields(set.Item, set.PointFieldNames);
 					 CollectPointFields(set.Envelope, set.PointFieldNames);
+					 set.EnvelopeHasItems = set.Envelope && LayoutHasItems(*set.Envelope);
 					 return set;
 				 };
 	layouts.Base = compile_set(def, nullptr);
@@ -774,22 +781,6 @@ std::optional<Value> ApplyWrite(const FieldSpec& spec, Value value, const WriteE
 		}
 	}
 	return std::nullopt;
-}
-
-bool LayoutHasItems(const LayoutNode& node)
-{
-	if(node.Type == LayoutNode::Kind::Items)
-		return true;
-	for(const auto& e : node.Elements)
-		if(LayoutHasItems(*e))
-			return true;
-	for(const auto& [k, v] : node.Members)
-		if(LayoutHasItems(*v))
-			return true;
-	for(const auto& [name, c] : node.Cases)
-		if(LayoutHasItems(*c))
-			return true;
-	return node.Default && LayoutHasItems(*node.Default);
 }
 
 std::string FirstNonStaticField(const LayoutNode& node, SourceLookupMethod lookup)

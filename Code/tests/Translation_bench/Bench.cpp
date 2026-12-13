@@ -27,6 +27,7 @@
  * Translation hot path benchmark. Counts allocations by replacing operator new. Not a test: run it by hand (it's built with TRANSLATION_BENCH, Release).
  *   Translation_bench ["<part of a scenario name>"]   runs all the scenarios, or some. BENCH_N and BENCH_PORTS scale it.
  */
+#include "../ThreadPool.h"
 #include <opendatacon/TranslationEngine.h>
 #include <atomic>
 #include <chrono>
@@ -104,26 +105,6 @@ struct Sinks
 	std::mutex Mutex;
 	std::vector<TranslationEngine::Message> Messages;
 	std::atomic<size_t> EventCount {0};
-};
-
-//the translators post their work to the io pool (BENCH_THREADS threads, default 4)
-struct IoThreads
-{
-	std::shared_ptr<odc::asio_service> ios = odc::asio_service::Get();
-	decltype(ios->make_work()) work = ios->make_work();
-	std::vector<std::thread> pool;
-	IoThreads()
-	{
-		const int n = getenv("BENCH_THREADS") ? std::atoi(getenv("BENCH_THREADS")) : 4;
-		for(int i = 0; i < n; ++i)
-			pool.emplace_back([this]{ ios->run(); });
-	}
-	~IoThreads()
-	{
-		work.reset();
-		for(auto& t : pool)
-			t.join();
-	}
 };
 
 //waits until everything that's been fed is finished
@@ -243,7 +224,8 @@ const char* TEMPLATE_POINTS = R"("Codecs": {"t": {"Type": "Template",
 
 int main(int argc, char** argv)
 {
-	IoThreads io;
+	//the translators post their work to the io pool (BENCH_THREADS threads, default 4)
+	ThreadPool io(getenv("BENCH_THREADS") ? std::atoi(getenv("BENCH_THREADS")) : 4);
 	if(argc > 1) g_filter = argv[1]; //only the scenarios with this in their name
 	std::printf("scenario                           | serialise (per event)                      | deserialise (per message)\n");
 	Scenario("default template, no point map", R"({"KeyClashDetection": "DYNAMIC"})", "", 1);

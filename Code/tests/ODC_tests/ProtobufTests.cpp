@@ -29,7 +29,7 @@
  *  Tests for the Protobuf codec. The expected bytes were made by Google's Python protobuf (see generate.sh), not by the code under test.
  */
 
-#include "TranslationTestHelpers.h"
+#include "../TranslationTestHelpers.h"
 #include "protobuf/fixtures.h"
 #include <catch.hpp>
 

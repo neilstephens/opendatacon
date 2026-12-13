@@ -29,7 +29,7 @@
  *  malformed input, nesting, mutated messages, and a schema shared by threads.
  */
 #include "Codecs.h"
-#include "TranslationTestHelpers.h"
+#include "../TranslationTestHelpers.h"
 #include "protobuf/fixtures.h"
 #include <catch.hpp>
 #include <atomic>

@@ -40,7 +40,7 @@ Severity: **H**igh, **M**edium, **L**ow. "Fixed" means fixed in this review.
 | M | `Range` with `Increment: 0` looped forever; `Stop` at the largest index wrapped (pre-existing in 1.12) | **Fixed**: 0 is skipped with an error, and the loop is counted. Test added. |
 | M | `Drain` waits for the count to reach 0 (open item 1) | Open |
 | M | Outputs can be called during/after engine destruction (open item 2) | Open |
-| M | Envelope-only variants still evaluate the Item layout; an `Envelope` with no `Item` is rejected; `LayoutHasItems` walks the tree for each message | Open: precompute `HasItems` per layout set |
+| M | Envelope-only variants still evaluate the Item layout; an `Envelope` with no `Item` is rejected; `LayoutHasItems` walks the tree for each message | **Fixed**: `EnvelopeHasItems` is computed once for each layout set |
 | M | Default identity across variants (open item 3) | Open: needs a decision |
 | M | `$OnRangeError` override ignored (open item 4) | Open |
 | M | Locale and precision in number text (open item 5) | Open |
@@ -54,7 +54,7 @@ Severity: **H**igh, **M**edium, **L**ow. "Fixed" means fixed in this review.
 | L | `uint64` index → `size_t` truncates on 32-bit; `ReverseKeyHash` 64-bit constant on 32-bit | Open |
 | L | `<QUALITY:x>` and `<PAYLOAD:part>` names are only checked per event | Open: check them at compile time |
 | Nit | Identical ternary, unused `allow_override`, dead `Value v`, unused `JsonKeyText`, missing `<cerrno>`/`<cctype>`/`<cstdio>`, duplicated header comment in `Codecs.h`, `PublishSequenceGuarantee` missing from the documented member list | **Fixed** |
-| Nit | `CodecCommon::Variants`/`Origin` and `FieldSpec::Policy`/`ConversionName` are written but never read; `DynamicOf` lives in `TemplateCodec.cpp`; uncrustify leaves a lone `;` in a few places; `FeedPayload(…, done, cookie)` vs `Feed(…, cookie, done)` argument order | Open |
+| Nit | `CodecCommon::Variants`/`Origin` and `FieldSpec::ConversionName` were written but never read: **removed** (`FieldSpec::Policy` is read when a field inherits, so it stays); `DynamicOf` lives in `TemplateCodec.cpp`; uncrustify leaves a lone `;` in a few places; `FeedPayload(…, done, cookie)` vs `Feed(…, cookie, done)` argument order | Open |
 
 ### Protobuf (`ProtoSchema`, `ProtobufCodec`)
 
@@ -135,15 +135,15 @@ The use of `pb.h` is correct: tag reading, `pb_addlength` with a 1-byte placehol
 - **Engine:** have `BuildReverse` reuse the forward map instead of re-resolving every point's key codec. That rework is what caused the high-severity `Direction::Both` bug. Merge parameters in one place: they're merged in the engine's `Resolve` and again in `CodecCommon::Parse`.
 - **Public headers:** move `PostedWork` (which has a mutex and a `once_flag`) and the `Layout.h` structs out of `include/`. They're implementation details, and they make ABI changes costly.
 - **CBOR:** `EncodeCBOR` builds a jsoncons `ojson` tree only to get definite lengths. A `cbor_stream_encoder` with `begin_array(size)`/`begin_object(size)` writes the same bytes without the copy (the CBOR path is 5x slower than 1.12). `ShortestFloat` can be `std::to_chars(float)`.
-- **Protobuf:** `Framing` repeats varint and zigzag code that `pb.h` has. Write the Confluent header straight into the `Writer`, and LengthPrefix as `w.Delimited(...)`. Index `Collect` by field position to remove the O(n²) lookup and the sort. Fold the `$Ref`/`$Switch` handling that `CheckNode`, `CheckFieldValue` and `CheckOneof` each repeat into one helper.
+- **Protobuf:** (done: `Framing` uses `pb.h`'s varints and writes its header straight into the `Writer`; the `$Ref`/`$Switch` handling of the checks is one helper.) Index `Collect` by field position to remove the O(n²) lookup and the sort. 
 - **Lua:**
   - two `LuaToJson` (network objects and `odc.Translation`, with different depth limits and empty-table handling);
   - three Lua ↔ `odc::Value` converters (they disagree on enums);
   - two JSON → Lua converters.
 
   One each would do. `EventInfoFromLua` should restore the stack itself, rather than three callers doing it. A non-raising argument helper for all the wrappers would remove most of the Lua error-handling bugs for good.
-- **C API:** `ToCValue`/`DynamicToC` and `FromCValue`/the switch in `odc_TranslationFeed` are near-identical pairs.
-- **Tests:** shared helpers are copied across executables (`IoThreads`/`Threads`, `TestEngine`/`AsyncEngine`, `MakeAnalog`, `WaitFor`, `StartupDatacon` in two places, the `Watch`/`WaitFor` lambdas written four times in `ReloadTests.cpp`). A `Code/tests/common` header would remove most of this. A port allocator, or a ctest `RESOURCE_LOCK`, would stop TCP port clashes for good.
+- **C API:** `ToCValue`/`DynamicToC` and `FromCValue`/the switch in `odc_TranslationFeed` look alike, but `C_DynamicValue` and `C_Value` have different unions and the dynamic one is text only, so merging them wouldn't save code. Left as they are.
+- **Tests:** (partly done: the translation helpers are in `Code/tests/TranslationTestHelpers.h`, shared by ODC_tests and libLua_tests, with `IoThreads`/the bench/libLua pools built on `ThreadPool`; `ReloadTests.cpp` has one `Watch`/`WaitFor`.) Still copied: shared helpers are copied across executables (`IoThreads`/`Threads`, `TestEngine`/`AsyncEngine`, `MakeAnalog`, `WaitFor`, `StartupDatacon` in two places, the `Watch`/`WaitFor` lambdas written four times in `ReloadTests.cpp`). A `Code/tests/common` header would remove most of this. A port allocator, or a ctest `RESOURCE_LOCK`, would stop TCP port clashes for good.
 
 ## Tech debt vs functionality
 
