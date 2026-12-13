@@ -116,7 +116,9 @@ jobs:
       id: arm32-probe
       if: ${{ (matrix.build-on == 'all' || github.ref_type == 'tag') && contains(matrix.docker-args, 'linux/arm/v6') }}
       run: |
-        if docker run --rm --platform linux/arm/v6 2000cubits/raspbian:bookworm true; then
+        # Use an official multi-arch image: 2000cubits/raspbian has unreliable platform metadata.
+        # armv7 needs the same host AArch32 support as armv6, so it's a valid probe.
+        if docker run --rm --platform linux/arm/v7 debian:bookworm-slim true; then
           echo "Native AArch32 execution works"
           echo "native=true" >> $GITHUB_OUTPUT
         else
