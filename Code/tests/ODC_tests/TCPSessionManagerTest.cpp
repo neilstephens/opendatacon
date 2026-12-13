@@ -1357,6 +1357,7 @@ TEST_CASE(SUITE("session events: a TCP connection lost under a session, before a
 		server.Drop();
 		Wait([&] { return client.Ends() >= 1; }, "the end", {&client});
 		const auto end = client.End(0);
+		INFO("kind " << static_cast<int>(end.kind) << ", reason: " << end.reason << ", summary: " << end.handshakeSummary);
 		CHECK(end.kind == TCPSessionManager::SessionEnd::Kind::ConnectionLost);
 		CHECK(!end.established);
 		CHECK(end.serial == 1);
