@@ -26,30 +26,13 @@
  */
 
 #include "Codecs.h"
-#include <cstring>
 #include <map>
-#include <regex>
 
 namespace odc
 {
 
 namespace
 {
-
-//function to escape special regex chars
-std::string EscapeRegexLiteral(const std::string &lit)
-{
-	static const char metacharacters[] = R"(\.^$+()[]{}|?*)";
-	std::string ret;
-	ret.reserve(lit.size());
-	for(const auto& ch : lit)
-	{
-		if(std::strchr(metacharacters, ch))
-			ret.push_back('\\');
-		ret.push_back(ch);
-	}
-	return ret;
-}
 
 using Pieces = std::vector<LayoutNode::Piece>;
 
@@ -193,7 +176,7 @@ public:
 		auto add = [&lists](const Compiled& c)
 			     {
 				     std::vector<std::string> names;
-				     for(const auto& [num, spec] : c.Groups)
+				     for(const auto& spec : c.Pattern->Fields)
 					     if(spec.Ref.Kind == FieldKind::PointField && std::find(names.begin(), names.end(), spec.Ref.Name) == names.end())
 						     names.push_back(spec.Ref.Name);
 				     if(!names.empty() && std::find(lists.begin(), lists.end(), names) == lists.end())
@@ -223,11 +206,9 @@ protected:
 		auto vit = Variants.find(variant);
 		const auto& compiled = variant.empty() || vit == Variants.end() ? Base : vit->second;
 
-		std::smatch matches;
-		if(!std::regex_search(val_str, matches, compiled.Re))
-			throw TranslationError("Failed to deserialise record (regex_search failed to match): '" + val_str + "'");
-		if(matches.size() != compiled.Groups.size()+1)
-			throw TranslationError("Wrong number of group matches when deserialising record: '" + val_str + "'");
+		std::vector<std::string> matches;
+		if(!compiled.Pattern->Match(val_str, matches))
+			throw TranslationError("Failed to deserialise record (the text doesn't match the template): '" + val_str + "'");
 
 		Captures captures;
 		ReadEnv env;
@@ -235,8 +216,8 @@ protected:
 		env.Out = &captures;
 		env.Warn = [this](const std::string& msg){ Log.Warn("{}", msg); };
 		std::string why;
-		for(const auto& [num, spec] : compiled.Groups)
-			if(!CaptureFieldValue(spec, Value(matches[num].str()), env, why))
+		for(size_t i = 0; i < matches.size(); ++i)
+			if(!CaptureFieldValue(compiled.Pattern->Fields[i], Value(std::move(matches[i])), env, why))
 				throw TranslationError("Failed to deserialise " + why);
 
 		auto resolution = ResolvePoint(captures, key, Log);
@@ -253,46 +234,14 @@ protected:
 private:
 	struct Compiled
 	{
-		std::regex Re;
-		//the group number, and the placeholder that it captures
-		std::vector<std::pair<size_t,FieldSpec>> Groups;
+		std::shared_ptr<const PlaceholderPattern> Pattern;
 	};
 
 	Compiled Build(const Pieces& pieces, bool escape)
 	{
 		Compiled compiled;
-		std::string regex_str;
-		std::set<std::string> seen;
-		size_t group_num = 1;
-		static const std::regex whitespace_regex(R"(\s+)");
-		for(const auto& piece : pieces)
-		{
-			if(!piece.Field)
-			{
-				//make whitespace optional, and interchangable with other whitespace
-				regex_str += std::regex_replace(escape ? EscapeRegexLiteral(piece.Literal) : piece.Literal, whitespace_regex, R"(\s*)");
-				continue;
-			}
-			const auto& spec = *piece.Field;
-			//<SENDERNAME> isn't applicable to consuming, and a placeholder that's repeated is only captured the first time
-			if(spec.Ref.Kind == FieldKind::SenderName || !seen.insert(spec.Key).second)
-				regex_str += "(?:.*?)";
-			else
-			{
-				regex_str += "(.*?)";
-				compiled.Groups.emplace_back(group_num++, spec);
-			}
-		}
-		regex_str = "^" + regex_str + "$";
-		Log.Debug("TemplateDeserialiser regex: '{}'", regex_str);
-		try
-		{
-			compiled.Re = std::regex(regex_str);
-		}
-		catch(const std::exception& e)
-		{
-			throw TranslationError("Failed to compile regex '" + regex_str + "' for a template: " + e.what());
-		}
+		compiled.Pattern = std::make_shared<PlaceholderPattern>(pieces, escape, true);
+		Log.Debug("TemplateDeserialiser regex: '{}'", compiled.Pattern->Regex);
 		return compiled;
 	}
 

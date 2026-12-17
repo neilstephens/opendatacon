@@ -251,7 +251,7 @@ TEST_CASE(SUITE("Wrapper functions in scripts"))
 		)lua"), TranslationEngine::Direction::Forward);
 		engine.Feed(MakeAnalog(4, 1.5), "me");
 		REQUIRE(engine.Wait(engine.Messages, 1));
-		CHECK(Str(engine.Messages[0].Value) == "4/Analog/1.500000/me/ex");
+		CHECK(Str(engine.Messages[0].Value) == "4/Analog/1.5/me/ex");
 	}
 	{
 		AsyncEngine engine(LuaSettings(R"lua(

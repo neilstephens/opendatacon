@@ -238,7 +238,7 @@ public:
 	//Runs work on the strand or the pool. Its argument is true if the translator has been shut down, when the work shouldn't do anything.
 	void Post(std::function<void (bool closed)> work);
 	void Close() { Closed = true; }
-	//Calls done once everything that was posted before the call is finished
+	//Calls done once nothing is pending, so inputs have to stop first: ones that keep arriving can postpone it indefinitely
 	void Drain(DoneCallback done);
 
 private:

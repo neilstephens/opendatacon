@@ -370,8 +370,8 @@ const Json::Value* BuiltInCodec(const std::string& name)
 		"birth" : { "Item" : { "name" : "<POINT:Name>", "alias" : "<POINT:Alias>", "datatype" : "<POINT:DataTypeId>",
 			"timestamp" : "<TIMESTAMP>", "properties" : { "$Ref" : "quality" }, "value" : { "$Ref" : "value" } } },
 		"data" : { "Item" : { "alias" : "<POINT:Alias>", "timestamp" : "<TIMESTAMP>", "properties" : { "$Ref" : "quality" }, "value" : { "$Ref" : "value" } } },
-		"death" : { "Envelope" : { "timestamp" : "<NOW>", "metrics" : [ { "name" : "bdSeq", "datatype" : 8, "long_value" : "<DYN:bdSeq>" } ] } },
-		"nbirth" : { "Envelope" : { "timestamp" : "<NOW>", "seq" : "<DYN:seq>", "metrics" : [ { "name" : "bdSeq", "datatype" : 8, "long_value" : "<DYN:bdSeq>" },
+		"death" : { "Envelope" : { "timestamp" : "<NOW>", "metrics" : [ { "name" : "bdSeq", "datatype" : 4, "long_value" : "<DYN:bdSeq>" } ] } },
+		"nbirth" : { "Envelope" : { "timestamp" : "<NOW>", "seq" : "<DYN:seq>", "metrics" : [ { "name" : "bdSeq", "datatype" : 4, "long_value" : "<DYN:bdSeq>" },
 			{ "name" : "Node Control/Rebirth", "datatype" : 11, "boolean_value" : false } ] } },
 		"ncmd" : { "Envelope" : { "timestamp" : "<NOW>", "metrics" : [ { "name" : "Node Control/Rebirth", "datatype" : 11, "boolean_value" : "<DYN:rebirth>" } ] } }
 	},

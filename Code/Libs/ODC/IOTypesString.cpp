@@ -70,14 +70,10 @@ template<> DBB PayloadFromString(const std::string& PayloadStr)
 }
 template<> double PayloadFromString(const std::string& PayloadStr)
 {
-	try
-	{
-		return std::stod(PayloadStr);
-	}
-	catch(const std::exception&)
-	{
+	double d;
+	if(!StringToDouble(PayloadStr, d, false))
 		throw std::invalid_argument("Payload string is not convertable to double: "+PayloadStr);
-	}
+	return d;
 }
 template<> uint32_t PayloadFromString(const std::string& PayloadStr)
 {

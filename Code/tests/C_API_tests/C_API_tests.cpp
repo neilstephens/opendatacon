@@ -975,7 +975,7 @@ TEST_CASE("C_API - translation")
 	auto msg = results.Messages[0];
 	CHECK(msg.Channel == "chan");
 	CHECK(msg.Key == "pt/Analog/2");
-	CHECK(msg.Value == "12.500000");
+	CHECK(msg.Value == "12.5");
 	CHECK(msg.Variant.empty());
 	CHECK(msg.Cookie == &cookie);
 

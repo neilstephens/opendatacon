@@ -297,14 +297,14 @@ TEST_CASE(SUITE("Engine - forward mapping"))
 	auto msg = engine.Serialise(mapped, "sender");
 	CHECK(msg.Channel == "x");
 	CHECK(Str(msg.Key) == "pointkey");
-	CHECK(Str(msg.Value) == "p:5=1.500000");
+	CHECK(Str(msg.Value) == "p:5=1.5");
 
 	auto unmapped = MakeAnalog(6, 2.5);
 	CHECK_FALSE(engine.IsMapped(unmapped, ""));
 	msg = engine.Serialise(unmapped, "sender");
 	CHECK(msg.Channel == "defchan");
 	CHECK(Str(msg.Key) == "defkey");
-	CHECK(Str(msg.Value) == "d:6=2.500000");
+	CHECK(Str(msg.Value) == "d:6=2.5");
 }
 
 TEST_CASE(SUITE("Engine - default codecs"))
@@ -427,7 +427,7 @@ TEST_CASE(SUITE("Engine - static key template, reverse lookup with hint"))
 
 	auto msg = engine.Serialise(MakeAnalog(2, 77.25), "");
 	CHECK(Str(msg.Key) == "site/Analog/2/t");
-	CHECK(Str(msg.Value) == "77.250000");
+	CHECK(Str(msg.Value) == "77.25");
 
 	bool matched = false;
 	auto event = engine.Deserialise("chan", msg.Key.data(), msg.Key.size(), msg.Value.data(), msg.Value.size(), &matched);
@@ -711,7 +711,7 @@ TEST_CASE(SUITE("Engine - point identified by a <POINT:> field"))
 
 	//round trip from the serialising side
 	auto out = engine.Serialise(MakeAnalog(7, 3.5, "ES1", 5), "");
-	CHECK(Str(out.Value) == R"({"Id":"ES1.Power","Val":3.500000,"TS":5})");
+	CHECK(Str(out.Value) == R"({"Id":"ES1.Power","Val":3.5,"TS":5})");
 	event = engine.Deserialise("c", nullptr, 0, out.Value.data(), out.Value.size());
 	REQUIRE(event);
 	CHECK(event->GetIndex() == 7);

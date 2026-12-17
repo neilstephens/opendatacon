@@ -32,6 +32,7 @@
 #include "../TranslationTestHelpers.h"
 #include <opendatacon/FieldModel.h>
 #include <catch.hpp>
+#include <clocale>
 #include <cmath>
 #include <limits>
 
@@ -172,6 +173,39 @@ TEST_CASE(SUITE("converting numbers"))
 	CHECK(Convert(std::string("x"), FieldType::Any) == Value(std::string("x")));
 }
 
+TEST_CASE(SUITE("numbers as text are the shortest that read back the same, in any locale"))
+{
+	ConvContext cc;
+	CHECK(ValueToText(0.1 + 0.2, cc) == "0.30000000000000004");
+	CHECK(ValueToText(1.0, cc) == "1");
+	CHECK(ValueToText(-123456789.125, cc) == "-123456789.125");
+	CHECK(ValueToText(0.1f, cc) == "0.1");
+	CHECK(ValueToText(int64_t(-5), cc) == "-5");
+	//(a small number isn't rounded to 0, as it was with 6 decimal places)
+	CHECK(ValueToText(1e-7, cc).find("e-07") != std::string::npos);
+
+	auto check_all = [&]
+			     {
+				     for(const double d : {0.1, 1.0 / 3.0, 1e-7, 123456789.123456789, -2.5e300, 2.2250738585072014e-308})
+					     CHECK(Convert(ValueToText(d, cc), FieldType::Double) == Value(d));
+			     };
+	check_all();
+	//(text in the subnormal range, below 2.2e-308, is out of range for the stream that reads it)
+	CHECK_FALSE(TryConvert(std::string("5e-324"), FieldType::Double).Ok());
+	//a locale where the decimal point is a comma, if the system has one
+	const std::string saved = setlocale(LC_NUMERIC, nullptr);
+	for(const char* name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8"})
+		if(setlocale(LC_NUMERIC, name))
+		{
+			INFO(name);
+			CHECK(ValueToText(2.5, cc) == "2.5");
+			check_all();
+			CHECK(Convert(std::string("2.5"), FieldType::Double) == Value(2.5));
+			break;
+		}
+	setlocale(LC_NUMERIC, saved.c_str());
+}
+
 TEST_CASE(SUITE("converting out of range numbers"))
 {
 	const Value big = uint64_t(std::numeric_limits<uint64_t>::max());
@@ -224,7 +258,7 @@ TEST_CASE(SUITE("converting booleans, text and bytes"))
 	CHECK(ValueToText(false, cc) == "0");
 	CHECK(ValueToText(int64_t(-3), cc) == "-3");
 	CHECK(ValueToText(uint64_t(3), cc) == "3");
-	CHECK(ValueToText(230.5, cc) == "230.500000"); //as std::to_string does it
+	CHECK(ValueToText(230.5, cc) == "230.5"); //the shortest text that reads back the same
 	CHECK(ValueToText(std::string("abc"), cc) == "abc");
 	CHECK(ValueToText(Value(), cc) == "");
 	CHECK(ValueToText(TimeValue{1700000000123}, cc) == "1700000000123");
@@ -319,7 +353,7 @@ TEST_CASE(SUITE("conversion: types"))
 	CHECK(IsAbsent(Write(integer, Value())));
 
 	auto text = Compile("Text", "{}");
-	CHECK(Write(text, 5.5) == Value(std::string("5.500000")));
+	CHECK(Write(text, 5.5) == Value(std::string("5.5")));
 	CHECK(Write(text, EnumValue{EnumValue::Kind::EventType, 3}) == Value(std::string("Analog")));
 
 	auto number = Compile("Number", "{}");

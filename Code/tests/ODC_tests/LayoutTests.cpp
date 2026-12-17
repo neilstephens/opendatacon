@@ -156,7 +156,7 @@ TEST_CASE(SUITE("JSON conversions"))
 	auto binary = MakeBinary(1, true);
 	CHECK(WriteJson(R"({"a": {"$Field": "<EVENTTYPE>", "$As": "Integer"}, "b": {"$Field": "<PAYLOAD>", "$As": "Number"}, "c": {"$Field": "<TIMESTAMP>", "$As": "DateTime"}})", binary) ==
 		R"({"a":1,"b":1,"c":"2023-11-14T22:13:20.123+00:00"})");
-	CHECK(WriteJson(R"({"a": {"$Field": "<PAYLOAD>", "$As": "Text"}})", MakeAnalog(1, 230.5)) == R"({"a":"230.500000"})");
+	CHECK(WriteJson(R"({"a": {"$Field": "<PAYLOAD>", "$As": "Text"}})", MakeAnalog(1, 230.5)) == R"({"a":"230.5"})");
 	CHECK(WriteJson(R"({"a": {"$Field": "<INDEX>", "$As": "Text"}})", MakeAnalog(12, 1)) == R"({"a":"12"})");
 	CHECK(WriteJson(R"({"a": {"$Field": "<PAYLOAD>", "$As": "Scale", "Factor": 0.5}})", MakeAnalog(1, 10)) == R"({"a":5.0})");
 	CHECK(WriteJson(R"({"a": {"$Field": "<TIMESTAMP>", "$As": "DateTime", "Zone": "America/New_York", "Format": "%FT%T%Ez"}})", MakeAnalog(1, 1, "", 1705320000123)) ==
@@ -191,6 +191,14 @@ TEST_CASE(SUITE("JSON Fields: conversions for a placeholder everywhere, and alia
 
 	//the codec's options are the defaults of a conversion
 	CHECK(WriteJson(R"({"t": "<TS_TEXT>"})", MakeAnalog(1, 1), R"("DateTimeOptions": {"Zone": "UTC", "Format": "%Y/%m/%d %T"}, )" + fields) == R"({"t":"2023/11/14 22:13:20.123"})");
+}
+
+TEST_CASE(SUITE("JSON Fields: a layout can change the range policy of an inherited conversion"))
+{
+	const std::string fields = R"("Fields": [{"$Field": "<PAYLOAD>", "$As": "Int32Bits", "$OnRangeError": "Clamp"}])";
+	//Clamp from Fields, and a layout that has Default instead (the default of an integer is 0)
+	CHECK(WriteJson(R"({"a": "<PAYLOAD>"})", MakeAnalog(1, 1e12), fields) == R"({"a":2147483647})");
+	CHECK(WriteJson(R"({"a": {"$Field": "<PAYLOAD>", "$OnRangeError": "Default"}})", MakeAnalog(1, 1e12), fields) == R"({"a":0})");
 }
 
 TEST_CASE(SUITE("JSON absent values"))
@@ -490,6 +498,29 @@ TEST_CASE(SUITE("JSON reading: text with placeholders is split"))
 	//text that doesn't fit
 	msg = R"({"id": "nodots", "v": 1.5})";
 	CHECK_FALSE(engine.Deserialise("ch", nullptr, 0, RawBytes(msg), msg.size()));
+}
+
+TEST_CASE(SUITE("JSON reading: the literals in text are text, not a regex, and a value can have line breaks"))
+{
+	TranslationSettings s;
+	s.Codecs["c"] = ParseJSON(JsonCodec(R"({"id": "(a.b)<POINT:Name>[x]", "v": "<PAYLOAD>"})"));
+	s.DefaultPayloadCodec = "c";
+	s.DefaultChannel = "ch";
+	auto ptm = ParsePTM(R"({"Analog": [{"Index": 1, "Name": "one"}, {"Index": 2, "Name": "two\nlines"}]})");
+	s.ClashDetection = KeyClashDetection::Dynamic;
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Reverse);
+	auto read = [&](const std::string& id)
+			{
+				std::string msg = R"({"id": ")" + id + R"(", "v": 1.5})";
+				return engine.Deserialise("ch", nullptr, 0, RawBytes(msg), msg.size());
+			};
+	REQUIRE(read("(a.b)one[x]"));
+	CHECK(read("(a.b)one[x]")->GetIndex() == 1);
+	CHECK_FALSE(read("(aXb)one[x]")); //the dot isn't a wildcard
+	CHECK_FALSE(read("a.bone[x]"));   //nor are the brackets groups
+	auto lines = read("(a.b)two\\nlines[x]");
+	REQUIRE(lines);
+	CHECK(lines->GetIndex() == 2);
 }
 
 TEST_CASE(SUITE("JSON reading: parts of a payload"))

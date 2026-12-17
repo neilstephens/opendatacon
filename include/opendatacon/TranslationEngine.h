@@ -124,7 +124,8 @@ public:
 	//An input failed: its message couldn't be read, or its event couldn't be written
 	using ErrorHandler = std::function<void (const std::string&)>;
 
-	//Set before feeding anything. The handlers can be called at any time, from any thread.
+	//The handlers can be called at any time, from any thread. They can be set at any time, but until they are an output is dropped (an error is only logged).
+	//	They can hold the last reference to the engine: it's then destroyed on an io thread, never inside a handler.
 	void SetOutputs(MessageHandler messages, EventHandler events, ErrorHandler errors);
 
 	//Forward
@@ -138,7 +139,8 @@ public:
 	//Asks translators that hold events back to emit them
 	void Flush();
 	//Flushes, then calls done once everything that was fed before the call has been processed and its outputs called (from any thread).
-	//	Use it when a port stops. Inputs fed after the call aren't waited for.
+	//	Use it when a port stops: stop the input first, then drain, then destroy the engine (destroying it drops what hasn't been processed).
+	//	It's done when nothing is pending, so inputs that keep arriving can keep postponing it.
 	void Drain(DoneCallback done);
 
 	//Reverse

@@ -26,6 +26,7 @@
 
 #include <opendatacon/util.h>
 #include <opendatacon/Platform.h>
+#include <spdlog/fmt/fmt.h>
 #include <regex>
 #include <utility>
 #include <iostream>
@@ -46,6 +47,27 @@ const std::size_t bcd_pack_size = 4;
 
 namespace odc
 {
+
+std::string NumberToString(double d)
+{
+	return fmt::format("{}", d);
+}
+std::string NumberToString(float f)
+{
+	return fmt::format("{}", f);
+}
+
+bool StringToDouble(const std::string& s, double& out, bool whole)
+{
+	std::istringstream is(s);
+	is.imbue(std::locale::classic());
+	double d;
+	if(!(is >> d) || (whole && !is.eof()))
+		return false;
+	out = d;
+	return true;
+}
+
 static std::string ConfigVersion = "None";
 std::string GetConfigVersion()
 {

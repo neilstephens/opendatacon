@@ -8,6 +8,10 @@
     * Warns at startup if the batch size could exceed the fragment size or `MaxControlsPerRequest`
   * Event translation ((de)serialisation) redesigned.
     * **Breaking: 1.12 translation configs need updating.**
+    * Output that differs from 1.12, for the same config idea:
+      * A number as text is the shortest text that reads back the same (`230.5`, not `230.500000`), whatever the locale. That includes `EventInfo::GetPayloadString()`, so an analog payload reads the same in logs and UIs
+      * Text that a template matches can have line breaks in it where a placeholder is
+      * Sparkplug B `bdSeq` is an `Int64` (datatype 4), as the 3.0 spec says, not a `UInt64`
     * See the TLDR at the top of `Code/Libs/ODC/TranslationConfig.md`
     * Named codecs
     * Codec types: `Template`, `JSON` (new), `CBOR`, `Protobuf` (new), `Lua` and `Literal`

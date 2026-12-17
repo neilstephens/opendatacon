@@ -28,6 +28,7 @@
 #include <opendatacon/TranslationEngine.h>
 #include <opendatacon/Layout.h>
 #include <cstdio>
+#include <atomic>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -302,9 +303,15 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 
 	const TranslationSettings settings;
 	LogHelpers Log;
-	MessageHandler OnMessage;
-	EventHandler OnEvents;
-	ErrorHandler OnError;
+	//The outputs can be set at any time, while a codec (a Lua timer, say) is emitting, so they're swapped as a whole and a copy is taken to call
+	struct Outputs
+	{
+		MessageHandler OnMessage;
+		EventHandler OnEvents;
+		ErrorHandler OnError;
+	};
+	std::shared_ptr<const Outputs> GetOutputs() const { return std::atomic_load(&CurrentOutputs); }
+	std::shared_ptr<const Outputs> CurrentOutputs;
 
 	ForwardPoint DefaultPoint;
 	std::map<TranslationID,ForwardPoint> Forward;
@@ -462,8 +469,8 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 			{
 				if(auto self = weak.lock())
 				{
-					if(self->OnEvents)
-						self->OnEvents(std::move(e));
+					if(auto out = self->GetOutputs(); out && out->OnEvents)
+						out->OnEvents(std::move(e));
 					LetGo(std::move(self));
 				}
 			},
@@ -483,8 +490,8 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 
 	void EmitError(const std::string& err) const
 	{
-		if(OnError)
-			OnError(err);
+		if(auto out = GetOutputs(); out && out->OnError)
+			out->OnError(err);
 		else
 			Log.Error("{}", err);
 	}
@@ -516,8 +523,8 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		msg.Value = std::move(m.Payload);
 		msg.Variant = std::move(m.Variant);
 		msg.Cookie = std::move(m.Cookie);
-		if(OnMessage)
-			OnMessage(std::move(msg));
+		if(auto out = GetOutputs(); out && out->OnMessage)
+			out->OnMessage(std::move(msg));
 	}
 
 	/********************** forward **************************/
@@ -820,9 +827,11 @@ std::unique_ptr<TranslationEngine> TranslationEngine::Create(const TranslationSe
 
 void TranslationEngine::SetOutputs(MessageHandler messages, EventHandler events, ErrorHandler errors)
 {
-	pImpl->OnMessage = std::move(messages);
-	pImpl->OnEvents = std::move(events);
-	pImpl->OnError = std::move(errors);
+	auto outputs = std::make_shared<Impl::Outputs>();
+	outputs->OnMessage = std::move(messages);
+	outputs->OnEvents = std::move(events);
+	outputs->OnError = std::move(errors);
+	std::atomic_store(&pImpl->CurrentOutputs, std::shared_ptr<const Impl::Outputs>(std::move(outputs)));
 }
 
 static TranslationID MakeTID(const TranslationSettings& settings, const std::shared_ptr<const EventInfo>& event, const std::string& SenderName)

@@ -340,6 +340,22 @@ TEST_CASE(SUITE("Sparkplug B: the node's messages have no events, only an envelo
 	}
 }
 
+TEST_CASE(SUITE("Sparkplug B: bdSeq is an Int64 (datatype 4), as the specification has it"))
+{
+	auto settings = SparkplugSettings();
+	settings.ClashDetection = KeyClashDetection::Dynamic;
+	TestEngine engine(settings, ParsePTM(SPB_POINTS), TranslationEngine::Direction::Both);
+	for(const char* variant : {"death", "nbirth"})
+	{
+		INFO(variant);
+		auto message = engine.Serialise(MakeAnalog(0, 1.0), "", variant, {
+			{"seq", Value(int64_t(0))}, {"bdSeq", Value(int64_t(7))}
+		});
+		//the datatype (field 4) is 4, then the long_value (field 11) is 7
+		CHECK(Str(message.Value).find(std::string("bdSeq") + std::string("\x20\x04\x58\x07", 4)) != std::string::npos);
+	}
+}
+
 TEST_CASE(SUITE("A fragment that refers to itself is an error, not a crash"))
 {
 	CHECK_THROWS_WITH(SerialiserHarness(Codec(R"("Fragments": {"a": {"$Ref": "a"}}, "Item": {"point": {"$Ref": "a"}})").toStyledString()),

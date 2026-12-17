@@ -31,6 +31,8 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <regex>
+#include <set>
 
 namespace odc
 {
@@ -141,21 +143,26 @@ FieldSpec BuildSpec(const Json::Value& obj, const FieldRef& ref, const std::stri
 		spec.Absent = ParseIfAbsent(obj["$IfAbsent"]);
 	if(obj.isMember("$As"))
 	{
-		const auto conversion_name = obj["$As"].asString();
-		auto type = ConversionRegistry::Find(conversion_name);
-		if(!type)
-			throw TranslationError("Unknown conversion '" + conversion_name + "' for " + ref.Text());
-		ConversionSpec cs;
-		cs.Options = Json::Value(Json::objectValue);
+		spec.ConversionName = obj["$As"].asString();
+		spec.ConversionOptions = Json::Value(Json::objectValue);
 		for(const auto& m : obj.getMemberNames())
 			if(m.empty() || m[0] != '$')
-				cs.Options[m] = obj[m];
+				spec.ConversionOptions[m] = obj[m];
+	}
+	//(an inherited conversion is made again for a policy of its own)
+	if(obj.isMember("$As") || (obj.isMember("$OnRangeError") && spec.Conversion))
+	{
+		auto type = ConversionRegistry::Find(spec.ConversionName);
+		if(!type)
+			throw TranslationError("Unknown conversion '" + spec.ConversionName + "' for " + ref.Text());
+		ConversionSpec cs;
+		cs.Options = spec.ConversionOptions;
 		cs.Policy = spec.Policy;
 		cs.Context = common.Conversion;
 		std::string error;
 		spec.Conversion = type->Compile(cs, error);
 		if(!spec.Conversion)
-			throw TranslationError("The " + conversion_name + " conversion for " + ref.Text() + ": " + error);
+			throw TranslationError("The " + spec.ConversionName + " conversion for " + ref.Text() + ": " + error);
 	}
 	return spec;
 }
@@ -439,6 +446,8 @@ private:
 			}
 		}
 		node->Pieces = std::move(pieces);
+		if(Reading)
+			node->Pattern = std::make_shared<PlaceholderPattern>(node->Pieces, true, false);
 		return node;
 	}
 
@@ -1061,34 +1070,67 @@ Value ScalarOf(const Data* d)
 	return {};
 }
 
-bool MatchPieces(const std::vector<LayoutNode::Piece>& pieces, size_t i, const std::string& text, size_t pos, std::vector<std::string>& captured)
-{
-	if(i == pieces.size())
-		return pos == text.size();
-	const auto& piece = pieces[i];
-	if(!piece.Field)
-	{
-		if(text.compare(pos, piece.Literal.size(), piece.Literal) != 0)
-			return false;
-		return MatchPieces(pieces, i+1, text, pos + piece.Literal.size(), captured);
-	}
-	if(i+1 == pieces.size())
-	{
-		captured.push_back(text.substr(pos));
-		return true;
-	}
-	//the next piece is a literal (two fields in a row can't be read), and the shortest match wins
-	const auto& next = pieces[i+1].Literal;
-	for(auto at = text.find(next, pos); at != std::string::npos; at = text.find(next, at+1))
-	{
-		captured.push_back(text.substr(pos, at-pos));
-		if(MatchPieces(pieces, i+2, text, at + next.size(), captured))
-			return true;
-		captured.pop_back();
-	}
-	return false;
 }
 
+/*********************************************************************/
+/*  Text with fields in it                                           */
+/*********************************************************************/
+
+namespace
+{
+std::string EscapeRegexLiteral(const std::string& lit)
+{
+	static const char metacharacters[] = R"(\.^$+()[]{}|?*)";
+	std::string ret;
+	for(const auto& ch : lit)
+	{
+		if(std::strchr(metacharacters, ch))
+			ret.push_back('\\');
+		ret.push_back(ch);
+	}
+	return ret;
+}
+}
+
+PlaceholderPattern::PlaceholderPattern(const std::vector<LayoutNode::Piece>& pieces, bool escape, bool looseWhitespace)
+{
+	static const std::regex whitespace_regex(R"(\s+)");
+	std::set<std::string> seen;
+	for(const auto& piece : pieces)
+	{
+		if(!piece.Field)
+		{
+			const auto literal = escape ? EscapeRegexLiteral(piece.Literal) : piece.Literal;
+			Regex += looseWhitespace ? std::regex_replace(literal, whitespace_regex, R"(\s*)") : literal;
+		}
+		else if(piece.Field->Ref.Kind == FieldKind::SenderName || !seen.insert(piece.Field->Key).second)
+			Regex += R"((?:[\s\S]*?))";
+		else
+		{
+			Regex += R"(([\s\S]*?))";
+			Fields.push_back(*piece.Field);
+		}
+	}
+	Regex = "^" + Regex + "$";
+	try
+	{
+		Re = std::regex(Regex);
+	}
+	catch(const std::exception& e)
+	{
+		throw TranslationError("Failed to compile regex '" + Regex + "' for text with fields in it: " + e.what());
+	}
+}
+
+bool PlaceholderPattern::Match(const std::string& text, std::vector<std::string>& captured) const
+{
+	std::smatch matches;
+	if(!std::regex_search(text, matches, Re))
+		return false;
+	if(matches.size() != Fields.size() + 1)
+		throw TranslationError("Wrong number of group matches in '" + text + "': the regex '" + Regex + "' has groups of its own");
+	captured.assign(matches.begin() + 1, matches.end());
+	return true;
 }
 
 bool ReadLayout(const LayoutNode& node, const Data* data, ReadEnv& env, std::string& why)
@@ -1132,14 +1174,13 @@ bool ReadLayout(const LayoutNode& node, const Data* data, ReadEnv& env, std::str
 			}
 			auto text = ValueToText(v, env.Common->Conversion);
 			std::vector<std::string> captured;
-			if(!MatchPieces(node.Pieces, 0, text, 0, captured))
+			if(!node.Pattern->Match(text, captured))
 			{
 				why = "'" + text + "' doesn't match the layout's text";
 				return false;
 			}
-			size_t n = 0;
-			for(const auto& piece : node.Pieces)
-				if(piece.Field && !CaptureFieldValue(*piece.Field, Value(captured[n++]), env, why))
+			for(size_t n = 0; n < captured.size(); ++n)
+				if(!CaptureFieldValue(node.Pattern->Fields[n], Value(std::move(captured[n])), env, why))
 					return false;
 			return true;
 		}

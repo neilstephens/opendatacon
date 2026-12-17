@@ -17,14 +17,14 @@ Most of the high-severity findings are fixed below. The open items are design qu
 
 ## Top open items (recommended before release)
 
-1. **`Drain` can wait indefinitely under steady input on the io pool** (`Translation.cpp` `PostedWork::Drain`). It fires when the pending count reaches 0, so new input keeps postponing it. That contradicts "inputs fed later aren't waited for". Fix: use a ticket per post, and fire the waiter once all tickets up to the drain's have finished.
-2. **"No output after the engine's gone" isn't guaranteed** (`~TranslationEngine`). A pool thread already in `FeedNow` can still call the outputs, which usually capture the port's `this`. `SetOutputs` also races with readers. Fix: guard the output functions with a mutex and clear them in the destructor (as the C API wrapper already does), or document "drain, then destroy".
+1. **(Documented.) `Drain` waits for nothing to be pending**, so input that keeps arriving can postpone it. That's by design: stop the input, drain, then destroy. The headers, the guide and the Lua README say so.
+2. **(Fixed, with an atomic shared pointer.) Outputs and the engine's lifetime.** The ports, the C API and the Lua object already call outputs through weak references. The engine now swaps its outputs as a whole (`std::atomic_load`/`atomic_store`), so `SetOutputs` is safe at any time, and an output that holds the last reference to the engine hands it to an io thread, so it's never destroyed inside its own output (that deadlocked a Lua translator).
 3. **(Fixed: now one list per layout, switch-only fields left out.) The default point identity merged every variant's `<POINT:>` fields into one list** (`Layout.cpp` ~385, `StructuredCodecs.cpp` ~372). A Sparkplug-like `data` message (alias only) can't resolve when `birth` adds `Name`. The built-in Sparkplug codec avoids this only because it sets `PointIdentities` explicitly. This needs a decision: one identity per variant, or one list per variant.
-4. **A `$OnRangeError` override on a field that inherits from `Fields` is silently ignored** (`Layout.cpp` `BuildSpec`). The conversion was compiled with the old policy. Fix: recompile it, or reject the override.
-5. **Number ↔ text depends on the locale and loses precision** (`FieldModel.cpp` `ValueToText` with `std::to_string(double)`, and `ParseInt`/`ParseDouble` with `strtod`). Use `std::to_chars`/`from_chars` (or `fmt`), keeping `%f` only where 1.12 output has to stay byte for byte (`<PAYLOAD>` in templates).
-6. **Kafka consumer state has several owners** (the strand, the poll timer and the codec threads). The worst races are fixed below. A single owner (everything on the strand) plus an Up/Down session counter would close the rest. For example, `FedOffsets` can be repopulated by a poll that was in flight during `PortDown`.
-7. **Sparkplug `bdSeq` datatype:** the built-in codec writes `datatype: 8` (UInt64). Sparkplug 3.0's normative statements say Int64 (4), although an example in chapter 6 shows UInt64. Check the spec, and change it if Int64 is right (`Translation.cpp`, the `nbirth` and `death` variants).
-8. **Template deserialisation uses `std::regex`**, which is recursive on libstdc++ (stack overflow on payloads of several KB) and slow on MSVC. `MatchPieces` already does the same matching without regex; use it when `RegexEscapeTemplates` is true. It needs whitespace tolerance added.
+4. **(Fixed.) A `$OnRangeError` override on a field that inherits from `Fields`** now makes the conversion again with the new policy (the field keeps its conversion name and options). Test added.
+5. **(Fixed.) Number ↔ text:** text is the shortest that reads back the same (`fmt`), and parsing is in the C locale (`strtod_l`). `EventInfo::GetPayloadString()` uses the same helper (`NumberToString`) for the analog types, so the text is the same everywhere (translation, logs, UIs): expect `230.5` where 1.12 had `230.500000`.
+6. **(Fixed.) Kafka consumer state** is owned by the state strand: polling, `PortUp`/`PortDown` and the offsets all run there, and the consumer's rebalance callback only gets a weak reference to it. The mutex and the atomic shared pointer are gone.
+7. **(Fixed.) Sparkplug `bdSeq`** is an `Int64` (datatype 4): the 3.0 specification says so in `tck-id-message-flow-edge-node-birth-publish-nbirth-payload-bdSeq` and the NDEATH requirement, and in its examples.
+8. **(Done, differently.) Regex matching:** regex stays (production builds use libc++). The hand-written `MatchPieces` is gone: Template and Text layouts share one `PlaceholderPattern` that builds the regex from the pieces.
 
 ## Findings by area
 
@@ -38,13 +38,13 @@ Severity: **H**igh, **M**edium, **L**ow. "Fixed" means fixed in this review.
 | H | `<ITEMS>` in an Item layout dereferenced null when written | **Fixed**: `<ITEMS>`/`<ITEMCOUNT>` outside an envelope is a config error. Test added. |
 | H | `Feed`/`FeedBatch` on a `Reverse`-only engine dereferenced null | **Fixed**: an error to the output, and `done(false)`. Test added. |
 | M | `Range` with `Increment: 0` looped forever; `Stop` at the largest index wrapped (pre-existing in 1.12) | **Fixed**: 0 is skipped with an error, and the loop is counted. Test added. |
-| M | `Drain` waits for the count to reach 0 (open item 1) | Open |
-| M | Outputs can be called during/after engine destruction (open item 2) | Open |
+| M | `Drain` waits for the count to reach 0 (open item 1) | **Documented** (stop the input first) |
+| M | Outputs can be called during/after engine destruction (open item 2) | **Fixed** |
 | M | Envelope-only variants still evaluate the Item layout; an `Envelope` with no `Item` is rejected; `LayoutHasItems` walks the tree for each message | **Fixed**: `EnvelopeHasItems` is computed once for each layout set |
 | M | Default identity across variants (open item 3) | Open: needs a decision |
-| M | `$OnRangeError` override ignored (open item 4) | Open |
-| M | Locale and precision in number text (open item 5) | Open |
-| M | Regex template matching (open item 8) | Open |
+| M | `$OnRangeError` override ignored (open item 4) | **Fixed** |
+| M | Locale and precision in number text (open item 5) | **Fixed** |
+| M | Regex template matching (open item 8) | **Done**: one regex path for Template and Text layouts |
 | L | `Scale` read multiplied by `1/Factor` (rounding: `3 * (1/10)` isn't `0.3`) | **Fixed** |
 | L | `Float32` clamp cast an out-of-range double to float (undefined behaviour) | **Fixed** |
 | L | A key with `<DYN:>` in a batch didn't see the envelope's values | **Fixed** |

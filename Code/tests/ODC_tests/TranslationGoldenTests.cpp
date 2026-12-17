@@ -105,7 +105,7 @@ TEST_CASE(SUITE("default template output"))
 		"\t\"DateTime\": \"2023-11-14T22:13:20.123+00:00\",\n"
 		"\t\"Quality\": \"|ONLINE|\",\n"
 		"\t\"NumericQuality\": 1,\n"
-		"\t\"Payload\": 230.500000,\n"
+		"\t\"Payload\": 230.5,\n"
 		"\t\"SourcePort\": \"SrcPort\",\n"
 		"\t\"SenderName\": \"Sender\"\n"
 		"}\n");
@@ -215,7 +215,7 @@ TEST_CASE(SUITE("template payload text for each kind of payload"))
 
 	auto aod = Make(EventType::AnalogOutputDouble64);
 	aod->SetPayload<EventType::AnalogOutputDouble64>(AOD{2.5, CommandStatus::SUCCESS});
-	CHECK(Text(aod) == "2.500000"); //(nor is it here)
+	CHECK(Text(aod) == "2.5"); //(nor is it here)
 
 	auto quality = Make(EventType::AnalogQuality);
 	quality->SetPayload<EventType::AnalogQuality>(QualityFlags::ONLINE | QualityFlags::RESTART);
@@ -506,11 +506,11 @@ TEST_CASE(SUITE("layered point map producer output"))
 
 	//analog values have 6 decimal places
 	msg = engine.Serialise(MakeAnalog(50, 230.5), "Sender");
-	CHECK(Str(msg.Value) == R"({"Id":"SITE1.SWITCH1.Current","Index":50,"Value":230.500000,"Quality":1,"Time":"2023-11-14T22:13:20.123Z"})");
+	CHECK(Str(msg.Value) == R"({"Id":"SITE1.SWITCH1.Current","Index":50,"Value":230.5,"Quality":1,"Time":"2023-11-14T22:13:20.123Z"})");
 
 	//points in a block have the Device of the unit
 	msg = engine.Serialise(MakeAnalog(1001, -3.25), "Sender");
-	CHECK(Str(msg.Value) == R"({"Id":"SITE1.UNIT1.Voltage","Index":1001,"Value":-3.250000,"Quality":1,"Time":"2023-11-14T22:13:20.123Z"})");
+	CHECK(Str(msg.Value) == R"({"Id":"SITE1.UNIT1.Voltage","Index":1001,"Value":-3.25,"Quality":1,"Time":"2023-11-14T22:13:20.123Z"})");
 
 	//BlockUnknownPoints is a KafkaPort option that uses IsMapped()
 	CHECK(engine.IsMapped(MakeBinary(10, true), "Sender"));
@@ -521,7 +521,7 @@ TEST_CASE(SUITE("layered point map producer output"))
 
 	//Known behaviour: without BlockUnknownPoints, an unmapped event is still serialised, with the placeholders left in
 	msg = engine.Serialise(MakeAnalog(1100, 1), "Sender");
-	CHECK(Str(msg.Value) == R"({"Id":"<POINT:Site>.<POINT:Device>.<POINT:Name>","Index":1100,"Value":1.000000,"Quality":1,"Time":"2023-11-14T22:13:20.123Z"})");
+	CHECK(Str(msg.Value) == R"({"Id":"<POINT:Site>.<POINT:Device>.<POINT:Name>","Index":1100,"Value":1,"Quality":1,"Time":"2023-11-14T22:13:20.123Z"})");
 }
 
 /*********************************************************************/
@@ -575,7 +575,7 @@ TEST_CASE(SUITE("Route-By-Id: points with the same type and index split by Sourc
 	//producing: the SourcePort of the event is part of the point's identity
 	auto msg = engine.Serialise(MakeAnalog(0, 101, "ES00000002"), "Whatever");
 	CHECK(msg.Channel == "battery-setpoints");
-	CHECK(Str(msg.Value) == R"({"Id":"ES00000002.BatterySetPoint","Val":101.000000})");
+	CHECK(Str(msg.Value) == R"({"Id":"ES00000002.BatterySetPoint","Val":101})");
 }
 
 TEST_CASE(SUITE("Route-By-Id: a consumer for each id ignores the other's messages"))

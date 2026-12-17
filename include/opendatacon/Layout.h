@@ -31,6 +31,7 @@
 #define ODC_LAYOUT_H
 
 #include <opendatacon/Translation.h>
+#include <regex>
 
 namespace odc
 {
@@ -77,6 +78,9 @@ struct FieldSpec
 	//what's written in the layout, to find it in the codec's Fields, and in messages
 	std::string Key;
 	std::shared_ptr<const ICompiledConversion> Conversion;
+	//what Conversion was made from, to make it again if a layout changes the policy
+	std::string ConversionName;
+	Json::Value ConversionOptions;
 	OnRangeError Policy = OnRangeError::Error;
 	IfAbsent Absent;
 };
@@ -106,6 +110,7 @@ struct CodecCommon
 
 struct LayoutNode;
 using NodePtr = std::shared_ptr<const LayoutNode>;
+struct PlaceholderPattern;
 
 struct LayoutNode
 {
@@ -125,6 +130,8 @@ struct LayoutNode
 	FieldSpec SwitchOn;
 	std::map<std::string,NodePtr> Cases;
 	NodePtr Default;
+	//Text, when reading: finds the fields in the text
+	std::shared_ptr<const PlaceholderPattern> Pattern;
 };
 
 //The layouts of a codec: the base, and each variant's (a variant that doesn't have one uses the base's)
@@ -191,6 +198,24 @@ bool CaptureFieldValue(const FieldSpec& spec, const Value& raw, ReadEnv& env, st
 
 //Splits text into literal pieces and the placeholders (and aliases) that it has
 std::vector<LayoutNode::Piece> ScanPieces(const std::string& text, const CodecCommon& common);
+
+//Reads text made of literals and fields (what a Text layout and a Template are) with a regex, in which a field is the shortest text between the literals.
+//	escape: the literals are text. If not, they're regex (as a Template can have it).
+//	looseWhitespace: whitespace in a literal matches any whitespace, or none.
+//	A placeholder that's repeated is only captured the first time, and <SENDERNAME> isn't captured (it's not in a message).
+struct PlaceholderPattern
+{
+	//Throws TranslationError if the regex is bad
+	PlaceholderPattern(const std::vector<LayoutNode::Piece>& pieces, bool escape, bool looseWhitespace);
+	//The text of what each of Fields captured, in order. False if the text doesn't match.
+	bool Match(const std::string& text, std::vector<std::string>& captured) const;
+
+	//the field that each capture is for
+	std::vector<FieldSpec> Fields;
+	std::string Regex;
+private:
+	std::regex Re;
+};
 
 //Matches a layout against a message. Fills in the captures. Returns whether it matches.
 bool ReadLayout(const LayoutNode& node, const Data* data, ReadEnv& env, std::string& why);

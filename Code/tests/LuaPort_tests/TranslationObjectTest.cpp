@@ -84,7 +84,7 @@ end
 	h.Enable();
 	CHECK(h.Expect("channels") == "chan,other");
 	CHECK(h.Expect("mapped") == "true,false");
-	CHECK(h.Expect("message") == "chan|pt/Analog/2|12.500000||cookie1");
+	CHECK(h.Expect("message") == "chan|pt/Analog/2|12.5||cookie1");
 	CHECK(h.Expect("events") == "1,true,2,12.5,true,back");
 	//no callback is made from inside the call that caused it
 	CHECK(h.Expect("order") == "after_feed,message,events");

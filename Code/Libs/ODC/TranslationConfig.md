@@ -517,7 +517,7 @@ Reading runs the same way back: the field's value in the message is converted ba
 
 A library can add conversions, for an encoding that the built-in ones can't describe (a packed opcode, for example). Conversions are global, like codec types: one that a library adds can be used by any port's codecs (the MQTT and Kafka ports can share one for a control schema), and its library is loaded when a config first names it. A name that's already taken is an error when the second library loads, so names that aren't built in should have a prefix (`Acme.Opcode`). Every conversion's options and types are checked when the config is loaded.
 
-Fixed decimal places and other number formatting aren't there yet.
+A number that's written as text (in a template, or a `Text` conversion) is the shortest text that reads back as the same number, whatever the locale: `230.5`, not 1.12's `230.500000` (the same as the payload text anywhere else), and a very small or large value is in exponent form (`1e-07`). Reading text as a number is also the same in any locale (the decimal point is always `.`). Fixed decimal places and other number formatting aren't there yet.
 
 ### `Map`
 
@@ -673,7 +673,7 @@ deserialiser->Feed(payload, key_context);
 
 * `Feed` is a post: it returns at once, and the output is called later, from another thread. A codec that doesn't hold state (every type here except `Lua`) runs its inputs on a strand of its own, so its outputs are in the order of its inputs; with `"PublishSequenceGuarantee" : false` (a port or a codec option) they run in parallel on the io pool, and the order isn't kept. A stateful codec (`Lua`) always keeps the order, and ignores the option.
 * An input is copied when it's fed: the caller's buffer is only good for the call.
-* `Drain(done)` (on a translator and on the engine) flushes, and calls `done` once everything fed before has been processed and its outputs called. A port uses it when it stops.
+* `Drain(done)` (on a translator and on the engine) flushes, and calls `done` once everything fed has been processed and its outputs called. A port uses it when it stops: stop the input first, then drain, then destroy the engine. `done` is called when nothing is pending, so input that keeps arriving can postpone it indefinitely.
 * Inputs are owned by the translator once given (they may be used later on another thread).
 * An output is never called after the translator has been shut down.
 * The order of the messages from one translator is kept. Between translators it isn't: two points with different codecs can have their messages in a different order from the events.
@@ -715,7 +715,7 @@ Sparkplug B is protobuf with a session on top (birth and death messages, sequenc
 					"timestamp" : "<TIMESTAMP>", "properties" : { "$Ref" : "quality" }, "value" : { "$Ref" : "value" } } },
 				"data"  : { "Item" : { "alias" : "<POINT:Alias>", "timestamp" : "<TIMESTAMP>",
 					"properties" : { "$Ref" : "quality" }, "value" : { "$Ref" : "value" } } },
-				"death" : { "Envelope" : { "timestamp" : "<NOW>", "metrics" : [ { "name" : "bdSeq", "datatype" : 8, "long_value" : "<DYN:bdSeq>" } ] } }
+				"death" : { "Envelope" : { "timestamp" : "<NOW>", "metrics" : [ { "name" : "bdSeq", "datatype" : 4, "long_value" : "<DYN:bdSeq>" } ] } }
 			},
 			"PointIdentities" : [ ["Alias"], ["Name"] ]
 		},
@@ -1266,7 +1266,7 @@ Both of the first two write the same text as before (`2023-11-14T22:13:20.123Z`)
 
 A tool that generates the per-port overrides (a topic and a PTM) doesn't need to change. (That the PTM is layered, with a shared base and per-port overrides, doesn't change either.)
 
-**The same, as `JSON`** (the messages differ: `Value` for a binary is `true`/`false` unless `$As` says otherwise, an analog is `230.5` and not `230.500000`, there's no extra spacing, and text is escaped):
+**The same, as `JSON`** (the messages differ: `Value` for a binary is `true`/`false` unless `$As` says otherwise, there's no extra spacing, and text is escaped):
 
 ```json
 "Codecs" :

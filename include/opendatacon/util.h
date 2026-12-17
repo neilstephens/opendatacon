@@ -94,6 +94,13 @@ std::chrono::system_clock::time_point fs_to_sys_time_point(const std::filesystem
 std::filesystem::file_time_type sys_to_fs_time_point(const std::chrono::system_clock::time_point& systime);
 
 std::string buf2hex(const uint8_t *data, size_t size);
+
+//The shortest text that reads back as the same number (230.5, not 230.500000), whatever the locale
+std::string NumberToString(double d);
+std::string NumberToString(float f);
+//Reads a number from the start of s (after any whitespace), always in the C locale (the decimal point is '.'), whatever the locale of the process.
+//	whole: it's an error if there's anything after the number. False if there's no number, or it's out of range.
+bool StringToDouble(const std::string& s, double& out, bool whole);
 std::vector<uint8_t> hex2buf(const std::string& hexStr);
 
 uint16_t crc_ccitt(const uint8_t* const data, const size_t length, uint16_t crc = 0xFFFF, const uint16_t poly = 0x1021);

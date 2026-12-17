@@ -239,14 +239,7 @@ bool ParseUInt(const std::string& s, uint64_t& out)
 }
 bool ParseDouble(const std::string& s, double& out)
 {
-	if(s.empty())
-		return false;
-	char* end = nullptr;
-	auto v = std::strtod(s.c_str(), &end);
-	if(*end != '\0')
-		return false;
-	out = v;
-	return true;
+	return !s.empty() && StringToDouble(s, out, true);
 }
 
 //A number from a value
@@ -446,6 +439,8 @@ std::string ValueToText(const Value& v, const ConvContext& cc)
 				return EnumName(x);
 			else if constexpr (std::is_same_v<T,TimeValue>)
 				return std::to_string(x.Ms);
+			else if constexpr (std::is_floating_point_v<T>)
+				return NumberToString(x);
 			else
 				return std::to_string(x);
 		}, v);

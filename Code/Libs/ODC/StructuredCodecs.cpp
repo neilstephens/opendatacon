@@ -42,17 +42,13 @@ namespace odc
 namespace
 {
 
-//the shortest text that reads back as the same float
+//the double that has the shortest text that reads back as the same float (0.1f is 0.1)
 double ShortestFloat(float f)
 {
-	char buf[40];
-	for(int precision = 1; precision <= 9; ++precision)
-	{
-		std::snprintf(buf, sizeof(buf), "%.*g", precision, static_cast<double>(f));
-		if(std::strtof(buf, nullptr) == f)
-			break;
-	}
-	return std::strtod(buf, nullptr);
+	double d = f;
+	if(std::isfinite(f))
+		StringToDouble(NumberToString(f), d, true);
+	return d;
 }
 
 void EmitScalar(jsoncons::json_visitor& out, const Value& v, const ConvContext& cc, bool bytes_as_text)
