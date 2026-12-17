@@ -30,6 +30,7 @@
  *  The engine's outputs come from any thread: they hop to the Lua strand, so a callback is never made from inside the call that caused it.
  */
 #include "TranslationObject.h"
+#include "LuaHelpers.h"
 #include "IOTypeWrappers.h"
 #include "NetCommon.h"
 #include "TranslationWrappers.h"
@@ -98,9 +99,7 @@ bool LuaToJson(lua_State* L, int idx, Json::Value& out, std::string& why, int de
 		++count;
 		if(lua_type(L,-2) == LUA_TSTRING)
 			seq = false;
-		else if(lua_isinteger(L,-2) && lua_tointeger(L,-2) >= 1 && lua_tointeger(L,-2) <= n)
-			;
-		else
+		else if(!(lua_isinteger(L,-2) && lua_tointeger(L,-2) >= 1 && lua_tointeger(L,-2) <= n))
 		{
 			lua_pop(L,2);
 			why = "a table has a key that isn't a string or a list index";
@@ -313,7 +312,7 @@ public:
 		try
 		{
 			if(!engine->FeedPayload(channel,has_key ? reinterpret_cast<const uint8_t*>(key.data()) : nullptr,key.size(),
-				reinterpret_cast<const uint8_t*>(value.data()),value.size(),variant,nullptr,cookie))
+				reinterpret_cast<const uint8_t*>(value.data()),value.size(),variant,cookie))
 			{
 				lua_pushboolean(L,false);
 				lua_pushstring(L,"no_match");
@@ -526,7 +525,7 @@ private:
 		}
 		lua_pushvalue(L,top+1);
 		const int nargs = 1 + push(L);
-		if(lua_pcall(L,nargs,0,0) != LUA_OK)
+		if(PCallTraceback(L,nargs,0) != LUA_OK)
 		{
 			std::string err = lua_isstring(L,-1) ? lua_tostring(L,-1) : "(error object is not a string)";
 			LogMsg(port.logname,spdlog::level::err,port.name,std::string("Error calling Translation on_")+event+" callback: "+err);
@@ -605,7 +604,7 @@ private:
 		if(handle_ref != LUA_NOREF)
 		{
 			lua_rawgeti(L,LUA_REGISTRYINDEX,handle_ref);
-			if(lua_pcall(L,1,0,0) != LUA_OK)
+			if(PCallTraceback(L,1,0) != LUA_OK)
 				LogMsg(port.logname,spdlog::level::err,port.name,std::string("Error calling Translation drain callback: ")+(lua_isstring(L,-1) ? lua_tostring(L,-1) : "(error object is not a string)"));
 		}
 		lua_settop(L,top);

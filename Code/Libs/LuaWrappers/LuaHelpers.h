@@ -18,13 +18,13 @@
  *	limitations under the License.
  */
 /*
- * RawField.h
+ * LuaHelpers.h
  *
  *  Author: Neil Stephens
  */
 
-#ifndef RAWFIELD_H
-#define RAWFIELD_H
+#ifndef LUAHELPERS_H
+#define LUAHELPERS_H
 
 #include <Lua/CLua.h>
 
@@ -37,4 +37,20 @@ inline int GetFieldRaw(lua_State* const L, int idx, const char* key)
 	return lua_rawget(L,idx);
 }
 
-#endif // RAWFIELD_H
+//Like lua_pcall(), but a message that's an error has the traceback of the script in it. The function and its arguments are on the stack, as for lua_pcall().
+inline int PCallTraceback(lua_State* const L, int nargs, int nresults)
+{
+	const int handler = lua_gettop(L) - nargs;
+	lua_pushcfunction(L,[](lua_State* L) -> int
+		{
+			const char* message = lua_tostring(L,1);
+			luaL_traceback(L,L,message ? message : "(error object is not a string)",1);
+			return 1;
+		});
+	lua_insert(L,handler);
+	const int result = lua_pcall(L,nargs,nresults,handler);
+	lua_remove(L,handler);
+	return result;
+}
+
+#endif // LUAHELPERS_H

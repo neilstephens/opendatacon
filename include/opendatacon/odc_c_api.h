@@ -286,7 +286,7 @@ typedef int64_t (*C_RepeatingCallbackFunc_t)(void* handle);
 
 /* ------------------------------------------------------------------- */
 /*  Translation: (de)serialisation of events to/from keyed messages    */
-/*  (added in C API 1.1, with callbacks for the results from 2.0)      */
+/*  (the results go to callbacks)                                      */
 /* ------------------------------------------------------------------- */
 
 /* Opaque translation engine. Created by translation_create(). */
@@ -419,7 +419,7 @@ struct C_Value
 		double real;
 		struct
 		{
-			const char* data; /* text is NUL terminated too */
+			const char* data; /* size is the length: text is NUL terminated as well, but it can have NULs in it */
 			size_t size;
 		} bytes;
 	} value;
@@ -580,10 +580,11 @@ struct C_ODC_HostAPI
 	size_t (*translation_channel_count)(C_TranslationEngine* engine);
 	const char* (*translation_channel)(C_TranslationEngine* engine, size_t index);
 
-	/* A description of the last translation error on the calling thread. Never NULL. */
+	/* A description of the error of the last translation call on the calling thread that failed (empty if it didn't). Never NULL. */
 	const char* (*translation_last_error)(void);
 
-	/* Add a conversion. Returns 0, or -1 if the name is taken (see translation_last_error()). Call it from odc_translation_init(). */
+	/* Add a conversion. Returns 0, or -1 if it can't be added: the name is taken, or an argument or the type isn't valid (translation_last_error() says which).
+	   Call it from odc_translation_init(). */
 	int (*register_conversion)(const char* name, const struct C_ConversionType* type);
 };
 

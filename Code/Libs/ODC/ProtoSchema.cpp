@@ -225,6 +225,9 @@ std::shared_ptr<const Schema> Schema::Get(const std::string& descriptor_set)
 	static std::mutex mutex;
 	static std::map<std::string,std::weak_ptr<const Schema>> cache;
 	std::scoped_lock lck(mutex);
+	//(the entries of schemas that nothing uses any more are dropped)
+	for(auto it = cache.begin(); it != cache.end();)
+		it = it->second.expired() ? cache.erase(it) : std::next(it);
 	if(auto found = cache[descriptor_set].lock())
 		return found;
 	auto schema = std::make_shared<const Schema>(descriptor_set);

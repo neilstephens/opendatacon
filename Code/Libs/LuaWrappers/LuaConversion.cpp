@@ -27,14 +27,18 @@
  */
 
 #include <Lua/Wrappers.h>
+#include "LuaHelpers.h"
 #include <Lua/DynamicSymbols.h>
 #include <opendatacon/FieldModel.h>
 #include <atomic>
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <unordered_map>
+#include <vector>
 
 namespace
 {
@@ -46,9 +50,20 @@ void PushJson(lua_State* L, const Json::Value& j)
 		case Json::nullValue: lua_pushnil(L); break;
 		case Json::booleanValue: lua_pushboolean(L, j.asBool()); break;
 		case Json::intValue: lua_pushinteger(L, static_cast<lua_Integer>(j.asInt64())); break;
-		case Json::uintValue: lua_pushinteger(L, static_cast<lua_Integer>(j.asUInt64())); break;
+		case Json::uintValue:
+			//(a number that doesn't fit in a Lua integer is a float, not a negative integer)
+			if(j.asUInt64() > static_cast<uint64_t>(std::numeric_limits<lua_Integer>::max()))
+				lua_pushnumber(L, j.asDouble());
+			else
+				lua_pushinteger(L, static_cast<lua_Integer>(j.asUInt64()));
+			break;
 		case Json::realValue: lua_pushnumber(L, j.asDouble()); break;
-		case Json::stringValue: lua_pushstring(L, j.asCString()); break;
+		case Json::stringValue:
+		{
+			const auto& text = j.asString();
+			lua_pushlstring(L, text.data(), text.size());
+			break;
+		}
 		case Json::arrayValue:
 			lua_createtable(L, static_cast<int>(j.size()), 0);
 			for(Json::ArrayIndex i = 0; i < j.size(); ++i)
@@ -123,6 +138,29 @@ class ConversionScript: public std::enable_shared_from_this<ConversionScript>
 {
 public:
 	ConversionScript(std::string name, std::string content): Name(std::move(name)), Content(std::move(content)), Id(++NextId) {}
+	~ConversionScript()
+	{
+		//each thread closes its Lua state for this script when it next runs any script
+		std::scoped_lock lck(DeadMutex);
+		DeadScripts.push_back(Id);
+		DeadScriptCount = DeadScripts.size();
+	}
+
+	//The keys of the compiled conversions that are gone, from the nth. Each thread takes their states out of its Lua state when it next uses this script.
+	void Forget(uint64_t key)
+	{
+		std::scoped_lock lck(DeadMutex);
+		DeadKeys.push_back(key);
+		DeadKeyCount = DeadKeys.size();
+	}
+	std::vector<uint64_t> TakeDeadKeys(size_t& from) const
+	{
+		std::scoped_lock lck(DeadMutex);
+		std::vector<uint64_t> keys(DeadKeys.begin() + from, DeadKeys.end());
+		from = DeadKeys.size();
+		return keys;
+	}
+	std::atomic<size_t> DeadKeyCount {0};
 
 	//Throws if the script is bad. Returns the names it registers.
 	std::vector<std::string> Load()
@@ -143,6 +181,7 @@ public:
 	struct Thread
 	{
 		lua_State* L = nullptr;
+		size_t SweptKeys = 0;
 		~Thread()
 		{
 			if(L)
@@ -154,6 +193,13 @@ public:
 	Thread& ThreadState()
 	{
 		thread_local std::unordered_map<uint64_t,std::unique_ptr<Thread>> states;
+		thread_local size_t swept_scripts = 0;
+		if(DeadScriptCount != swept_scripts)
+		{
+			std::scoped_lock lck(DeadMutex);
+			for(; swept_scripts < DeadScripts.size(); ++swept_scripts)
+				states.erase(DeadScripts[swept_scripts]);
+		}
 		auto& ts = states[Id];
 		if(!ts)
 		{
@@ -200,6 +246,10 @@ public:
 	const uint64_t Id;
 private:
 	static inline std::atomic<uint64_t> NextId {0};
+	static inline std::mutex DeadMutex;
+	static inline std::vector<uint64_t> DeadScripts;
+	static inline std::atomic<size_t> DeadScriptCount {0};
+	std::vector<uint64_t> DeadKeys;
 };
 
 class LuaCompiledConversion: public odc::ICompiledConversion
@@ -208,6 +258,7 @@ public:
 	LuaCompiledConversion(std::shared_ptr<ConversionScript> script, std::string name, std::string options_text):
 		Script(std::move(script)), ConvName(std::move(name)), Options(std::move(options_text)), Key(++NextKey)
 	{}
+	~LuaCompiledConversion() override { Script->Forget(Key); }
 
 	//compiles on this thread, so a script or options error is found when the config loads
 	bool Check(std::string& error) const
@@ -257,7 +308,20 @@ private:
 
 	int State() const
 	{
-		auto L = Script->ThreadState().L;
+		auto& ts = Script->ThreadState();
+		auto L = ts.L;
+		//the states of conversions that are gone (from a reload) aren't kept
+		if(Script->DeadKeyCount != ts.SweptKeys)
+			for(const auto key : Script->TakeDeadKeys(ts.SweptKeys))
+			{
+				lua_getglobal(L, "__odc_states");
+				if(lua_istable(L, -1))
+				{
+					lua_pushnil(L);
+					lua_rawseti(L, -2, static_cast<lua_Integer>(key));
+				}
+				lua_pop(L, 1);
+			}
 		lua_getglobal(L, "__odc_states");
 		if(lua_isnil(L, -1))
 		{

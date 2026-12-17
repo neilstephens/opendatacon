@@ -42,7 +42,6 @@ namespace odc
 void ParseTranslationSettings(const Json::Value& JSONRoot, TranslationSettings& settings)
 {
 	if(!JSONRoot.isObject()) return;
-	LogHelpers Log(settings.Config.LogName);
 
 	if(JSONRoot.isMember("Codecs"))
 	{
@@ -72,10 +71,7 @@ void ParseTranslationSettings(const Json::Value& JSONRoot, TranslationSettings& 
 		else if(JSONRoot["KeyClashDetection"].asString() == "DYNAMIC")
 			settings.ClashDetection = KeyClashDetection::Dynamic;
 		else
-		{
-			Log.Error("Unknown KeyClashDetection '{}'. Defaulting to WARN.", JSONRoot["KeyClashDetection"].asString());
-			settings.ClashDetection = KeyClashDetection::Warn;
-		}
+			throw TranslationError("Unknown KeyClashDetection '" + JSONRoot["KeyClashDetection"].asString() + "': it can be STRICT, WARN or DYNAMIC");
 	}
 	if(JSONRoot.isMember("PointTranslationSource"))
 	{
@@ -86,10 +82,7 @@ void ParseTranslationSettings(const Json::Value& JSONRoot, TranslationSettings& 
 		else if(JSONRoot["PointTranslationSource"].asString() == "None")
 			settings.PointTranslationSource = SourceLookupMethod::None;
 		else
-		{
-			Log.Error("Unknown PointTranslationSource '{}'. Defaulting to None.", JSONRoot["PointTranslationSource"].asString());
-			settings.PointTranslationSource = SourceLookupMethod::None;
-		}
+			throw TranslationError("Unknown PointTranslationSource '" + JSONRoot["PointTranslationSource"].asString() + "': it can be SenderName, SourcePort or None");
 	}
 	if(JSONRoot.isMember("OctetStringFormat"))
 	{
@@ -100,7 +93,8 @@ void ParseTranslationSettings(const Json::Value& JSONRoot, TranslationSettings& 
 			settings.Config.OctetStringFormat = DataToStringMethod::Raw;
 		else if(fmt == "Base64")
 			settings.Config.OctetStringFormat = DataToStringMethod::Base64;
-		else Log.Error("Unknown OctetStringFormat '{}', should be Raw, Hex or Base64. Using the default.", fmt);
+		else
+			throw TranslationError("Unknown OctetStringFormat '" + fmt + "': it can be Raw, Hex or Base64");
 	}
 	if(JSONRoot.isMember("DateTimeOptions"))
 		settings.Config.DateTime = TranslationDateTimeOptions(JSONRoot["DateTimeOptions"], settings.Config.DateTime);
@@ -114,7 +108,8 @@ void ParseTranslationSettings(const Json::Value& JSONRoot, TranslationSettings& 
 		if(policy == "Error") settings.Config.RangeErrorPolicy = OnRangeError::Error;
 		else if(policy == "Clamp") settings.Config.RangeErrorPolicy = OnRangeError::Clamp;
 		else if(policy == "Default") settings.Config.RangeErrorPolicy = OnRangeError::Default;
-		else Log.Error("Unknown OnRangeError '{}', should be Error, Clamp or Default. Using the default.", policy);
+		else
+			throw TranslationError("Unknown OnRangeError '" + policy + "': it can be Error, Clamp or Default");
 	}
 	if(JSONRoot.isMember("PointIdentities"))
 	{
@@ -988,7 +983,7 @@ void TranslationEngine::Drain(DoneCallback done)
 }
 
 bool TranslationEngine::FeedPayload(const std::string& Channel, const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size,
-	const std::string& variant, DoneCallback done, std::shared_ptr<void> cookie)
+	const std::string& variant, std::shared_ptr<void> cookie, DoneCallback done)
 {
 	KeyContext ctx;
 	ctx.Key = key;

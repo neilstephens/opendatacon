@@ -424,6 +424,9 @@ protoc --include_imports --descriptor_set_out=telemetry.desc telemetry.proto
 * Descriptor sets can be a file, or built-in (`builtin:sparkplug_b`). Codecs that have the same one share what's read from it.
 * A field is written in field number order, whatever the order of the layout, and a field without presence that has its default isn't written (as protoc's own code does). A oneof with more than one member set is an error. Reading takes any order: a repeated number can be packed or not, fields that aren't in the schema are skipped, and the last member of a oneof is the one that's set. A string of a proto3 message has to be valid UTF-8, and nesting is limited to 64 levels.
 * Not supported: maps (a layout that has one is an error), groups, extensions, and editions syntax.
+  * Make the descriptor set with `protoc --descriptor_set_out=x.desc --include_imports x.proto`: without `--include_imports`, a type that comes from another file is an empty placeholder, not an error.
+  * In messages that are read, a map or a group field is skipped, as a field that isn't known is. A singular message that comes more than once is merged, as the wire format says.
+  * A declared extension is loaded as an ordinary field (by the reader that the library uses), editions files are read as proto2, and a proto3 `optional` is told from a real `oneof` by the name that protoc gives it (`_name`).
 
 ### `Lua`
 
@@ -637,7 +640,7 @@ The functions that scripts define keep their names and arguments, with additions
 | `deserialise(payload, key, hint)` | Returns an event, a list of events, or `nil` | A 4th argument, the variant. May also call `odc.emit_events(events [, envelope_values])` at any time later (to publish a command's events as responses arrive, for example). |
 | `key(event, sender, extra_fields)` | Returns a string | A message that was sent by `odc.emit` can give its own key: `odc.emit(payload, key)`. |
 
-*Timers and the strand.* A script runs on its own strand (like the other Lua objects), not under a lock, so it can use timers, and calls are in order. A message that was deferred or emitted later isn't tied to the event that caused it.
+*Timers and the strand.* A script runs on its own strand (like the other Lua objects), not under a lock, so it can use timers, and calls are in order. A **key** script is the exception: its `key()` is called now, from whatever thread needs the key, under a lock, so it has no `odc.msTimerCallback`, `odc.msCoroutineLoop` or `odc.Translation` (they would call back on the strand). A message that was deferred or emitted later isn't tied to the event that caused it.
 
 *Keys for messages from a script.* If a script emits a message without a key, the key codec is used only if its key can't depend on the message (it's [static](#fields-and-placeholders)); otherwise that's an error, logged for each message.
 

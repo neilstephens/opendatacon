@@ -324,7 +324,7 @@ TEST_CASE(SUITE("Sparkplug B: the node's messages have no events, only an envelo
 		engine.Events.clear();
 		engine.Errors.clear();
 		DoneWaiter waiter;
-		REQUIRE(engine.Engine->FeedPayload(message.Channel, message.Key.data(), message.Key.size(), message.Value.data(), message.Value.size(), node.Variant, waiter.Callback()));
+		REQUIRE(engine.Engine->FeedPayload(message.Channel, message.Key.data(), message.Key.size(), message.Value.data(), message.Value.size(), node.Variant, nullptr, waiter.Callback()));
 		waiter.Wait();
 		INFO((engine.Errors.empty() ? std::string("no error") : engine.Errors.front()));
 		REQUIRE(engine.Events.size() == 1);

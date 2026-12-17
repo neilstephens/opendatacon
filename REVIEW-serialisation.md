@@ -41,7 +41,7 @@ Severity: **H**igh, **M**edium, **L**ow. "Fixed" means fixed in this review.
 | M | `Drain` waits for the count to reach 0 (open item 1) | **Documented** (stop the input first) |
 | M | Outputs can be called during/after engine destruction (open item 2) | **Fixed** |
 | M | Envelope-only variants still evaluate the Item layout; an `Envelope` with no `Item` is rejected; `LayoutHasItems` walks the tree for each message | **Fixed**: `EnvelopeHasItems` is computed once for each layout set |
-| M | Default identity across variants (open item 3) | Open: needs a decision |
+| M | Default identity across variants (open item 3) | **Fixed**: one list for each layout, and fields that only switch left out |
 | M | `$OnRangeError` override ignored (open item 4) | **Fixed** |
 | M | Locale and precision in number text (open item 5) | **Fixed** |
 | M | Regex template matching (open item 8) | **Done**: one regex path for Template and Text layouts |
@@ -49,12 +49,12 @@ Severity: **H**igh, **M**edium, **L**ow. "Fixed" means fixed in this review.
 | L | `Float32` clamp cast an out-of-range double to float (undefined behaviour) | **Fixed** |
 | L | A key with `<DYN:>` in a batch didn't see the envelope's values | **Fixed** |
 | L | Dates are parsed into nanoseconds, so years outside 1677–2262 overflow instead of failing | **Fixed**: the date and the time of day are read separately (`date::fields`), and the milliseconds are made from them, so any year is right and the 9 fractional digits stay. Test added. |
-| L | Port-level option errors are logged and defaulted; codec-level ones throw | Open: make them consistent (throw) |
+| L | Port-level option errors are logged and defaulted; codec-level ones throw | **Fixed**: an unknown `KeyClashDetection`, `PointTranslationSource`, `OctetStringFormat`, `OnRangeError` or `ServerType`, a `MaxRecordsInFlight` of 0 and a `NativeKafkaProperties` member that isn't a simple value stop the port being made (the application makes a null port, as for any bad config). Entries of a point map are still skipped with an error. |
 | L | UUIDs come from an `mt19937_64` seeded with 32 bits | **Fixed**: seeded from a `seed_seq` of 8 random numbers |
 | L | `uint64` index → `size_t` truncates on 32-bit; `ReverseKeyHash` 64-bit constant on 32-bit | **Fixed**: an index that's too big is an error, and the hash constant is a `size_t` |
 | L | `<QUALITY:x>` and `<PAYLOAD:part>` names are only checked per event | **Fixed**: checked when the codec is made (`CheckFieldRef`) |
 | Nit | Identical ternary, unused `allow_override`, dead `Value v`, unused `JsonKeyText`, missing `<cerrno>`/`<cctype>`/`<cstdio>`, duplicated header comment in `Codecs.h`, `PublishSequenceGuarantee` missing from the documented member list | **Fixed** |
-| Nit | `CodecCommon::Variants`/`Origin` and `FieldSpec::ConversionName` were written but never read: **removed** (`FieldSpec::Policy` is read when a field inherits, so it stays); `DynamicOf` lives in `TemplateCodec.cpp`; uncrustify leaves a lone `;` in a few places; `FeedPayload(…, done, cookie)` vs `Feed(…, cookie, done)` argument order | Open |
+| Nit | The unused members were removed (`FieldSpec::Policy` is read when a field inherits, so it stays) | **Fixed**: `DynamicOf` is in `Layout.cpp`; the lone `;` that uncrustify left is gone (braces); `FeedPayload` takes `(variant, cookie, done)`, as `Feed` does |
 
 ### Protobuf (`ProtoSchema`, `ProtobufCodec`)
 
@@ -67,9 +67,9 @@ The use of `pb.h` is correct: tag reading, `pb_addlength` with a 1-byte placehol
 | L | A descriptor set that stops part way through a tag loaded what came before it | **Fixed**: all of it has to be read. Test added. |
 | L | `"MessageIndexes": []` wrote a header that read back as `[0]` | **Fixed**: rejected. Test added. |
 | L | Enum aliases: `pb.h` keeps one name per number, so another alias's name couldn't be written | **Fixed**: the names table is read as well |
-| L | A descriptor set made without `--include_imports` gives empty placeholder types instead of an error. `pb.h` loads declared extensions as fields. Editions files are read as proto2. A synthetic oneof is detected by its `_name` only. | Open: document these, or guard them |
+| L | A descriptor set made without `--include_imports` gives empty placeholder types instead of an error. `pb.h` loads declared extensions as fields. Editions files are read as proto2. A synthetic oneof is detected by its `_name` only. | **Documented** in the guide |
 | L | A group field that's in the schema fails the whole message (unknown groups are skipped) | **Fixed**: it's skipped, as a field that isn't known is |
-| Nit | Decoding checks `msg.Proto3` instead of `field.Utf8`; a singular message that appears twice is replaced, not merged; `std::bad_alloc` can leave `Encode`; expired schema cache entries stay | Open |
+| Nit | Decoding checks `msg.Proto3` instead of `field.Utf8`; a singular message that appears twice is replaced, not merged; `std::bad_alloc` can leave `Encode`; expired schema cache entries stay | **Fixed**: `field.Utf8`; a message that comes twice is merged (read as one, after the other); `bad_alloc` is a `TranslationError`; expired cache entries are dropped |
 
 ### KafkaPort
 
@@ -84,7 +84,7 @@ The use of `pb.h` is correct: tag reading, `pb_addlength` with a 1-byte placehol
 | L | `MaxRecordsInFlight: 0` would never poll | **Fixed**: treated as 1, with an error |
 | L | Offsets are committed twice: librdkafka auto-commit, as well as the port's `commitAsync` | **Fixed**: the consumer port sets `enable.auto.commit` to `false` itself (and warns if the config says `true`) |
 | L | While the codecs are behind, `poll()` isn't called, so a long stall can get the consumer evicted (`max.poll.interval.ms`) | Left: the client rejoins at the next poll, so it recovers |
-| L | At trace level, dummy events are fed through real (possibly stateful) codecs | Open |
+| L | At trace level, dummy events are fed through real (possibly stateful) codecs | Left: it's the trace-level check of what each point would send (as in 1.12) |
 | — | With no broker, shutdown takes about 15 s and logs "shutdown timed out". **1.12.0 does the same** (measured: 17 s), so it isn't a regression. | Pre-existing |
 | Nit | `std::atomic_load/store` on `shared_ptr` is deprecated in C++20 (MSVC C4996); use `std::atomic<std::shared_ptr>` where the standard library has it | Open |
 
@@ -104,12 +104,12 @@ The use of `pb.h` is correct: tag reading, `pb_addlength` with a 1-byte placehol
 | M | `odc_TranslationFlush`/`Drain` (`extern "C"`) and the Lua `flush`/`drain` had no `try` | **Fixed** |
 | M | `CloseTranslationObjects` (and `CloseNetObjects`) are never called | **Removed**, with `CloseHttpObjects`, `HttpClientObj::CloseForPort` and the contexts' `dead` flags: closing is up to the script, and what's left is torn down with the Lua state by `__gc` |
 | L | `translation_feed_payload` accepted a null key with a size | **Fixed** |
-| L | A Lua key codec's state is used from two threads (`SerialiseNow` locks; strand work doesn't) | Open |
+| L | A Lua key codec's state is used from two threads (`SerialiseNow` locks; strand work doesn't) | **Fixed**: a key script can't use the things that call back on the strand (`odc.msTimerCallback`, `odc.msCoroutineLoop`, `odc.Translation`), so only the locked `key()` ever uses its state |
 | L | The Lua codec ignores a batch's envelope values, and can't produce an envelope-only result | Open: document, or implement |
-| L | `__odc_states` entries for Lua conversions are never removed (they grow with reloads) | Open |
+| L | `__odc_states` entries for Lua conversions are never removed (they grow with reloads) | **Fixed**: each thread drops the state of a conversion that's gone, and closes the Lua state of a script that's gone, when it next runs a conversion |
 | L | Metamethods on script tables can raise outside protected mode (`lua_getfield` in `EventInfoFromLua` and others) | **Fixed where it matters**: the tables that the codec reads after the script's call has returned (`deserialise()`'s events) are read with `GetFieldRaw` (no metamethods). Everywhere else the read is inside a C function that the script called, so an error goes to the script's own `pcall`. Tables that get fields through a metatable don't work as returned events. |
 | L | `pb.unsafe` is in every Lua host. Scripts already have `io` and `os`, so it adds little risk, but it's raw pointer access. | Open: consider leaving it out |
-| Nit | "added in 1.1" comments in `odc_c_api.h`; `register_conversion` -1 means more than "name taken"; `C_VALUE_TEXT` NUL vs size; `TranslationLastError` never cleared; "Author: C API auto-generated" header; no traceback handler on Lua callbacks; `PushJson` truncates at NULs and wraps big uint64s | Open |
+| Nit | C API nits: "added in 1.1", `register_conversion`'s -1, `C_VALUE_TEXT` NUL vs size, `TranslationLastError` never cleared, the "auto-generated" author, no traceback on Lua callbacks, `PushJson` | **Fixed**: the comments say what's true, the last error is cleared by each call, the author is Neil Stephens, errors from the codec's Lua callbacks have a traceback (`PCallTraceback`), `PushJson` keeps NULs and doesn't wrap big unsigned numbers |
 
 ### Build, licences, tests
 
@@ -122,13 +122,13 @@ The use of `pb.h` is correct: tag reading, `pb_addlength` with a 1-byte placehol
 | M | "C API translation callbacks stop when the engine is destroyed" couldn't fail (one event, already delivered) | **Fixed**: 500 events in flight |
 | M | A message's envelope `<DYN:>` values were never asserted through the C API | **Fixed**: test added |
 | M | `PublishSequenceGuarantee` has no test; the test harnesses push into vectors from several threads without a lock | **Fixed**: the harnesses lock, and there's a test |
-| L | Drain and cookies aren't tested at engine level (only through the C API, Lua and Sparkplug); Kafka drain on Disable has no test without a broker | Open |
+| L | Drain and cookies aren't tested at engine level (only through the C API, Lua and Sparkplug); Kafka drain on Disable has no test without a broker | **Fixed** for the engine (a direct test). Kafka drain still has no test without a broker. |
 | L | The `CTimes` test conversion pointed at a stack variable through a global registration | **Fixed** (static) |
 | L | `ProtobufModuleTest` used `os.tmpname()` and had a misleading name | **Fixed** |
 | L | `KafkaPort_tests` `TryBuild` swallows every exception; fixed temp-file names in the shared temp directory | **Fixed**: a failure has to say what the test expects, and the files are in a directory of their own |
 | L | Missing licence headers (`Translation_bench/CMakeLists.txt`, `ProtocLua.cpp.in`); `Bench.cpp` pointed at an uncommitted README; a stale comment in `KafkaPort.cpp`; the "synchronous" description of the test helpers; a needless `RawBytes(...) ?` in `ProtobufTests.cpp` | **Fixed** |
-| L | `ReloadTests.cpp` and `CatchTestStart.cpp` lack the author block; `level_str` is parsed and unused | Open |
-| Nit | On MSVC, `CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS` exports the `pb_*` symbols from `ODC.dll` (harmless, but the CMake comment only covers non-MSVC); the submodule-init block is duplicated in two CMake files; `TRANSLATION_BENCH` does nothing without `TESTS` | Open |
+| L | `ReloadTests.cpp` and `CatchTestStart.cpp` lack the author block; `level_str` is parsed and unused | **Fixed** |
+| Nit | MSVC exports the `pb_*` symbols; the submodule-init block is duplicated; `TRANSLATION_BENCH` does nothing without `TESTS` | **Fixed**: the CMake comment says so for MSVC, LuaWrappers relies on libODC's init, and CMake warns about `TRANSLATION_BENCH` without `TESTS` |
 
 ## Simplifications
 

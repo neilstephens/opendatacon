@@ -148,7 +148,7 @@ public:
 	//	A key hint can only describe one point, so it's ignored for a payload with more than one event.
 	//	The cookie comes back in the EventsOut (so a port can tell which message the events are from).
 	bool FeedPayload(const std::string& Channel, const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size,
-		const std::string& variant = {}, DoneCallback done = nullptr, std::shared_ptr<void> cookie = nullptr);
+		const std::string& variant = {}, std::shared_ptr<void> cookie = nullptr, DoneCallback done = nullptr);
 
 	//All the channels the engine knows about (the default, and any per-point ones)
 	const std::set<std::string>& Channels() const;

@@ -63,6 +63,7 @@ target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/C
 
 #the Protobuf codec's schema and wire format: starwing's lua-protobuf pb.h, a single C header (the Lua binding, pb.c, is in LuaWrappers).
 #	Its implementation is compiled once, as C, in pb_impl.c. PB_API=extern, because on Windows the default is dllexport/dllimport.
+#	(On MSVC there's no -fvisibility=hidden below, and CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS exports the pb_* functions from ODC.dll. That's harmless: LuaWrappers has its own copy, privately.)
 if(NOT EXISTS "${CMAKE_SOURCE_DIR}/Code/submodules/lua-protobuf/.git")
 	execute_process(COMMAND git submodule update --init -- Code/submodules/lua-protobuf
 	WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

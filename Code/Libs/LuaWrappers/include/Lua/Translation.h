@@ -39,6 +39,7 @@
  *
  *    key(event, sender_name, extra_fields) -> string
  *        The key for a point (it's needed now: it can't be held back). Without KeyClashDetection DYNAMIC it can only depend on the point's identity.
+ *        It's called from any thread, so a key script has no odc.msTimerCallback, odc.msCoroutineLoop or odc.Translation (they call back on the strand).
  *
  *    flush()
  *        Optional. Release anything that's held back (call odc.emit()).

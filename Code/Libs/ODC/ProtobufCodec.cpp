@@ -581,7 +581,7 @@ size_t CountNodes(const Data& d)
 	return n;
 }
 
-Data DecodeScalar(const Field& field, pb_Slice* s, bool proto3)
+Data DecodeScalar(const Field& field, pb_Slice* s)
 {
 	uint32_t u32 = 0;
 	uint64_t u64 = 0;
@@ -617,7 +617,7 @@ Data DecodeScalar(const Field& field, pb_Slice* s, bool proto3)
 		{
 			pb_Slice sub;
 			if(!pb_readbytes(s, &sub)) throw bad();
-			if(proto3 && !ValidUtf8(sub.p, pb_len(sub)))
+			if(field.Utf8 && !ValidUtf8(sub.p, pb_len(sub)))
 				Bad("the string '" + field.Name + "' isn't valid UTF-8");
 			return Data::FromValue(std::string(sub.p, pb_len(sub)));
 		}
@@ -674,9 +674,9 @@ Data DecodeSubmessage(const Field& field, pb_Slice* s, int depth)
 	return DecodeMessage(*field.Msg, sub, depth + 1);
 }
 
-Data DecodeValue(const Message& msg, const Field& field, pb_Slice* s, int depth)
+Data DecodeValue(const Field& field, pb_Slice* s, int depth)
 {
-	return field.Type == Kind::Message ? DecodeSubmessage(field, s, depth) : DecodeScalar(field, s, msg.Proto3);
+	return field.Type == Kind::Message ? DecodeSubmessage(field, s, depth) : DecodeScalar(field, s);
 }
 
 //what a field without presence is when the message hasn't got it
@@ -715,6 +715,8 @@ Data DecodeMessage(const Message& msg, pb_Slice s, int depth)
 		bool Seen = false;
 		Data One;
 		std::vector<Data> List;
+		//a singular message: all the times it came, one after the other. (Reading them like that merges them.)
+		std::string Parts;
 	};
 	std::vector<Slot> slots(msg.Fields.size());
 	std::vector<int> oneof_member(msg.Oneofs.size(), -1);
@@ -746,10 +748,10 @@ Data DecodeMessage(const Message& msg, pb_Slice s, int depth)
 				if(!pb_readbytes(&s, &packed))
 					Bad("the field '" + field->Name + "' is cut short");
 				while(pb_len(packed))
-					slot.List.push_back(DecodeValue(msg, *field, &packed, depth));
+					slot.List.push_back(DecodeValue(*field, &packed, depth));
 			}
 			else if(matches)
-				slot.List.push_back(DecodeValue(msg, *field, &s, depth));
+				slot.List.push_back(DecodeValue(*field, &s, depth));
 			else
 				Bad("the field '" + field->Name + "' has the wrong wire type");
 			continue;
@@ -757,7 +759,15 @@ Data DecodeMessage(const Message& msg, pb_Slice s, int depth)
 
 		if(!matches)
 			Bad("the field '" + field->Name + "' has the wrong wire type");
-		slot.One = DecodeValue(msg, *field, &s, depth);
+		if(field->Type == Kind::Message && !field->Msg->Timestamp)
+		{
+			pb_Slice sub;
+			if(!pb_readbytes(&s, &sub))
+				Bad("the message '" + field->Name + "' is cut short");
+			slot.Parts.append(sub.p, pb_len(sub));
+		}
+		else
+			slot.One = DecodeValue(*field, &s, depth);
 		slot.Seen = true;
 		if(field->Oneof >= 0)
 		{
@@ -765,7 +775,10 @@ Data DecodeMessage(const Message& msg, pb_Slice s, int depth)
 			auto& current = oneof_member[static_cast<size_t>(field->Oneof)];
 			const auto me = static_cast<int>(msg.IndexOf(*field));
 			if(current >= 0 && current != me)
+			{
 				slots[static_cast<size_t>(current)].Seen = false;
+				slots[static_cast<size_t>(current)].Parts.clear();
+			}
 			current = me;
 		}
 	}
@@ -777,6 +790,8 @@ Data DecodeMessage(const Message& msg, pb_Slice s, int depth)
 		auto& slot = slots[i];
 		if(field.IsMap || field.Type == Kind::Group)
 			continue;
+		if(slot.Seen && !field.Repeated && field.Type == Kind::Message && !field.Msg->Timestamp)
+			slot.One = DecodeMessage(*field.Msg, pb_lslice(slot.Parts.data(), slot.Parts.size()), depth + 1);
 		if(field.Repeated)
 		{
 			if(slot.List.empty())
@@ -954,9 +969,16 @@ public:
 	{
 		if(data.Type != Data::Kind::Map)
 			throw TranslationError("A Protobuf message has to be made of members");
-		Writer w;
-		Frame.Write(w, [&] { EncodeMessage(w, Root, data, cc, 0); });
-		return w.Result();
+		try
+		{
+			Writer w;
+			Frame.Write(w, [&] { EncodeMessage(w, Root, data, cc, 0); });
+			return w.Result();
+		}
+		catch(const std::bad_alloc&)
+		{
+			throw TranslationError("Out of memory writing the " + Root.FullName + " message");
+		}
 	}
 
 	Data Decode(const uint8_t* data, size_t size) const override

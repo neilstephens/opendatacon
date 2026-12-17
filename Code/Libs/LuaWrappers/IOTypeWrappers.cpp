@@ -25,7 +25,7 @@
  */
 
 #include "IOTypeWrappers.h"
-#include "RawField.h"
+#include "LuaHelpers.h"
 #include <Lua/CLua.h>
 #include <opendatacon/IOTypes.h>
 

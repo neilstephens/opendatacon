@@ -447,3 +447,12 @@ TEST_CASE(SUITE("Descriptor set errors"))
 	CHECK_THROWS(Format(DIR + "/kitchen.desc", "lpb.test.Kitchen", R"({"nope": "<PAYLOAD>"})"));
 	CHECK_THROWS(Format(DIR + "/kitchen.desc", "lpb.test.Kitchen", R"({"counts": "<PAYLOAD>"})")); //a map
 }
+
+TEST_CASE(SUITE("A singular message that comes twice is merged, as the wire format says"))
+{
+	auto f = Payload();
+	//a metric with its metadata twice: one has the content type, and the other has the file name
+	const auto wire = Raw({0x12, 0x0a, 0x42, 0x03, 0x12, 0x01, 0x61, 0x42, 0x03, 0x2a, 0x01, 0x62});
+	const auto merged = Raw({0x12, 0x08, 0x42, 0x06, 0x12, 0x01, 0x61, 0x2a, 0x01, 0x62});
+	CHECK(Hex(Enc(*f, Dec(*f, wire))) == Hex(merged));
+}

@@ -343,7 +343,7 @@ public:
 		Events.clear();
 		Errors.clear();
 		DoneWaiter waiter;
-		auto m = Engine->FeedPayload(channel, key, key_size, value, value_size, "", waiter.Callback());
+		auto m = Engine->FeedPayload(channel, key, key_size, value, value_size, "", nullptr, waiter.Callback());
 		waiter.Wait();
 		if(matched)
 			*matched = m;

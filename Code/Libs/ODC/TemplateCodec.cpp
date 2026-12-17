@@ -271,13 +271,4 @@ std::shared_ptr<ISerialiser> CreateLiteralSerialiser(const Json::Value& definiti
 	return std::make_shared<LiteralSerialiser>(std::vector<uint8_t>(text.begin(), text.end()));
 }
 
-DynamicFields DynamicOf(const Captures& captures)
-{
-	DynamicFields dyn;
-	for(const auto& [key, value] : captures)
-		if(key.rfind("<DYN:", 0) == 0)
-			dyn.emplace_back(key.substr(5, key.size()-6), value);
-	return dyn;
-}
-
 } //namespace odc

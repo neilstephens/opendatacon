@@ -1031,3 +1031,44 @@ TEST_CASE(SUITE("PublishSequenceGuarantee: the messages are in the order of the 
 			CHECK(in_order == N);
 	}
 }
+
+TEST_CASE(SUITE("A cookie comes back with its message or its events, and Drain waits for everything that was fed"))
+{
+	auto s = MakeSettings(R"({"KeyClashDetection": "DYNAMIC", "DefaultPayloadCodec": {"Type": "Template", "Template": "<EVENTTYPE>,<INDEX>,<PAYLOAD>"}})");
+	TestEngine engine(s, ParsePTM(R"({"Analog": [{"Index": 1}]})"), TranslationEngine::Direction::Both);
+	auto cookie = std::make_shared<int>(42);
+
+	DoneWaiter fed;
+	engine.Engine->Feed(MakeAnalog(1, 2.5), "", {}, "", cookie, fed.Callback());
+	CHECK(fed.Wait());
+	std::vector<TranslationEngine::Message> messages;
+	{
+		std::scoped_lock lck(engine.Mutex);
+		messages = engine.Messages;
+	}
+	REQUIRE(messages.size() == 1);
+	CHECK(messages[0].Cookie == cookie);
+
+	//and the same for the events of a message
+	DoneWaiter read;
+	CHECK(engine.Engine->FeedPayload(messages[0].Channel, messages[0].Key.data(), messages[0].Key.size(), messages[0].Value.data(), messages[0].Value.size(), "", cookie, read.Callback()));
+	CHECK(read.Wait());
+	{
+		std::scoped_lock lck(engine.Mutex);
+		REQUIRE(engine.Events.size() == 1);
+		CHECK(engine.Events[0].Cookie == cookie);
+		CHECK(engine.Events[0].Items.size() == 1);
+	}
+
+	//Drain: when it's done, the outputs of everything that was fed before are made
+	constexpr size_t N = 500;
+	{
+		std::scoped_lock lck(engine.Mutex);
+		engine.Messages.clear();
+	}
+	for(size_t i = 0; i < N; ++i)
+		engine.Engine->Feed(MakeAnalog(1, static_cast<double>(i)), "");
+	engine.Drain();
+	std::scoped_lock lck(engine.Mutex);
+	CHECK(engine.Messages.size() == N);
+}

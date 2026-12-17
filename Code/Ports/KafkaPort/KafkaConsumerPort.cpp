@@ -326,6 +326,7 @@ void KafkaConsumerPort::ProcessRecord(const KCC::ConsumerRecord& record)
 		static_cast<const uint8_t*>(record.key().data()), record.key().size(),
 		static_cast<const uint8_t*>(record.value().data()), record.value().size(),
 		"",
+		nullptr,
 		[weak_self,this](bool)
 		{
 			if(auto self = weak_self.lock())

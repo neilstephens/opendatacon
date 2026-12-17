@@ -30,7 +30,7 @@
 #include <Lua/Wrappers.h>
 #include <Lua/DynamicSymbols.h>
 #include "TranslationWrappers.h"
-#include "RawField.h"
+#include "LuaHelpers.h"
 #include <opendatacon/Translation.h>
 #include <opendatacon/asio.h>
 #include <atomic>
@@ -91,6 +91,15 @@ public:
 			//override the default wrapper config
 			ExportTranslationWrappers(L,&Config);
 			ExportEmit();
+			//a key script is called from any thread, under key_mtx (not on the strand), so nothing in it can call back on the strand
+			if(Role == odc::TranslationRole::Key)
+				for(const char* name : {"msTimerCallback","msCoroutineLoop","Translation"})
+				{
+					lua_getglobal(L,"odc");
+					lua_pushnil(L);
+					lua_setfield(L,-2,name);
+					lua_pop(L,1);
+				}
 
 			if(luaL_loadbufferx(L, content.data(), content.size(), chunkname.c_str(), nullptr) != LUA_OK
 			   || lua_pcall(L,0,0,0) != LUA_OK)
@@ -173,7 +182,7 @@ public:
 		PushEventInfo(L,context.Event);
 		lua_pushlstring(L,context.SenderName.data(),context.SenderName.size());
 		PushExtraFields(context);
-		if(lua_pcall(L,3,1,0) != LUA_OK)
+		if(PCallTraceback(L,3,1) != LUA_OK)
 			throw odc::TranslationError(Name+": Lua key() error: "+ErrString());
 		if(!lua_isstring(L,-1))
 			throw odc::TranslationError(Name+": Lua key() didn't return a string");
@@ -190,7 +199,7 @@ public:
 				lua_getglobal(self.L,"flush");
 				if(!lua_isfunction(self.L,-1))
 					return;
-				if(lua_pcall(self.L,0,0,0) != LUA_OK)
+				if(PCallTraceback(self.L,0,0) != LUA_OK)
 					self.Error("Lua flush() error: "+self.ErrString());
 			},nullptr);
 	}
@@ -279,7 +288,7 @@ private:
 		}
 		lua_pushlstring(L,ctx.Variant.data(),ctx.Variant.size());
 
-		const bool ok = lua_pcall(L,5,1,0) == LUA_OK;
+		const bool ok = PCallTraceback(L,5,1) == LUA_OK;
 		Current = nullptr;
 		bool result_ok = ok;
 		if(!ok)
@@ -337,7 +346,7 @@ private:
 			lua_pushnil(L);
 		lua_pushlstring(L,variant.data(),variant.size());
 
-		if(lua_pcall(L,4,1,0) != LUA_OK)
+		if(PCallTraceback(L,4,1) != LUA_OK)
 		{
 			Error("Lua deserialise() error: "+ErrString());
 			if(done)

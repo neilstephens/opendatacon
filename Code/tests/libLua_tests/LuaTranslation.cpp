@@ -94,7 +94,7 @@ struct AsyncEngine
 	{
 		auto done = std::make_shared<std::promise<bool>>();
 		auto result = done->get_future();
-		bool matched = Engine->FeedPayload(channel, RawBytes(key), key.size(), RawBytes(value), value.size(), {}, [done](bool ok){ done->set_value(ok); });
+		bool matched = Engine->FeedPayload(channel, RawBytes(key), key.size(), RawBytes(value), value.size(), {}, nullptr, [done](bool ok){ done->set_value(ok); });
 		REQUIRE(result.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
 		last_ok = result.get();
 		return matched;
@@ -321,6 +321,18 @@ end
 	engine.FeedPayload("c", "", "anything");
 	CHECK_FALSE(engine.last_ok);
 	CHECK(engine.Events.empty());
+}
+
+TEST_CASE(SUITE("A key script has no timers: it's called from any thread, not on the strand"))
+{
+	IoThreads threads;
+	RegisterLuaTranslation();
+	const std::string payload = "function serialise(event) return 'x' end";
+	CHECK_THROWS_WITH(AsyncEngine(LuaSettings(payload, "odc.msTimerCallback(10, function() end) function key() return 'k' end"), TranslationEngine::Direction::Forward),
+		Catch::Contains("msTimerCallback"));
+	CHECK_THROWS_WITH(AsyncEngine(LuaSettings(payload, "local t = odc.Translation{} function key() return 'k' end"), TranslationEngine::Direction::Forward) , Catch::Contains("Failed to load Lua code") );
+	//(a payload script has them)
+	CHECK_NOTHROW(AsyncEngine(LuaSettings("odc.msTimerCallback(10, function() end) function serialise(event) return 'x' end"), TranslationEngine::Direction::Forward));
 }
 
 TEST_CASE(SUITE("Serialise can hold messages back, and Flush releases them"))

@@ -25,10 +25,6 @@ file(GLOB ${PROJECT_NAME}_SRC *.cpp *.h include/Lua/*.h DynamicSymbols.cpp.in)
 
 #lua-protobuf: its Lua binding (pb.c, which has pb.h in it: privately, so it doesn't clash with the one in libODC) and protoc.lua, built in as bytes
 set(LUA_PROTOBUF_DIR "${CMAKE_SOURCE_DIR}/Code/submodules/lua-protobuf")
-if(NOT EXISTS "${LUA_PROTOBUF_DIR}/.git")
-	execute_process(COMMAND git submodule update --init -- Code/submodules/lua-protobuf
-	WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${LUA_PROTOBUF_DIR}/protoc.lua)
 file(READ ${LUA_PROTOBUF_DIR}/protoc.lua PROTOC_LUA_HEX HEX)
 string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," PROTOC_LUA_BYTES "${PROTOC_LUA_HEX}")

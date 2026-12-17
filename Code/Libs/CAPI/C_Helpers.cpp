@@ -21,7 +21,7 @@
  * C_Helpers.cpp
  *
  *  Created on: 23/05/2026
- *      Author: C API auto-generated
+ *      Author: Neil Stephens
  */
 
 #include "CAPI/C_Port.h"
@@ -1085,7 +1085,7 @@ extern "C" int odc_TranslationFeedPayload(C_TranslationEngine* engine, const cha
 	{
 		//the cookie isn't ours to free
 		std::shared_ptr<void> pCookie(cookie, [](void*){});
-		if(!engine->pEngine->FeedPayload(channel ? channel : "", key, key_size, value, value_size, variant ? variant : "", nullptr, cookie ? pCookie : nullptr))
+		if(!engine->pEngine->FeedPayload(channel ? channel : "", key, key_size, value, value_size, variant ? variant : "", cookie ? pCookie : nullptr))
 		{
 			TranslationLastError() = "No deserialiser for the channel and key";
 			return C_TRANSLATION_NO_MATCH;

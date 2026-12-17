@@ -20,6 +20,8 @@
 /*
  * ReloadTests.cpp
  *
+ *  Author: Neil Stephens
+ *
  * Tests of the DataConcentrator's detection of changed config on reload.
  * Null ports are used: they read their config files but ignore the contents.
  */

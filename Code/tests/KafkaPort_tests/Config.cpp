@@ -88,9 +88,12 @@ bool TryBuild(const std::string& PortType, const std::string& conf_str, const st
 		delptr deletePort = GetPortDestroyer(portlib, PortType);
 		REQUIRE(deletePort);
 
-		std::shared_ptr<DataPort> PUT(newPort("PortUnderTest", conf_file.string(), ParseConf(conf_str)), deletePort);
+		const auto conf = ParseConf(conf_str);
+		std::shared_ptr<DataPort> PUT;
 		try
 		{
+			//(a bad option fails the port's creation: the application makes a null port instead)
+			PUT = std::shared_ptr<DataPort>(newPort("PortUnderTest", conf_file.string(), conf), deletePort);
 			PUT->Build();
 			built = true;
 		}
@@ -139,6 +142,21 @@ TEST_CASE(SUITE("A config with codecs builds"))
 TEST_CASE(SUITE("A consumer with enable.auto.commit builds: the port ignores it"))
 {
 	CHECK(TryBuild("KafkaConsumer", R"({"NativeKafkaProperties": {"enable.auto.commit": "true"}})"));
+}
+
+TEST_CASE(SUITE("A bad option stops the port, as a bad codec does"))
+{
+	for(const char* type : {"KafkaProducer", "KafkaConsumer"})
+	{
+		INFO(type);
+		CHECK_FALSE(TryBuild(type, R"({"KeyClashDetection": "Sometimes"})", "", "Unknown KeyClashDetection"));
+		CHECK_FALSE(TryBuild(type, R"({"PointTranslationSource": "Nowhere"})", "", "Unknown PointTranslationSource"));
+		CHECK_FALSE(TryBuild(type, R"({"OctetStringFormat": "Octal"})", "", "Unknown OctetStringFormat"));
+		CHECK_FALSE(TryBuild(type, R"({"OnRangeError": "Panic"})", "", "Unknown OnRangeError"));
+		CHECK_FALSE(TryBuild(type, R"({"ServerType": "SOMETIMES"})", "", "Invalid KafkaPort ServerType"));
+		CHECK_FALSE(TryBuild(type, R"({"MaxRecordsInFlight": 0})", "", "MaxRecordsInFlight has to be at least 1"));
+		CHECK_FALSE(TryBuild(type, R"({"NativeKafkaProperties": {"x": [1]}})", "", "has to be a string, number or boolean"));
+	}
 }
 
 TEST_CASE(SUITE("No config builds"))

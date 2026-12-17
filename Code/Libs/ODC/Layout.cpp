@@ -1141,6 +1141,15 @@ bool PlaceholderPattern::Match(const std::string& text, std::vector<std::string>
 	return true;
 }
 
+DynamicFields DynamicOf(const Captures& captures)
+{
+	DynamicFields dyn;
+	for(const auto& [key, value] : captures)
+		if(key.rfind("<DYN:", 0) == 0)
+			dyn.emplace_back(key.substr(5, key.size()-6), value);
+	return dyn;
+}
+
 bool ReadLayout(const LayoutNode& node, const Data* data, ReadEnv& env, std::string& why)
 {
 	switch(node.Type)
