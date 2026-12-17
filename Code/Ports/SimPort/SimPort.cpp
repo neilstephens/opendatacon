@@ -948,7 +948,49 @@ void SimPort::Event(std::shared_ptr<const EventInfo> event, const std::string& S
 			pSimConf->SetLatestControlEvent(control_event, index);
 		}
 	}
+	if (event->GetEventType() >= EventType::AnalogOutputInt16 && event->GetEventType() <= EventType::AnalogOutputDouble64)
+	{
+		index = event->GetIndex();
+		if (const auto control = pSimConf->GetAnalogControl(index))
+			status = HandleAnalogControl(*control, *event, message);
+	}
 	EventResponse(message, index, pStatusCallback, status);
+}
+
+CommandStatus SimPort::HandleAnalogControl(const AnalogControlConf& control, const odc::EventInfo& event, std::string& message)
+{
+	double value = 0;
+	switch (event.GetEventType())
+	{
+		case EventType::AnalogOutputInt16: value = event.GetPayload<EventType::AnalogOutputInt16>().first; break;
+		case EventType::AnalogOutputInt32: value = event.GetPayload<EventType::AnalogOutputInt32>().first; break;
+		case EventType::AnalogOutputFloat32: value = event.GetPayload<EventType::AnalogOutputFloat32>().first; break;
+		default: value = event.GetPayload<EventType::AnalogOutputDouble64>().first;
+	}
+
+	for (const auto feedback : control.feedback_analogs)
+		if (pSimConf->ForcedState(EventType::Analog, feedback))
+		{
+			message = "this analog control is blocked because a feedback analog is forced";
+			return CommandStatus::BLOCKED;
+		}
+
+	for (const auto feedback : control.feedback_analogs)
+	{
+		pSimConf->Payload(EventType::Analog, feedback, value);
+		auto analog = std::make_shared<EventInfo>(*pSimConf->Event(EventType::Analog, feedback));
+		analog->SetTimestamp(msSinceEpoch()+sys_time_offset);
+		PostPublishEvent(analog);
+	}
+
+	if (control.publish_status)
+	{
+		auto status = std::make_shared<EventInfo>(EventType::AnalogOutputStatus, event.GetIndex(), Name, QualityFlags::ONLINE, msSinceEpoch()+sys_time_offset);
+		status->SetPayload<EventType::AnalogOutputStatus>(std::move(value));
+		PublishEvent(status);
+	}
+	message = "analog control event processing is a success";
+	return CommandStatus::SUCCESS;
 }
 
 std::pair<CommandStatus,std::string>

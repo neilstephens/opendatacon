@@ -134,6 +134,8 @@ private:
 	CommandStatus HandlePositionFeedbackForBinary(const std::shared_ptr<PositionFeedback>& binary_position, const odc::ControlRelayOutputBlock& command, std::string& message);
 	CommandStatus HandlePositionFeedbackForBCD(const std::shared_ptr<PositionFeedback>& binary_position, const odc::ControlRelayOutputBlock& command, std::string& message);
 
+	CommandStatus HandleAnalogControl(const AnalogControlConf& control, const odc::EventInfo& event, std::string& message);
+
 	void EventResponse(const std::string& message, std::size_t index, SharedStatusCallback_t pStatusCallback, CommandStatus status);
 
 	bool IsOffCommand(odc::ControlCode code) const;

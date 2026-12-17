@@ -779,6 +779,7 @@ See ExampleConfig/Modbus-test/ and ExampleConfig/EverythingInOne/ for practical 
 | Analogs | JSON object | List of items from the analog keys table. | No | empty |
 | Binaries | JSON object | List of items from the binary keys table. | No | empty |
 | BinaryControls | JSON object | List of items from the binary control keys table. | No | empty |
+| AnalogControls | JSON object | List of items from the analog control keys table. | No | empty |
 
 ##### Analog Keys
 | Key | Value Type | Description | Mandatory | Default Value |
@@ -812,6 +813,15 @@ See ExampleConfig/Modbus-test/ and ExampleConfig/EverythingInOne/ for practical 
 | OnValue | boolean ( 0 \| 1 ) |  |  | Empty |
 | OffValue | boolean ( 0 \| 1 ) |  |  | Empty |
 | Feedback Mode | number | Feedback mode can be PULSE or LATCH. | No | LATCH |
+
+##### Analog Control Keys
+Accepts `AnalogOutputInt16`, `AnalogOutputInt32`, `AnalogOutputFloat32` and `AnalogOutputDouble64` events for a configured index (anything else gets `NOT_SUPPORTED`). A control with neither key below just succeeds.
+
+| Key | Value Type | Description | Mandatory | Default Value |
+|-----|------------|-------------|-----------|---------------|
+| Index | number | The control index. | Yes | Empty |
+| FeedbackAnalogs | array of numbers | Configured analog indexes (they must be in Analogs): each takes the commanded value and publishes it. The control is `BLOCKED`, changing nothing, while any of them is forced. An analog that also updates itself carries on from the new value. | No | Empty |
+| PublishStatusEvent | boolean | Also publish the commanded value as an `AnalogOutputStatus` event with the control's own index. | No | false |
 
 ### JSON Port Library
 

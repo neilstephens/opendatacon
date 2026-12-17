@@ -202,6 +202,13 @@ inline Json::Value GetTestConfigJSON()
 				"Index" : 21,
 				"FeedbackPosition": {"Type": "Analog", "Index" : 17, "OnAction":"LOWER", "LowerLimit": 0, "Step": 2}
 			}
+		],
+
+		"AnalogControls" :
+		[
+			{"Index" : 0, "FeedbackAnalogs" : [119201, 118281], "PublishStatusEvent" : true},
+			{"Index" : 1},
+			{"Index" : 3, "PublishStatusEvent" : true}
 		]
 	})001";
 
@@ -991,6 +998,68 @@ TEST_CASE("TestSimPortDateTimeOptions")
 	TestTearDown();
 }
 
+class EventCollector: public IOHandler
+{
+public:
+	EventCollector(): IOHandler("EventCollector") {}
+	void Event(ConnectState, const std::string&) override {}
+	void Event(std::shared_ptr<const EventInfo> event, const std::string&, SharedStatusCallback_t pStatusCallback) override
+	{
+		{
+			std::lock_guard<std::mutex> lck(mtx);
+			events.push_back(event);
+		}
+		(*pStatusCallback)(CommandStatus::SUCCESS);
+	}
+	void Enable() override {}
+	void Disable() override {}
+
+	//the latest event of the type and index, waiting for it to arrive
+	std::shared_ptr<const EventInfo> Wait(EventType type, std::size_t index, std::chrono::milliseconds timeout = std::chrono::milliseconds(2000))
+	{
+		const auto end = std::chrono::steady_clock::now() + timeout;
+		do
+		{
+			{
+				std::lock_guard<std::mutex> lck(mtx);
+				for (auto it = events.rbegin(); it != events.rend(); ++it)
+					if ((*it)->GetEventType() == type && (*it)->GetIndex() == index)
+						return *it;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		} while (std::chrono::steady_clock::now() < end);
+		return nullptr;
+	}
+	void Clear()
+	{
+		std::lock_guard<std::mutex> lck(mtx);
+		events.clear();
+	}
+private:
+	std::mutex mtx;
+	std::vector<std::shared_ptr<const EventInfo>> events;
+};
+
+template<EventType T>
+void SendAnalogControl(typename EventTypePayload<T>::type::first_type value, std::size_t index, std::shared_ptr<DataPort> sim_port, CommandStatus status)
+{
+	auto IOS = odc::asio_service::Get();
+	std::atomic_bool executed(false);
+	CommandStatus cb_status = CommandStatus::UNDEFINED;
+	auto pStatusCallback = std::make_shared<std::function<void (CommandStatus status)>>([&cb_status,&executed](CommandStatus status)
+		{
+			cb_status = status;
+			executed = true;
+		});
+
+	auto event = std::make_shared<EventInfo>(T, index);
+	event->SetPayload<T>({value, CommandStatus::SUCCESS});
+	sim_port->Event(event, "TestHarness", pStatusCallback);
+	while(!executed)
+		IOS->run_one_for(std::chrono::milliseconds(10));
+	CHECK(cb_status == status);
+}
+
 /*
   function     : TEST_CASE
   description  : tests latch on
@@ -1059,6 +1128,80 @@ TEST_CASE("TestLatchOff")
 		result = sim_port->GetCurrentState()["BinaryPayload"]["0"].asString();
 		CHECK(result == "0");
 		sim_port->Disable();
+	}
+
+	UnLoadModule(port_lib);
+	TestTearDown();
+}
+
+TEST_CASE("TestAnalogControlFeedback")
+{
+	TestSetup();
+
+	auto port_lib = LoadModule(GetLibFileName("SimPort"));
+	REQUIRE(port_lib);
+
+	{
+		newptr new_sim = GetPortCreator(port_lib, "Sim");
+		REQUIRE(new_sim);
+		delptr delete_sim = GetPortDestroyer(port_lib, "Sim");
+		REQUIRE(delete_sim);
+
+		auto sim_port = std::shared_ptr<DataPort>(new_sim("OutstationUnderTest", "", GetTestConfigJSON()), delete_sim);
+		sim_port->Build();
+
+		ThreadPool thread_pool(1);
+
+		sim_port->Enable();
+		REQUIRE(WaitForEnabled(sim_port));
+
+		EventCollector collector;
+		sim_port->Subscribe(&collector, "EventCollector");
+
+		auto analog = [&](const char* index) { return sim_port->GetCurrentState()["AnalogPayload"][index].asString(); };
+
+		SendAnalogControl<EventType::AnalogOutputInt16>(12, 0, sim_port, CommandStatus::SUCCESS);
+		CHECK(analog("119201") == "12.000000");
+		CHECK(analog("118281") == "12.000000");
+		SendAnalogControl<EventType::AnalogOutputInt32>(-70000, 0, sim_port, CommandStatus::SUCCESS);
+		CHECK(analog("119201") == "-70000.000000");
+		SendAnalogControl<EventType::AnalogOutputFloat32>(1.5f, 0, sim_port, CommandStatus::SUCCESS);
+		CHECK(analog("118281") == "1.500000");
+		SendAnalogControl<EventType::AnalogOutputDouble64>(123.25, 0, sim_port, CommandStatus::SUCCESS);
+		CHECK(analog("119201") == "123.250000");
+
+		//the status echo carries the value on the control's own index
+		auto status_event = collector.Wait(EventType::AnalogOutputStatus, 0);
+		REQUIRE(status_event);
+		CHECK(status_event->GetPayload<EventType::AnalogOutputStatus>() == 123.25);
+		auto analog_event = collector.Wait(EventType::Analog, 118281);
+		REQUIRE(analog_event);
+		CHECK(analog_event->GetPayload<EventType::Analog>() == 123.25);
+
+		//a status echo without feedback analogs
+		SendAnalogControl<EventType::AnalogOutputDouble64>(9, 3, sim_port, CommandStatus::SUCCESS);
+		status_event = collector.Wait(EventType::AnalogOutputStatus, 3);
+		REQUIRE(status_event);
+		CHECK(status_event->GetPayload<EventType::AnalogOutputStatus>() == 9);
+
+		//a control with neither leaves everything alone
+		collector.Clear();
+		SendAnalogControl<EventType::AnalogOutputDouble64>(7, 1, sim_port, CommandStatus::SUCCESS);
+		CHECK(analog("119201") == "123.250000");
+		CHECK_FALSE(collector.Wait(EventType::AnalogOutputStatus, 1, std::chrono::milliseconds(100)));
+
+		SendAnalogControl<EventType::AnalogOutputDouble64>(7, 2, sim_port, CommandStatus::NOT_SUPPORTED);
+
+		//one forced feedback analog blocks the control and changes nothing
+		const IUIResponder* resp = std::get<1>(sim_port->GetUIResponder());
+		CHECK(resp->ExecuteCommand("ForcePoint", BuildParams("Analog", "118281", "5"))["RESULT"].asString() == "Success");
+		collector.Clear();
+		SendAnalogControl<EventType::AnalogOutputDouble64>(7, 0, sim_port, CommandStatus::BLOCKED);
+		CHECK(analog("118281") == "5.000000");
+		CHECK(analog("119201") == "123.250000");
+		CHECK_FALSE(collector.Wait(EventType::AnalogOutputStatus, 0, std::chrono::milliseconds(100)));
+		sim_port->Disable();
+		sim_port->UnSubscribe("EventCollector");
 	}
 
 	UnLoadModule(port_lib);

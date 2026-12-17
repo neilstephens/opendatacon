@@ -86,6 +86,8 @@ void SimPortConf::ProcessElements(const Json::Value& json_root)
 		m_ProcessBinaries(json_root["Binaries"]);
 	if(json_root.isMember("BinaryControls"))
 		m_ProcessBinaryControls(json_root["BinaryControls"]);
+	if(json_root.isMember("AnalogControls"))
+		m_ProcessAnalogControls(json_root["AnalogControls"]);
 }
 
 DB_STATEMENT SimPortConf::GetDBStat(const EventType ev_type, const size_t index) const
@@ -421,6 +423,35 @@ void SimPortConf::m_ProcessBinaryControls(const Json::Value& binary_controls)
 	}
 }
 
+void SimPortConf::m_ProcessAnalogControls(const Json::Value& analog_controls)
+{
+	for(Json::ArrayIndex n = 0; n < analog_controls.size(); ++n)
+	{
+		const auto& control = analog_controls[n];
+		if(!control.isMember("Index"))
+		{
+			Log.Error("An AnalogControl needs an \"Index\" : '{}'", control.toStyledString());
+			continue;
+		}
+		AnalogControlConf conf;
+		bool valid = true;
+		for(const auto& feedback : control["FeedbackAnalogs"])
+		{
+			if(!IsIndex(EventType::Analog, feedback.asUInt()))
+			{
+				Log.Error("Invalid \"FeedbackAnalogs\" entry (it must be a configured analog index) : '{}'", control.toStyledString());
+				valid = false;
+				break;
+			}
+			conf.feedback_analogs.push_back(feedback.asUInt());
+		}
+		if(!valid)
+			continue;
+		conf.publish_status = control.get("PublishStatusEvent", false).asBool();
+		m_analog_controls[control["Index"].asUInt()] = std::move(conf);
+	}
+}
+
 void SimPortConf::m_ProcessSQLite3(const Json::Value& sqlite, const std::string& type, const std::size_t index)
 {
 	auto filename = m_db_defaults.db_filename;
@@ -636,4 +667,10 @@ void SimPortConf::m_ProcessFeedbackPosition(const Json::Value& feedback_position
 		}
 
 	m_pport_data->CreateBinaryControl(index, m_name, type, indexes, actions, lower_limit, raise_limit, tap_step);
+}
+
+const AnalogControlConf* SimPortConf::GetAnalogControl(std::size_t index) const
+{
+	const auto it = m_analog_controls.find(index);
+	return it == m_analog_controls.end() ? nullptr : &it->second;
 }

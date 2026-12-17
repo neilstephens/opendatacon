@@ -61,6 +61,12 @@ struct SQLite3Defaults
 	std::string db_query = "select timestamp,value from events where [index] = :INDEX and type = :TYPE";
 };
 
+struct AnalogControlConf
+{
+	std::vector<std::size_t> feedback_analogs;
+	bool publish_status = false;
+};
+
 class SimPortConf: public DataPortConf
 {
 public:
@@ -101,6 +107,7 @@ public:
 
 	std::vector<std::shared_ptr<BinaryFeedback>> BinaryFeedbacks(std::size_t index) const;
 	std::shared_ptr<PositionFeedback> GetPositionFeedback(std::size_t index) const;
+	const AnalogControlConf* GetAnalogControl(std::size_t index) const;
 
 	std::atomic_bool abs_analogs;
 	std::atomic<double> std_dev_scaling;
@@ -115,6 +122,8 @@ private:
 	std::unordered_map<std::string, TimestampMode> m_db_ts_handling;
 	std::unordered_map<std::string, int64_t> m_db_day_start;
 	std::shared_ptr<SimPortData> m_pport_data;
+	//read only after configuration
+	std::unordered_map<std::size_t, AnalogControlConf> m_analog_controls;
 
 	TimestampMode m_ParseTimestampHandling(const std::string& ts_mode) const;
 	bool m_ParseDayStart(const Json::Value& day_start, int64_t& offset_ms) const;
@@ -123,6 +132,7 @@ private:
 	void m_ProcessAnalogs(const Json::Value& analogs);
 	void m_ProcessBinaries(const Json::Value& binaires);
 	void m_ProcessBinaryControls(const Json::Value& binary_controls);
+	void m_ProcessAnalogControls(const Json::Value& analog_controls);
 	void m_ProcessSQLite3(const Json::Value& sqlite, const std::string& type, const std::size_t index);
 	void m_ProcessFeedbackBinaries(const Json::Value& feedback_binaries, std::size_t index,
 		std::size_t update_interval);
