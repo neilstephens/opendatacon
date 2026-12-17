@@ -60,9 +60,6 @@ void ExportTranslationObjects(lua_State* const L,
 	const std::string& Name,
 	const std::string& LogName);
 
-//Close every translation object created through L: nothing more is called. On the Lua strand. Afterwards objects can't be created if permanent.
-void CloseTranslationObjects(lua_State* const L, bool permanent);
-
 //The number of native translation objects that exist (created and not yet destroyed): for tests.
 size_t TranslationObjectCount();
 

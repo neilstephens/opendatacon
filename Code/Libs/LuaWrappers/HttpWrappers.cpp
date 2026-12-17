@@ -81,10 +81,8 @@ asio::io_context& IoContext(odc::asio_service& ios)
 const char* const ServerMeta = "odc.HTTPServer";
 const char* const ResponseMeta = "odc.HTTPResponse";
 const char* const CtxMeta = "odc.HttpContext";
-const char* const CtxKey = "odc.HttpContext";
 const char* const ClientMeta = "odc.HTTPClient";
 const char* const ClientCtxMeta = "odc.HttpClientContext";
-const char* const ClientCtxKey = "odc.HttpClientContext";
 
 constexpr uint64_t MaxTimeMs = std::numeric_limits<int32_t>::max();
 
@@ -481,7 +479,6 @@ public:
 	{
 		PortInfo port;
 		std::set<std::shared_ptr<HttpServerObj>> live; //Lua strand only
-		bool dead = false;
 	};
 
 	static std::shared_ptr<HttpServerObj> Create(const PortInfo& port, std::weak_ptr<Context> ctx, const HttpOpts& opts)
@@ -562,7 +559,7 @@ public:
 		if(state == State::Started)
 			return PushTrue(L);
 		auto ctx = ctx_weak.lock();
-		if(!ctx || ctx->dead)
+		if(!ctx)
 			return PushError(L,"aborted");
 		if(!opts.tls && !IsLoopback(opts.address))
 			LogMsg(port.logname,spdlog::level::warn,port.name,"HTTPServer "+Desc()+": listening on a non-loopback address, without TLS.");
@@ -610,7 +607,7 @@ public:
 
 	int LuaStop(lua_State* L)
 	{
-		Stop(false);
+		Stop();
 		return PushTrue(L);
 	}
 
@@ -621,7 +618,7 @@ public:
 	}
 
 	//Stops the server: no more connections, the connections closed, the unanswered requests dropped, the handle released. No handler is called afterwards.
-	void Stop(bool port_closing)
+	void Stop()
 	{
 		if(state != State::Started)
 			return;
@@ -639,7 +636,7 @@ public:
 			luaL_unref(port.L,LUA_REGISTRYINDEX,handle_ref);
 			handle_ref = LUA_NOREF;
 		}
-		LogMsg(port.logname,spdlog::level::debug,port.name,"HTTPServer "+Desc()+(port_closing ? " stopped (the port is closing)." : " stopped."));
+		LogMsg(port.logname,spdlog::level::debug,port.name,"HTTPServer "+Desc()+" stopped.");
 	}
 
 	void Forget(const std::shared_ptr<HttpResponse>& r)
@@ -1878,7 +1875,6 @@ public:
 	{
 		PortInfo port;
 		std::set<std::shared_ptr<HttpClientObj>> live; //the clients with requests in flight (Lua strand only)
-		bool dead = false;
 	};
 
 	static std::shared_ptr<HttpClientObj> Create(const PortInfo& port, std::weak_ptr<Context> ctx, const ClientOpts& opts)
@@ -1990,7 +1986,7 @@ public:
 		std::unique_ptr<ClientImpl> impl;
 		if(closed)
 			error = "closed";
-		else if(!ctx || ctx->dead)
+		else if(!ctx)
 			error = "aborted";
 		else
 			impl = MakeImpl(error,detail);
@@ -2066,32 +2062,6 @@ public:
 		Abort("aborted");
 		lua_pushboolean(L,1);
 		return 1;
-	}
-
-	//The port is closing: nothing is called back, nothing is left
-	void CloseForPort()
-	{
-		closed = true;
-		auto self = shared_from_this();
-		const auto all = inflight;
-		inflight.clear();
-		for(const auto& e : all)
-		{
-			auto& req = *e.second;
-			req.done = true;
-			if(req.timer)
-				req.timer->cancel();
-			if(req.impl)
-			{
-				req.impl->Stop();
-				PostDestroy(std::move(req.impl));
-			}
-			if(req.cb_ref != LUA_NOREF)
-				luaL_unref(port.L,LUA_REGISTRYINDEX,req.cb_ref);
-		}
-		if(auto ctx = ctx_weak.lock())
-			ctx->live.erase(self);
-		LogMsg(port.logname,spdlog::level::debug,port.name,"HTTPClient "+Desc()+" closed (the port is closing).");
 	}
 
 	std::string Desc() const
@@ -2750,8 +2720,6 @@ void ExportHttpWrappers(lua_State* const L,
 	auto p = lua_newuserdatauv(L,sizeof(std::shared_ptr<HttpServerObj::Context>),0);
 	new(p) std::shared_ptr<HttpServerObj::Context>(ctx);
 	luaL_setmetatable(L,CtxMeta);
-	lua_pushvalue(L,-1);
-	lua_setfield(L,LUA_REGISTRYINDEX,CtxKey);
 	lua_pushcclosure(L,ServerNew,1);
 	lua_setfield(L,-2,"HTTPServer");
 
@@ -2775,40 +2743,10 @@ void ExportHttpWrappers(lua_State* const L,
 	auto cp = lua_newuserdatauv(L,sizeof(std::shared_ptr<HttpClientObj::Context>),0);
 	new(cp) std::shared_ptr<HttpClientObj::Context>(client_ctx);
 	luaL_setmetatable(L,ClientCtxMeta);
-	lua_pushvalue(L,-1);
-	lua_setfield(L,LUA_REGISTRYINDEX,ClientCtxKey);
 	lua_pushcclosure(L,ClientNew,1);
 	lua_setfield(L,-2,"HTTPClient");
 	ExportHttpHelpers(L);
 	lua_pop(L,1);
-}
-
-void CloseHttpObjects(lua_State* const L, bool permanent)
-{
-	lua_getfield(L,LUA_REGISTRYINDEX,ClientCtxKey);
-	auto cp = static_cast<std::shared_ptr<HttpClientObj::Context>*>(lua_touserdata(L,-1));
-	std::shared_ptr<HttpClientObj::Context> client_ctx = cp ? *cp : nullptr;
-	lua_pop(L,1);
-	if(client_ctx)
-	{
-		if(permanent)
-			client_ctx->dead = true;
-		const auto live = client_ctx->live;
-		for(const auto& o : live)
-			o->CloseForPort();
-	}
-
-	lua_getfield(L,LUA_REGISTRYINDEX,CtxKey);
-	auto p = static_cast<std::shared_ptr<HttpServerObj::Context>*>(lua_touserdata(L,-1));
-	std::shared_ptr<HttpServerObj::Context> ctx = p ? *p : nullptr;
-	lua_pop(L,1);
-	if(!ctx)
-		return;
-	if(permanent)
-		ctx->dead = true;
-	const auto live = ctx->live;
-	for(const auto& o : live)
-		o->Stop(true);
 }
 
 size_t HttpObjectCount()

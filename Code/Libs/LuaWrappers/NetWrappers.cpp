@@ -59,7 +59,6 @@ namespace
 {
 const char* const SockMeta = "odc.Socket";
 const char* const CtxMeta = "odc.NetContext";
-const char* const CtxKey = "odc.NetContext";
 
 constexpr uint64_t MaxTimeMs = std::numeric_limits<int32_t>::max();
 
@@ -419,13 +418,12 @@ std::string ParseTlsOption(lua_State* L, int idx, SockOpts& o)
 	return "";
 }
 
-//what is needed from the context by the objects, and by ExportNetWrappers/CloseNetObjects
+//what is needed from the context by the objects, and by ExportNetWrappers
 class SockObj;
 struct NetCtx
 {
 	PortInfo port;
 	std::set<std::shared_ptr<SockObj>> live; //Lua strand only
-	bool dead = false;                       //the port is being destroyed
 };
 
 enum class State { Created, Opened, Closing, Closed };
@@ -467,7 +465,7 @@ public:
 		if(state == State::Opened)
 			return PushTrue(L);
 		auto ctx = ctx_weak.lock();
-		if(!ctx || ctx->dead)
+		if(!ctx)
 			return PushError(L,"aborted");
 		state = State::Opened;
 		ctx->live.insert(shared_from_this());
@@ -1100,8 +1098,6 @@ void ExportNetWrappers(lua_State* const L,
 	auto p = lua_newuserdatauv(L,sizeof(std::shared_ptr<NetCtx>),0);
 	new(p) std::shared_ptr<NetCtx>(ctx);
 	luaL_setmetatable(L,CtxMeta);
-	lua_pushvalue(L,-1);
-	lua_setfield(L,LUA_REGISTRYINDEX,CtxKey);
 	for(const bool tls : {false,true})
 	{
 		lua_pushvalue(L,-1);
@@ -1110,22 +1106,6 @@ void ExportNetWrappers(lua_State* const L,
 		lua_setfield(L,-3,tls ? "TLSSocket" : "TCPSocket");
 	}
 	lua_pop(L,2);
-}
-
-void CloseNetObjects(lua_State* const L, bool permanent)
-{
-	lua_getfield(L,LUA_REGISTRYINDEX,CtxKey);
-	auto p = static_cast<std::shared_ptr<NetCtx>*>(lua_touserdata(L,-1));
-	std::shared_ptr<NetCtx> ctx = p ? *p : nullptr;
-	lua_pop(L,1);
-	if(!ctx)
-		return;
-	if(permanent)
-		ctx->dead = true;
-	const auto live = ctx->live; //Terminate() takes each out of the set
-	for(const auto& o : live)
-		o->Terminate("aborted","",false);
-	CloseHttpObjects(L,permanent);
 }
 
 size_t NetObjectCount()

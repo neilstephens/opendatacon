@@ -23,8 +23,7 @@
  *      Author: Alan Murray <github@atmurray.net>
  *
  *  HTTP objects for Lua scripts (odc.HTTPServer, odc.HTTPClient and the odc.HTTP helpers), on Simple-Web-Server.
- *  Like the socket objects of NetWrappers.h, ExportWrappersToLua() registers them when the script is to have network access (NetAccess.h), and
- *  CloseNetObjects() (NetWrappers.h) closes them with the sockets.
+ *  Like the socket objects of NetWrappers.h, ExportWrappersToLua() registers them when the script is to have network access (NetAccess.h).
  */
 #ifndef HTTPWRAPPERS_H
 #define HTTPWRAPPERS_H
@@ -41,9 +40,6 @@ void ExportHttpWrappers(lua_State* const L,
 	std::shared_ptr<void> handler_tracker,
 	const std::string& Name,
 	const std::string& LogName);
-
-//Stop every HTTP server and client created through L, with no more handler calls (see CloseNetObjects). On the Lua strand.
-void CloseHttpObjects(lua_State* const L, bool permanent);
 
 //The number of native HTTP objects (servers and clients) that exist and are not yet destroyed
 size_t HttpObjectCount();

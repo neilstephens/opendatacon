@@ -44,7 +44,6 @@ namespace
 {
 const char* const TransMeta = "odc.Translation";
 const char* const CtxMeta = "odc.TranslationContext";
-const char* const CtxKey = "odc.TranslationContext";
 
 std::atomic<size_t> LiveObjects{0};
 
@@ -164,7 +163,6 @@ struct TransCtx
 {
 	PortInfo port;
 	std::set<std::shared_ptr<TransObj>> live; //Lua strand only
-	bool dead = false;                        //the host is being destroyed
 };
 
 class TransObj: public std::enable_shared_from_this<TransObj>
@@ -647,8 +645,6 @@ int TransNew(lua_State* L)
 			};
 	if(!lua_istable(L,1))
 		return fail("invalid_options: options");
-	if(pCtx->dead)
-		return fail("aborted");
 
 	static const std::set<std::string> known{"config","direction","on_message","on_events","on_error"};
 	lua_pushnil(L);
@@ -808,26 +804,9 @@ void ExportTranslationObjects(lua_State* const L,
 	auto p = lua_newuserdatauv(L,sizeof(std::shared_ptr<TransCtx>),0);
 	new(p) std::shared_ptr<TransCtx>(ctx);
 	luaL_setmetatable(L,CtxMeta);
-	lua_pushvalue(L,-1);
-	lua_setfield(L,LUA_REGISTRYINDEX,CtxKey);
 	lua_pushcclosure(L,TransNew,1);
 	lua_setfield(L,-2,"Translation");
 	lua_pop(L,1);
-}
-
-void CloseTranslationObjects(lua_State* const L, bool permanent)
-{
-	lua_getfield(L,LUA_REGISTRYINDEX,CtxKey);
-	auto p = static_cast<std::shared_ptr<TransCtx>*>(lua_touserdata(L,-1));
-	std::shared_ptr<TransCtx> ctx = p ? *p : nullptr;
-	lua_pop(L,1);
-	if(!ctx)
-		return;
-	if(permanent)
-		ctx->dead = true;
-	const auto live = ctx->live; //Terminate() takes each out of the set
-	for(const auto& o : live)
-		o->Terminate();
 }
 
 size_t TranslationObjectCount()
