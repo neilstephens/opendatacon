@@ -134,7 +134,7 @@ void KafkaProducerPort::PortDown()
 	pConf->pEngine->Drain([weak_self,this,pProducer,epoch](bool)
 		{
 			if(auto self = weak_self.lock())
-				OnStateStrand([weak_self,this,pProducer,epoch]()
+				pStateSync->post([weak_self,this,pProducer,epoch]()
 					{
 						if(auto self = weak_self.lock())
 							if(ProducerClosing && CloseEpoch == epoch && pKafkaProducer == pProducer)
