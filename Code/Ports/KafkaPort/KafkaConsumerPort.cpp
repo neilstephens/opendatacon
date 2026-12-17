@@ -56,6 +56,11 @@ void KafkaConsumerPort::Build()
 		Log.Warn("{}: Consumer client.id is not set in the properties, this may cause issues when reloading/restarting (can't resume from the same offset)", Name);
 	}
 
+	//the port commits offsets itself, once records are fed to the codecs, so the client mustn't as well
+	if(const auto auto_commit = pConf->NativeKafkaProperties.getProperty("enable.auto.commit"); auto_commit && (*auto_commit == "true" || *auto_commit == "1"))
+		Log.Warn("{}: Consumer enable.auto.commit is true in the properties: ignoring it, as the port commits offsets itself once records are fed to the codecs", Name);
+	pConf->NativeKafkaProperties.put("enable.auto.commit", "false");
+
 	if(pConf->ShareKafkaClient)
 	{
 		Log.Error("{}: Consumer ports cannot share a KafkaClient.", Name);
