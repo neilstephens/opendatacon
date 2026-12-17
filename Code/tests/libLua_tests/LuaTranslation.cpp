@@ -306,6 +306,23 @@ end
 	CHECK(engine.Events.size() == 2);
 }
 
+TEST_CASE(SUITE("A table that raises an error when it's read is an error for that message, not an abort"))
+{
+	IoThreads threads;
+	RegisterLuaTranslation();
+	auto s = LuaSettings(R"lua(
+function serialise(event, sender, extra) return "x" end
+function deserialise(payload, key, hint)
+	return setmetatable({}, { __index = function(t, k) error("no reading " .. k) end })
+end
+)lua");
+	s.ClashDetection = KeyClashDetection::Dynamic;
+	AsyncEngine engine(s, TranslationEngine::Direction::Reverse);
+	engine.FeedPayload("c", "", "anything");
+	CHECK_FALSE(engine.last_ok);
+	CHECK(engine.Events.empty());
+}
+
 TEST_CASE(SUITE("Serialise can hold messages back, and Flush releases them"))
 {
 	IoThreads threads;

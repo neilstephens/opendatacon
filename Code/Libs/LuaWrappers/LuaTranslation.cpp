@@ -30,6 +30,7 @@
 #include <Lua/Wrappers.h>
 #include <Lua/DynamicSymbols.h>
 #include "TranslationWrappers.h"
+#include "RawField.h"
 #include <opendatacon/Translation.h>
 #include <opendatacon/asio.h>
 #include <atomic>
@@ -362,7 +363,7 @@ private:
 	{
 		if(lua_istable(L,-1))
 		{
-			lua_getfield(L,-1,"EventType");
+			GetFieldRaw(L, -1,"EventType");
 			const bool is_list = lua_isnil(L,-1) && lua_rawlen(L,-2) > 0;
 			lua_pop(L,1);
 			if(is_list)

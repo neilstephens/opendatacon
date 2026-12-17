@@ -25,6 +25,7 @@
  */
 
 #include "IOTypeWrappers.h"
+#include "RawField.h"
 #include <Lua/CLua.h>
 #include <opendatacon/IOTypes.h>
 
@@ -472,7 +473,7 @@ std::shared_ptr<odc::EventInfo> EventInfoFromLua(lua_State* const L, const std::
 	}
 
 	//EventType
-	lua_getfield(L, idx, "EventType");
+	GetFieldRaw(L, idx, "EventType");
 	if(!lua_isinteger(L,-1))
 	{
 		if(auto log = odc::spdlog_get(LogName))
@@ -483,27 +484,27 @@ std::shared_ptr<odc::EventInfo> EventInfoFromLua(lua_State* const L, const std::
 	auto event = std::make_shared<odc::EventInfo>(et);
 
 	//Index
-	lua_getfield(L, idx, "Index");
+	GetFieldRaw(L, idx, "Index");
 	if(lua_isinteger(L,-1))
 		event->SetIndex(lua_tointeger(L,-1));
 
 	//SourcePort
-	lua_getfield(L, idx, "SourcePort");
+	GetFieldRaw(L, idx, "SourcePort");
 	if(lua_isstring(L,-1))
 		event->SetSource(lua_tostring(L,-1));
 
 	//QualityFlags
-	lua_getfield(L, idx, "QualityFlags");
+	GetFieldRaw(L, idx, "QualityFlags");
 	if(lua_isinteger(L,-1))
 		event->SetQuality(static_cast<odc::QualityFlags>(lua_tointeger(L,-1)));
 
 	//Timestamp
-	lua_getfield(L, idx, "Timestamp");
+	GetFieldRaw(L, idx, "Timestamp");
 	if(lua_isinteger(L,-1))
 		event->SetTimestamp(lua_tointeger(L,-1));
 
 	//Payload
-	lua_getfield(L, idx, "Payload");
+	GetFieldRaw(L, idx, "Payload");
 	try
 	{
 		PopPayload(L, event);
@@ -531,11 +532,11 @@ template<> odc::DBB PopPayload(lua_State* const L)
 	if(!lua_istable(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -1, "First");
+	GetFieldRaw(L, -1, "First");
 	if(!lua_isboolean(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -2, "Second");
+	GetFieldRaw(L, -2, "Second");
 	if(!lua_isboolean(L,-1))
 		throw std::invalid_argument(err);
 
@@ -575,15 +576,15 @@ template<> odc::TAI PopPayload(lua_State* const L)
 	if(!lua_istable(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -1, "Timestamp");
+	GetFieldRaw(L, -1, "Timestamp");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -2, "Interval");
+	GetFieldRaw(L, -2, "Interval");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -3, "Units");
+	GetFieldRaw(L, -3, "Units");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
@@ -596,11 +597,11 @@ template<> odc::SS PopPayload(lua_State* const L)
 	if(!lua_istable(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -1, "First");
+	GetFieldRaw(L, -1, "First");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -2, "Second");
+	GetFieldRaw(L, -2, "Second");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
@@ -613,23 +614,23 @@ template<> odc::ControlRelayOutputBlock PopPayload(lua_State* const L)
 	if(!lua_istable(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -1, "ControlCode");
+	GetFieldRaw(L, -1, "ControlCode");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -2, "Count");
+	GetFieldRaw(L, -2, "Count");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -3, "msOnTime");
+	GetFieldRaw(L, -3, "msOnTime");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -4, "msOffTime");
+	GetFieldRaw(L, -4, "msOffTime");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -5, "CommandStatus");
+	GetFieldRaw(L, -5, "CommandStatus");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
@@ -649,11 +650,11 @@ template<> odc::AO16 PopPayload(lua_State* const L)
 	if(!lua_istable(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -1, "Value");
+	GetFieldRaw(L, -1, "Value");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -2, "CommandStatus");
+	GetFieldRaw(L, -2, "CommandStatus");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
@@ -666,11 +667,11 @@ template<> odc::AO32 PopPayload(lua_State* const L)
 	if(!lua_istable(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -1, "Value");
+	GetFieldRaw(L, -1, "Value");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -2, "CommandStatus");
+	GetFieldRaw(L, -2, "CommandStatus");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
@@ -683,11 +684,11 @@ template<> odc::AOF PopPayload(lua_State* const L)
 	if(!lua_istable(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -1, "Value");
+	GetFieldRaw(L, -1, "Value");
 	if(!lua_isnumber(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -2, "CommandStatus");
+	GetFieldRaw(L, -2, "CommandStatus");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
@@ -700,11 +701,11 @@ template<> odc::AOD PopPayload(lua_State* const L)
 	if(!lua_istable(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -1, "Value");
+	GetFieldRaw(L, -1, "Value");
 	if(!lua_isnumber(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -2, "CommandStatus");
+	GetFieldRaw(L, -2, "CommandStatus");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
@@ -735,11 +736,11 @@ template<> odc::AbsTime_n_SysOffs PopPayload(lua_State* const L)
 	if(!lua_istable(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -1, "AbsTime");
+	GetFieldRaw(L, -1, "AbsTime");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
-	lua_getfield(L, -2, "SysOffs");
+	GetFieldRaw(L, -2, "SysOffs");
 	if(!lua_isinteger(L,-1))
 		throw std::invalid_argument(err);
 
