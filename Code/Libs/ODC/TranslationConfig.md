@@ -677,7 +677,7 @@ deserialiser->Feed(payload, key_context);
 * Inputs are owned by the translator once given (they may be used later on another thread).
 * An output is never called after the translator has been shut down.
 * The order of the messages from one translator is kept. Between translators it isn't: two points with different codecs can have their messages in a different order from the events.
-* A consumer commits a record's offset once it has been fed to the translator, as the translator owns it from then on (a clean stop drains them). Back-pressure is the number of fed records that aren't finished: `MaxRecordsInFlight`.
+* A consumer commits a record's offset once it has been fed to the translator (the port sets `enable.auto.commit` to `false` itself, so the client doesn't commit offsets as well), as the translator owns it from then on (a clean stop drains them). Back-pressure is the number of fed records that aren't finished: `MaxRecordsInFlight`.
 
 The `TranslationEngine` has the same shape, and adds the channel and key to a message. The C API gets matching functions that take **callbacks** (with a user pointer) for messages, events and errors, a way to feed values and a variant, a flush, and a destroy that guarantees that no callback runs after it returns. There are no blocking wrappers.
 

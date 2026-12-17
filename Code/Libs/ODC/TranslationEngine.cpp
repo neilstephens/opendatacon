@@ -253,7 +253,8 @@ struct ReverseKeyHash
 	{
 		auto h1 = std::hash<std::string>()(k.Channel);
 		auto h2 = std::hash<std::string>()(k.Key);
-		return h1 ^ (h2 + 0x9e3779b97f4a7c15ULL + (h1 << 6) + (h1 >> 2));
+		constexpr size_t golden = static_cast<size_t>(0x9e3779b97f4a7c15ULL); //(2^64 over the golden ratio, as much of it as a size_t has)
+		return h1 ^ (h2 + golden + (h1 << 6) + (h1 >> 2));
 	}
 };
 

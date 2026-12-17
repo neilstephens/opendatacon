@@ -211,6 +211,8 @@ const std::vector<std::string>& PayloadPartNames(EventType type);
 inline bool IsCompositePayload(EventType type) { return !PayloadPartNames(type).empty(); }
 //The quality flags that can be named
 const std::vector<std::pair<std::string,QualityFlags>>& QualityFlagNames();
+//Throws TranslationError for a <QUALITY:x> or <PAYLOAD:x> that can never be right, so that it's found when the codec is made
+void CheckFieldRef(const FieldRef& ref);
 
 //A scalar payload as a value (monostate for a composite payload, or none)
 Value PayloadValue(const EventInfo& event);

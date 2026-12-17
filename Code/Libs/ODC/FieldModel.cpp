@@ -609,6 +609,27 @@ const std::vector<std::string>& PayloadPartNames(EventType type)
 	}
 }
 
+void CheckFieldRef(const FieldRef& ref)
+{
+	if(ref.Kind == FieldKind::QualityFlag)
+	{
+		for(const auto& [name, flag] : QualityFlagNames())
+			if(name == ref.Name)
+				return;
+		throw TranslationError(ref.Text() + " isn't a quality flag");
+	}
+	if(ref.Kind == FieldKind::PayloadPart)
+	{
+		for(auto type = static_cast<uint8_t>(EventType::BeforeRange) + 1; type < static_cast<uint8_t>(EventType::AfterRange); ++type)
+		{
+			const auto& parts = PayloadPartNames(static_cast<EventType>(type));
+			if(std::find(parts.begin(), parts.end(), ref.Name) != parts.end())
+				return;
+		}
+		throw TranslationError(ref.Text() + " isn't a part of any payload");
+	}
+}
+
 const std::vector<std::pair<std::string,QualityFlags>>& QualityFlagNames()
 {
 	static const std::vector<std::pair<std::string,QualityFlags>> names =

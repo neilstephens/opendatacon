@@ -999,3 +999,35 @@ TEST_CASE(SUITE("The default point identities are one list for each layout, and 
 		{"Alias"}, {"Name", "Alias"}
 	});
 }
+
+TEST_CASE(SUITE("PublishSequenceGuarantee: the messages are in the order of the events, unless it's false"))
+{
+	constexpr size_t N = 2000;
+	for(const bool guarantee : {true, false})
+	{
+		INFO("PublishSequenceGuarantee " << guarantee);
+		TranslationConfig config;
+		config.PublishSequenceGuarantee = guarantee;
+		SerialiserHarness h(R"({"Type": "Template", "Template": "<INDEX>"})", config);
+		for(size_t i = 0; i < N; ++i)
+			h.Ser->Feed(h.Context(MakeAnalog(i, 1.0)));
+		DoneWaiter waiter;
+		h.Ser->Drain(waiter.Callback());
+		waiter.Wait();
+
+		std::scoped_lock lck(h.Mutex);
+		REQUIRE(h.Out.size() == N);
+		std::set<std::string> distinct;
+		size_t in_order = 0;
+		for(size_t i = 0; i < N; ++i)
+		{
+			const auto text = std::string(h.Out[i].Payload.begin(), h.Out[i].Payload.end());
+			distinct.insert(text);
+			in_order += text == std::to_string(i);
+		}
+		//none lost, none twice
+		CHECK(distinct.size() == N);
+		if(guarantee)
+			CHECK(in_order == N);
+	}
+}

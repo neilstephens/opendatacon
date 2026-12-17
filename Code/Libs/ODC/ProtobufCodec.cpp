@@ -728,14 +728,13 @@ Data DecodeMessage(const Message& msg, pb_Slice s, int depth)
 			Bad("there's a field with the number 0");
 		const auto* field = msg.FindByNumber(static_cast<int32_t>(pb_gettag(tag)));
 		const auto wire_type = pb_gettype(tag);
-		if(!field || field->IsMap)
+		//(a map or a group isn't read, as a field that isn't known isn't)
+		if(!field || field->IsMap || field->Type == Kind::Group)
 		{
 			if(!pb_skipvalue(&s, tag))
 				Bad("a field that isn't known is cut short");
 			continue;
 		}
-		if(field->Type == Kind::Group)
-			Bad("the field '" + field->Name + "' is a group, which isn't supported");
 		auto& slot = slots[msg.IndexOf(*field)];
 		const bool matches = wire_type == WireTypeOf(field->Type);
 

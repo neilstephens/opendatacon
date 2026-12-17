@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <regex>
 #include <set>
@@ -133,6 +134,7 @@ FieldSpec BuildSpec(const Json::Value& obj, const FieldRef& ref, const std::stri
 		spec = *inherited;
 	else
 	{
+		CheckFieldRef(ref);
 		spec.Ref = ref;
 		spec.Policy = common.Policy;
 	}
@@ -190,6 +192,7 @@ FieldSpec CodecCommon::Spec(const FieldRef& ref) const
 	auto it = Fields.find(ref.Text());
 	if(it != Fields.end())
 		return it->second;
+	CheckFieldRef(ref);
 	FieldSpec spec;
 	spec.Ref = ref;
 	spec.Key = ref.Text();
@@ -662,7 +665,12 @@ namespace
 {
 std::string NewUuid()
 {
-	thread_local std::mt19937_64 gen{std::random_device{}()};
+	thread_local std::mt19937_64 gen = []
+						     {
+							     std::random_device rd;
+							     std::seed_seq seed{rd(), rd(), rd(), rd(), rd(), rd(), rd(), rd()};
+							     return std::mt19937_64(seed);
+						     }();
 	uint64_t hi = gen(), lo = gen();
 	hi = (hi & 0xFFFFFFFFFFFF0FFFULL) | 0x0000000000004000ULL;
 	lo = (lo & 0x3FFFFFFFFFFFFFFFULL) | 0x8000000000000000ULL;
@@ -1377,6 +1385,11 @@ std::shared_ptr<EventInfo> AssembleEvent(const Captures& item, const Captures* e
 		if(!res.Ok())
 		{
 			error = "Failed to read the Index: " + res.Message;
+			return nullptr;
+		}
+		if(std::get<uint64_t>(u) > std::numeric_limits<size_t>::max())
+		{
+			error = "The Index is too big";
 			return nullptr;
 		}
 		index = static_cast<size_t>(std::get<uint64_t>(u));

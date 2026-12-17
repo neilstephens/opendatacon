@@ -138,6 +138,16 @@ Schema::Schema(const std::string& descriptor_set)
 				e->Names.emplace(f->number, Text(f->name));
 				e->Numbers.emplace(Text(f->name), f->number);
 			}
+			//(pb_nextfield has one name for each number: the names table has the aliases too. Its entries are pb.h's pb_FieldEntry, which isn't in the header.)
+			struct NameEntry
+			{
+				pb_Entry entry;
+				const pb_Field* value;
+			};
+			const pb_Entry* entry = nullptr;
+			while(pb_nextentry(&t->field_names, &entry))
+				if(auto alias = reinterpret_cast<const NameEntry*>(entry)->value)
+					e->Numbers.emplace(Text(alias->name), alias->number);
 			enums[t] = e.get();
 			Enums.push_back(std::move(e));
 		}

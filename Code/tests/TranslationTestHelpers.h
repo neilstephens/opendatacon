@@ -182,6 +182,8 @@ struct SerialiserHarness
 {
 	std::shared_ptr<IoThreads> Threads = AcquireIoThreads();
 	std::shared_ptr<ISerialiser> Ser;
+	//(the outputs of codecs that run in parallel are called at the same time)
+	std::mutex Mutex;
 	std::vector<MessageOut> Out;
 	std::vector<std::string> Errors;
 	TranslationConfig Config;
@@ -196,7 +198,8 @@ struct SerialiserHarness
 		env.Params = params;
 		env.Origin = "test";
 		Ser = TranslationFactory::CreateSerialiser(ParseJSON(definition), env);
-		Ser->SetOutput([this](MessageOut&& m){ Out.push_back(std::move(m)); }, [this](const std::string& e){ Errors.push_back(e); });
+		Ser->SetOutput([this](MessageOut&& m){ std::scoped_lock lck(Mutex); Out.push_back(std::move(m)); },
+			[this](const std::string& e){ std::scoped_lock lck(Mutex); Errors.push_back(e); });
 	}
 
 	//Feeds a batch and waits for it
@@ -246,6 +249,7 @@ struct DeserialiserHarness
 {
 	std::shared_ptr<IoThreads> Threads = AcquireIoThreads();
 	std::shared_ptr<IDeserialiser> Des;
+	std::mutex Mutex;
 	std::vector<EventsOut> Out;
 	std::vector<std::string> Errors;
 
@@ -256,7 +260,8 @@ struct DeserialiserHarness
 		env.Params = params;
 		env.Origin = "test";
 		Des = TranslationFactory::CreateDeserialiser(ParseJSON(definition), env);
-		Des->SetOutput([this](EventsOut&& e){ Out.push_back(std::move(e)); }, [this](const std::string& e){ Errors.push_back(e); });
+		Des->SetOutput([this](EventsOut&& e){ std::scoped_lock lck(Mutex); Out.push_back(std::move(e)); },
+			[this](const std::string& e){ std::scoped_lock lck(Mutex); Errors.push_back(e); });
 	}
 
 	//All the events of a message. Throws on an error.
@@ -302,9 +307,9 @@ public:
 		Engine(TranslationEngine::Create(s, ptm, direction))
 	{
 		Engine->SetOutputs(
-			[this](TranslationEngine::Message&& m){ Messages.push_back(std::move(m)); },
-			[this](EventsOut&& e){ Events.push_back(std::move(e)); },
-			[this](const std::string& e){ Errors.push_back(e); });
+			[this](TranslationEngine::Message&& m){ std::scoped_lock lck(Mutex); Messages.push_back(std::move(m)); },
+			[this](EventsOut&& e){ std::scoped_lock lck(Mutex); Events.push_back(std::move(e)); },
+			[this](const std::string& e){ std::scoped_lock lck(Mutex); Errors.push_back(e); });
 	}
 
 	//Waits for everything that was fed to be processed
@@ -356,6 +361,7 @@ public:
 
 	std::shared_ptr<IoThreads> Threads = AcquireIoThreads();
 	std::unique_ptr<TranslationEngine> Engine;
+	std::mutex Mutex;
 	std::vector<TranslationEngine::Message> Messages;
 	std::vector<EventsOut> Events;
 	std::vector<std::string> Errors;

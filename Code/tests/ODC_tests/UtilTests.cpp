@@ -201,6 +201,12 @@ TEST_CASE(SUITE("DateTime parses up to 9 fractional digits, truncated to millise
 	CHECK_THROWS(datetime_to_since_epoch("2023-11-14T22:13:20.1234567890Z",options));
 	CHECK_THROWS(datetime_to_since_epoch("2023-11-14T22:13:20.12x4Z",options));
 
+	//the years outside what a time in nanoseconds has (1677 to 2262) are read correctly, or are errors, and don't wrap
+	CHECK(datetime_to_since_epoch("3000-01-01T00:00:00Z",options) == 32503680000000ULL);
+	CHECK(datetime_to_since_epoch("9999-12-31T23:59:59.999999999Z",options) == 253402300799999ULL);
+	CHECK_THROWS(datetime_to_since_epoch("1600-01-01T00:00:00Z",options));
+	CHECK_THROWS(datetime_to_since_epoch("2023-13-14T22:13:20Z",options));
+
 	//it truncates, it doesn't round
 	CHECK(datetime_to_since_epoch("2023-11-14T22:13:20.999999999Z",options) == whole+999);
 	CHECK(datetime_to_since_epoch("1970-01-01T00:00:00.000999Z",options) == 0);

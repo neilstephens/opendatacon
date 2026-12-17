@@ -370,6 +370,11 @@ TEST_CASE(SUITE("layout config errors"))
 				 CHECK_THROWS_WITH(error(JsonCodec(item, more)), Catch::Contains(what));
 			 };
 	fails(R"({"a": {"$Bad": 1}})", "", "$Bad");
+	//a flag or a part that can never exist is found when the codec is made, not for every event
+	fails(R"({"a": "<QUALITY:NOPE>"})", "", "isn't a quality flag");
+	fails(R"({"a": "<PAYLOAD:Nope>"})", "", "isn't a part of any payload");
+	fails(R"({"a": {"$Field": "<QUALITY:online>"}})", "", "isn't a quality flag");
+	CHECK_NOTHROW(error(JsonCodec(R"({"a": "<QUALITY:ONLINE>", "b": "<PAYLOAD:Count>"})")));
 	fails(R"({"a": {"$Ref": "nothing"}})", "", "nothing");
 	fails(R"({"a": {"$Ref": "x"}})", R"("Fragments": {"x": {"$Ref": "x"}})", "refers to itself");
 	fails(R"({"a": {"$Ref": "x"}})", R"("Fragments": {"x": {"b": {"$Ref": "y"}}, "y": {"c": {"$Ref": "x"}}})", "refers to itself");
