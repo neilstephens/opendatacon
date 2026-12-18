@@ -25,7 +25,7 @@
 
 #include "ProtoSchema.h"
 #include "SparkplugBDescriptor.h"
-#include <opendatacon/Layout.h>
+#include "Layout.h"
 #include <algorithm>
 #include <fstream>
 #include <iterator>

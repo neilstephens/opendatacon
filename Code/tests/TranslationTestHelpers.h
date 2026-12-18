@@ -34,7 +34,7 @@
 #define TRANSLATIONTESTHELPERS_H
 
 #include <opendatacon/TranslationEngine.h>
-#include <opendatacon/Layout.h>
+#include "Layout.h"
 #include "ThreadPool.h"
 #include <catch.hpp>
 #include <chrono>
@@ -195,9 +195,10 @@ struct SerialiserHarness
 		CodecEnv env;
 		env.Config = config;
 		env.Role = role;
-		env.Params = params;
 		env.Origin = "test";
-		Ser = TranslationFactory::CreateSerialiser(ParseJSON(definition), env);
+		auto def = ParseJSON(definition);
+		env.Params = ResolveCodecParams(def, Json::Value(), params, env.Origin);
+		Ser = TranslationFactory::CreateSerialiser(def, env);
 		Ser->SetOutput([this](MessageOut&& m){ std::scoped_lock lck(Mutex); Out.push_back(std::move(m)); },
 			[this](const std::string& e){ std::scoped_lock lck(Mutex); Errors.push_back(e); });
 	}
@@ -257,9 +258,10 @@ struct DeserialiserHarness
 	{
 		CodecEnv env;
 		env.Config = config;
-		env.Params = params;
 		env.Origin = "test";
-		Des = TranslationFactory::CreateDeserialiser(ParseJSON(definition), env);
+		auto def = ParseJSON(definition);
+		env.Params = ResolveCodecParams(def, Json::Value(), params, env.Origin);
+		Des = TranslationFactory::CreateDeserialiser(def, env);
 		Des->SetOutput([this](EventsOut&& e){ std::scoped_lock lck(Mutex); Out.push_back(std::move(e)); },
 			[this](const std::string& e){ std::scoped_lock lck(Mutex); Errors.push_back(e); });
 	}

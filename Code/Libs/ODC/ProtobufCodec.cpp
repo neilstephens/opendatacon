@@ -34,7 +34,7 @@
  */
 #include "Codecs.h"
 #include "ProtoSchema.h"
-#include <opendatacon/Layout.h>
+#include "Layout.h"
 #include <algorithm>
 #include <limits>
 
@@ -425,12 +425,6 @@ bool WriteScalar(Writer& w, const Field& field, const Value& v, const ConvContex
 	Fail("The field '" + field.Name + "' is a message, so it needs members");
 }
 
-struct Entry
-{
-	const Field* F;
-	const Data* D;
-};
-
 void EncodeMessage(Writer& w, const Message& msg, const Data& data, const ConvContext& cc, int depth);
 
 void EncodeTimestamp(Writer& w, const Field& field, const Data& data, const ConvContext& cc)
@@ -462,8 +456,8 @@ void EncodeSubmessage(Writer& w, const Field& field, const Data& data, const Con
 	w.Delimited([&]{ EncodeMessage(w, *field.Msg, data, cc, depth + 1); });
 }
 
-//The fields that the members of data are: a oneof's name has the member that's set
-void Collect(const Message& msg, const Data& data, const ConvContext& cc, std::vector<Entry>& out)
+//The fields that the members of data are, by their position in the message (so in the order of their numbers): a oneof's name has the member that's set
+void Collect(const Message& msg, const Data& data, const ConvContext& cc, std::vector<const Data*>& out)
 {
 	for(const auto& [key, value] : data.Entries)
 	{
@@ -481,11 +475,7 @@ void Collect(const Message& msg, const Data& data, const ConvContext& cc, std::v
 		if(!field)
 			Fail("The message " + msg.FullName + " has no field '" + name + "'");
 		//one that's there twice is the last
-		auto same = std::find_if(out.begin(), out.end(), [&](const Entry& e){ return e.F == field; });
-		if(same != out.end())
-			same->D = &value;
-		else
-			out.push_back({field, &value});
+		out[msg.IndexOf(*field)] = &value;
 	}
 }
 
@@ -536,20 +526,21 @@ void EncodeMessage(Writer& w, const Message& msg, const Data& data, const ConvCo
 {
 	if(depth > MaxDepth)
 		Fail("The message is nested too deeply");
-	std::vector<Entry> entries;
-	Collect(msg, data, cc, entries);
-	std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b){ return a.F->Number < b.F->Number; });
+	std::vector<const Data*> values(msg.Fields.size());
+	Collect(msg, data, cc, values);
 	std::vector<bool> oneof_set(msg.Oneofs.size());
-	for(const auto& e : entries)
+	for(size_t i = 0; i < values.size(); ++i)
 	{
-		if(e.F->Oneof < 0)
+		const auto& field = msg.Fields[i];
+		if(!values[i] || field.Oneof < 0)
 			continue;
-		if(oneof_set[static_cast<size_t>(e.F->Oneof)])
-			Fail("More than one member of the oneof '" + msg.Oneofs[static_cast<size_t>(e.F->Oneof)].Name + "' is set (" + e.F->Name + ")");
-		oneof_set[static_cast<size_t>(e.F->Oneof)] = true;
+		if(oneof_set[static_cast<size_t>(field.Oneof)])
+			Fail("More than one member of the oneof '" + msg.Oneofs[static_cast<size_t>(field.Oneof)].Name + "' is set (" + field.Name + ")");
+		oneof_set[static_cast<size_t>(field.Oneof)] = true;
 	}
-	for(const auto& e : entries)
-		EncodeField(w, *e.F, *e.D, cc, depth);
+	for(size_t i = 0; i < values.size(); ++i)
+		if(values[i])
+			EncodeField(w, msg.Fields[i], *values[i], cc, depth);
 }
 
 /*********************************************************************/

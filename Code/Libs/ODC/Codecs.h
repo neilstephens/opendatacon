@@ -28,10 +28,36 @@
 #ifndef ODC_CODECS_H
 #define ODC_CODECS_H
 
-#include <opendatacon/Layout.h>
+#include "Layout.h"
+#include <atomic>
+#include <mutex>
 
 namespace odc
 {
+
+//Where the inputs of a translator that doesn't hold state are run: on a strand of its own, so that the outputs are in the order of the inputs, or on the io pool, in parallel.
+//	It knows when the work that was posted is all done.
+class PostedWork: public std::enable_shared_from_this<PostedWork>
+{
+public:
+	void SetPublishSequenceGuarantee(bool guarantee);
+	//Runs work on the strand or the pool. Its argument is true if the translator has been shut down, when the work shouldn't do anything.
+	void Post(std::function<void (bool closed)> work);
+	void Close() { Closed = true; }
+	//Calls done once nothing is pending, so inputs have to stop first: ones that keep arriving can postpone it indefinitely
+	void Drain(DoneCallback done);
+
+private:
+	void Complete();
+	void FireWaiters();
+	std::atomic<bool> Closed {false};
+	std::atomic<size_t> Pending {0};
+	bool Ordered = false;
+	std::once_flag StrandMade;
+	std::shared_ptr<strand_t> Strand; //made when it's first needed. None: the pool
+	std::mutex Mutex;
+	std::vector<DoneCallback> Waiters;
+};
 
 std::shared_ptr<ISerialiser> CreateTemplateSerialiser(const Json::Value& definition, const CodecEnv& env);
 std::shared_ptr<IDeserialiser> CreateTemplateDeserialiser(const Json::Value& definition, const CodecEnv& env);

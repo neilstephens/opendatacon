@@ -37,6 +37,17 @@ inline int GetFieldRaw(lua_State* const L, int idx, const char* key)
 	return lua_rawget(L,idx);
 }
 
+//Restores the size of the Lua stack when it goes out of scope
+struct StackGuard
+{
+	explicit StackGuard(lua_State* const L): L(L), top(lua_gettop(L)) {}
+	~StackGuard(){ lua_settop(L,top); }
+	StackGuard(const StackGuard&) = delete;
+	StackGuard& operator=(const StackGuard&) = delete;
+	lua_State* const L;
+	const int top;
+};
+
 //Like lua_pcall(), but a message that's an error has the traceback of the script in it. The function and its arguments are on the stack, as for lua_pcall().
 inline int PCallTraceback(lua_State* const L, int nargs, int nresults)
 {

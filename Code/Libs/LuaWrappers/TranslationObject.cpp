@@ -34,6 +34,7 @@
 #include "IOTypeWrappers.h"
 #include "NetCommon.h"
 #include "TranslationWrappers.h"
+#include "UtilWrappers.h"
 #include <opendatacon/TranslationEngine.h>
 #include <json/json.h>
 #include <algorithm>
@@ -51,106 +52,6 @@ std::atomic<size_t> LiveObjects{0};
 
 using odcnet::PortInfo;
 using odcnet::LogMsg;
-
-constexpr int MaxConfigDepth = 32;
-
-//A Lua value as JSON: a table is an array if its keys are 1..n, else an object (so an empty table is an empty object). False if there's no JSON form.
-bool LuaToJson(lua_State* L, int idx, Json::Value& out, std::string& why, int depth = 0)
-{
-	idx = lua_absindex(L,idx);
-	switch(lua_type(L,idx))
-	{
-		case LUA_TNIL:
-			out = Json::Value();
-			return true;
-		case LUA_TBOOLEAN:
-			out = static_cast<bool>(lua_toboolean(L,idx));
-			return true;
-		case LUA_TNUMBER:
-			if(lua_isinteger(L,idx))
-				out = static_cast<Json::Int64>(lua_tointeger(L,idx));
-			else
-				out = lua_tonumber(L,idx);
-			return true;
-		case LUA_TSTRING:
-		{
-			size_t len = 0;
-			auto s = lua_tolstring(L,idx,&len);
-			out = std::string(s,len);
-			return true;
-		}
-		case LUA_TTABLE:
-			break;
-		default:
-			why = std::string("a ")+luaL_typename(L,idx)+" has no JSON form";
-			return false;
-	}
-	//(each level of a table uses a few slots of the Lua stack)
-	if(depth > MaxConfigDepth || !lua_checkstack(L,4))
-	{
-		why = "it is nested too deeply";
-		return false;
-	}
-	const auto n = static_cast<lua_Integer>(lua_rawlen(L,idx));
-	size_t count = 0;
-	bool seq = n > 0;
-	lua_pushnil(L);
-	while(lua_next(L,idx))
-	{
-		++count;
-		if(lua_type(L,-2) == LUA_TSTRING)
-			seq = false;
-		else if(!(lua_isinteger(L,-2) && lua_tointeger(L,-2) >= 1 && lua_tointeger(L,-2) <= n))
-		{
-			lua_pop(L,2);
-			why = "a table has a key that isn't a string or a list index";
-			return false;
-		}
-		lua_pop(L,1);
-	}
-	if(seq && static_cast<lua_Integer>(count) != n)
-	{
-		why = "a table mixes a list and named members";
-		return false;
-	}
-	if(seq)
-	{
-		out = Json::Value(Json::arrayValue);
-		for(lua_Integer i = 1; i <= n; ++i)
-		{
-			lua_rawgeti(L,idx,i);
-			Json::Value v;
-			const bool ok = LuaToJson(L,-1,v,why,depth+1);
-			lua_pop(L,1);
-			if(!ok)
-				return false;
-			out.append(v);
-		}
-		return true;
-	}
-	out = Json::Value(Json::objectValue);
-	lua_pushnil(L);
-	while(lua_next(L,idx))
-	{
-		if(lua_type(L,-2) != LUA_TSTRING)
-		{
-			lua_pop(L,2);
-			why = "a table mixes a list and named members";
-			return false;
-		}
-		const std::string k = lua_tostring(L,-2);
-		Json::Value v;
-		const bool ok = LuaToJson(L,-1,v,why,depth+1);
-		if(!ok)
-		{
-			lua_pop(L,2);
-			return false;
-		}
-		out[k] = v;
-		lua_pop(L,1);
-	}
-	return true;
-}
 
 //What a feed() cookie is: a nil, boolean, number or string, given back in the message
 struct LuaCookie
@@ -227,20 +128,11 @@ public:
 	}
 
 	//---- the Lua methods (Lua strand)
-	//(EventInfoFromLua() leaves what it pushed on the stack: put it back, so the arguments after the event are where they were)
-	std::shared_ptr<odc::EventInfo> EventArg(lua_State* L)
-	{
-		const int nargs = lua_gettop(L);
-		auto event = EventInfoFromLua(L,port.name,port.logname,2);
-		lua_settop(L,nargs);
-		return event;
-	}
-
 	int LuaFeed(lua_State* L)
 	{
 		if(closed)
 			return PushError(L,"closed");
-		auto event = EventArg(L);
+		auto event = EventInfoFromLua(L,port.name,port.logname,2);
 		if(!event)
 			return PushError(L,"invalid_options: event");
 		std::string sender;
@@ -331,7 +223,7 @@ public:
 	{
 		if(closed)
 			return PushError(L,"closed");
-		auto event = EventArg(L);
+		auto event = EventInfoFromLua(L,port.name,port.logname,2);
 		if(!event)
 			return PushError(L,"invalid_options: event");
 		std::string sender;

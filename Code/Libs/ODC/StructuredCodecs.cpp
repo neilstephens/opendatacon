@@ -95,13 +95,13 @@ void Emit(jsoncons::json_visitor& out, const Data& d, const ConvContext& cc, boo
 			EmitScalar(out, d.Scalar, cc, bytes_as_text);
 			break;
 		case Data::Kind::Array:
-			out.begin_array();
+			out.begin_array(d.Elements.size());
 			for(const auto& e : d.Elements)
 				Emit(out, e, cc, bytes_as_text);
 			out.end_array();
 			break;
 		case Data::Kind::Map:
-			out.begin_object();
+			out.begin_object(d.Entries.size());
 			for(const auto& [k, v] : d.Entries)
 			{
 				out.key(std::holds_alternative<std::string>(k) ? std::get<std::string>(k) : ValueToText(k, cc));
@@ -169,12 +169,10 @@ Data DecodeJSON(const uint8_t* data, size_t size)
 
 Bytes EncodeCBOR(const Data& data, const ConvContext& cc)
 {
-	//through a tree, so that lengths are definite
-	jsoncons::json_decoder<jsoncons::ojson> tree;
-	Emit(tree, data, cc, false);
-	tree.flush();
 	Bytes out;
-	jsoncons::cbor::encode_cbor(tree.get_result(), out);
+	jsoncons::cbor::cbor_bytes_encoder encoder(out);
+	Emit(encoder, data, cc, false);
+	encoder.flush();
 	return out;
 }
 

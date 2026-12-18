@@ -28,6 +28,8 @@
 
 #include <Lua/Wrappers.h>
 #include "LuaHelpers.h"
+#include "TranslationWrappers.h"
+#include "UtilWrappers.h"
 #include <Lua/DynamicSymbols.h>
 #include <opendatacon/FieldModel.h>
 #include <atomic>
@@ -42,96 +44,6 @@
 
 namespace
 {
-
-void PushJson(lua_State* L, const Json::Value& j)
-{
-	switch(j.type())
-	{
-		case Json::nullValue: lua_pushnil(L); break;
-		case Json::booleanValue: lua_pushboolean(L, j.asBool()); break;
-		case Json::intValue: lua_pushinteger(L, static_cast<lua_Integer>(j.asInt64())); break;
-		case Json::uintValue:
-			//(a number that doesn't fit in a Lua integer is a float, not a negative integer)
-			if(j.asUInt64() > static_cast<uint64_t>(std::numeric_limits<lua_Integer>::max()))
-				lua_pushnumber(L, j.asDouble());
-			else
-				lua_pushinteger(L, static_cast<lua_Integer>(j.asUInt64()));
-			break;
-		case Json::realValue: lua_pushnumber(L, j.asDouble()); break;
-		case Json::stringValue:
-		{
-			const auto& text = j.asString();
-			lua_pushlstring(L, text.data(), text.size());
-			break;
-		}
-		case Json::arrayValue:
-			lua_createtable(L, static_cast<int>(j.size()), 0);
-			for(Json::ArrayIndex i = 0; i < j.size(); ++i)
-			{
-				PushJson(L, j[i]);
-				lua_rawseti(L, -2, i+1);
-			}
-			break;
-		case Json::objectValue:
-			lua_createtable(L, 0, static_cast<int>(j.size()));
-			for(const auto& name : j.getMemberNames())
-			{
-				PushJson(L, j[name]);
-				lua_setfield(L, -2, name.c_str());
-			}
-			break;
-	}
-}
-
-void PushValue(lua_State* L, const odc::Value& v)
-{
-	std::visit([&](const auto& x)
-		{
-			using T = std::decay_t<decltype(x)>;
-			if constexpr (std::is_same_v<T,std::monostate>)
-				lua_pushnil(L);
-			else if constexpr (std::is_same_v<T,bool>)
-				lua_pushboolean(L, x);
-			else if constexpr (std::is_same_v<T,int64_t> || std::is_same_v<T,uint64_t>)
-				lua_pushinteger(L, static_cast<lua_Integer>(x));
-			else if constexpr (std::is_same_v<T,double> || std::is_same_v<T,float>)
-				lua_pushnumber(L, static_cast<lua_Number>(x));
-			else if constexpr (std::is_same_v<T,std::string>)
-				lua_pushlstring(L, x.data(), x.size());
-			else if constexpr (std::is_same_v<T,odc::Bytes>)
-				lua_pushlstring(L, reinterpret_cast<const char*>(x.data()), x.size());
-			else if constexpr (std::is_same_v<T,odc::TimeValue>)
-				lua_pushinteger(L, static_cast<lua_Integer>(x.Ms));
-			else //enumerated values are text
-			{
-				const auto text = odc::ValueToText(odc::Value(x), {});
-				lua_pushlstring(L, text.data(), text.size());
-			}
-		}, v);
-}
-
-bool ToValue(lua_State* L, int idx, odc::Value& out)
-{
-	switch(lua_type(L, idx))
-	{
-		case LUA_TNIL: out = std::monostate(); return true;
-		case LUA_TBOOLEAN: out = lua_toboolean(L, idx) != 0; return true;
-		case LUA_TNUMBER:
-			if(lua_isinteger(L, idx))
-				out = static_cast<int64_t>(lua_tointeger(L, idx));
-			else
-				out = static_cast<double>(lua_tonumber(L, idx));
-			return true;
-		case LUA_TSTRING:
-		{
-			size_t len;
-			auto s = lua_tolstring(L, idx, &len);
-			out = std::string(s, len);
-			return true;
-		}
-	}
-	return false;
-}
 
 //A script, and a Lua state for each thread that runs a conversion from it
 class ConversionScript: public std::enable_shared_from_this<ConversionScript>
@@ -347,7 +259,7 @@ private:
 				std::string errs;
 				std::istringstream ss(Options);
 				Json::parseFromStream(builder, ss, &json, &errs);
-				PushJson(L, json);
+				PushJSON(L, json, false);
 				if(lua_pcall(L, 1, 2, 0) != LUA_OK)
 				{
 					std::string err = lua_tostring(L, -1) ? lua_tostring(L, -1) : "unknown error";
@@ -391,7 +303,7 @@ private:
 				return odc::ConvResult::Fail("The conversion " + ConvName + " has no " + function + " function");
 			}
 			lua_pushvalue(L, -2);
-			PushValue(L, in);
+			PushFieldValue(L, in);
 			if(lua_pcall(L, 2, 3, 0) != LUA_OK)
 			{
 				auto result = odc::ConvResult::Fail(lua_tostring(L, -1) ? lua_tostring(L, -1) : "unknown error");
@@ -401,7 +313,7 @@ private:
 			odc::ConvResult result;
 			if(lua_isnil(L, -3) && lua_isstring(L, -2))
 				result = lua_toboolean(L, -1) ? odc::ConvResult::Range(lua_tostring(L, -2)) : odc::ConvResult::Fail(lua_tostring(L, -2));
-			else if(!ToValue(L, -3, out))
+			else if(out = FieldValueFromLua(L, -3), std::holds_alternative<std::monostate>(out) && !lua_isnil(L, -3))
 				result = odc::ConvResult::Fail("The conversion " + ConvName + " returned a " + luaL_typename(L, -3) + ": it has to be a nil, boolean, number or string");
 			lua_settop(L, top);
 			return result;

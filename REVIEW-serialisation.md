@@ -132,18 +132,18 @@ The use of `pb.h` is correct: tag reading, `pb_addlength` with a 1-byte placehol
 
 ## Simplifications
 
-- **Engine:** have `BuildReverse` reuse the forward map instead of re-resolving every point's key codec. That rework is what caused the high-severity `Direction::Both` bug. Merge parameters in one place: they're merged in the engine's `Resolve` and again in `CodecCommon::Parse`.
-- **Public headers:** move `PostedWork` (which has a mutex and a `once_flag`) and the `Layout.h` structs out of `include/`. They're implementation details, and they make ABI changes costly.
-- **CBOR:** `EncodeCBOR` builds a jsoncons `ojson` tree only to get definite lengths. A `cbor_stream_encoder` with `begin_array(size)`/`begin_object(size)` writes the same bytes without the copy (the CBOR path is 5x slower than 1.12). `ShortestFloat` can be `std::to_chars(float)`.
-- **Protobuf:** (done: `Framing` uses `pb.h`'s varints and writes its header straight into the `Writer`; the `$Ref`/`$Switch` handling of the checks is one helper.) Index `Collect` by field position to remove the O(n²) lookup and the sort. 
-- **Lua:**
-  - two `LuaToJson` (network objects and `odc.Translation`, with different depth limits and empty-table handling);
-  - three Lua ↔ `odc::Value` converters (they disagree on enums);
-  - two JSON → Lua converters.
-
-  One each would do. `EventInfoFromLua` should restore the stack itself, rather than three callers doing it. A non-raising argument helper for all the wrappers would remove most of the Lua error-handling bugs for good.
+Done:
+- **Engine:** `BuildReverse` reuses a point's forward resolution in a `Both` engine (`ForwardPoint::LiteralKey`; `ResolvePoint` has no out-parameters). Codec parameters are merged in one place, `ResolveCodecParams()`, which also checks `RequiredParams` (a Lua codec used to skip that check).
+- **Public headers:** `Layout.h` is in `Code/Libs/ODC` and `PostedWork` is in `Codecs.h` (`SyncSerialiser`/`SyncDeserialiser` have out-of-line constructors and drains).
+- **CBOR:** `EncodeCBOR` writes through `cbor_bytes_encoder` with definite lengths (the sizes are given to `begin_array`/`begin_object`), with no `ojson` tree: about 20% faster and 10 fewer allocations an event (the rest of the cost is the layout pipeline). `ShortestFloat` is left: `std::to_chars(float)` isn't there on every CI target.
+- **Protobuf:** `Collect` fills a slot for each field (the fields are in the order of their numbers), so there's no `find_if` and no sort.
+- **Lua:** one `LuaToJson` (`UtilWrappers`; the TLS config uses a depth of 3), one `PushJSON` (null as text or nil), one `PushFieldValue`/`FieldValueFromLua` (an enumerated value is its `odc.*` integer everywhere, conversions included). `EventInfoFromLua` restores the stack itself (`StackGuard` is in `LuaHelpers.h`). `JSONFromLua` is a different thing (a printable form of any value, for `odc.EncodeJSON`) and stays.
 - **C API:** `ToCValue`/`DynamicToC` and `FromCValue`/the switch in `odc_TranslationFeed` look alike, but `C_DynamicValue` and `C_Value` have different unions and the dynamic one is text only, so merging them wouldn't save code. Left as they are.
-- **Tests:** (partly done: the translation helpers are in `Code/tests/TranslationTestHelpers.h`, shared by ODC_tests and libLua_tests, with `IoThreads`/the bench/libLua pools built on `ThreadPool`; `ReloadTests.cpp` has one `Watch`/`WaitFor`.) Still copied: shared helpers are copied across executables (`IoThreads`/`Threads`, `TestEngine`/`AsyncEngine`, `MakeAnalog`, `WaitFor`, `StartupDatacon` in two places, the `Watch`/`WaitFor` lambdas written four times in `ReloadTests.cpp`). A `Code/tests/common` header would remove most of this. A port allocator, or a ctest `RESOURCE_LOCK`, would stop TCP port clashes for good.
+- **Tests:** (partly done: the translation helpers are in `Code/tests/TranslationTestHelpers.h`, shared by ODC_tests and libLua_tests, with `IoThreads`/the bench/libLua pools built on `ThreadPool`; `ReloadTests.cpp` has one `Watch`/`WaitFor`.)
+
+Left:
+- **Lua:** a non-raising argument helper for all the wrappers would remove most of the Lua error-handling bugs for good, but it's a rewrite of every wrapper. Better as a rule for new code.
+- **Tests:** `MakeAnalog` (the bench, `ConnectorTestHelpers.h` and `TranslationTestHelpers.h` have different signatures), `StartupDatacon` (Integration and Reload tests) and the port allocator / `RESOURCE_LOCK` for TCP port clashes.
 
 ## Tech debt vs functionality
 

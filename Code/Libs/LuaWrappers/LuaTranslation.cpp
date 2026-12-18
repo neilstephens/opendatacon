@@ -678,14 +678,6 @@ private:
 		lua_pop(L,1);
 	}
 
-	//restore the Lua stack size at the end of a call
-	struct StackGuard
-	{
-		explicit StackGuard(lua_State* L): L(L), top(lua_gettop(L)) {}
-		~StackGuard(){ lua_settop(L,top); }
-		lua_State* L;
-		int top;
-	};
 	std::string ErrString() const
 	{
 		auto err = lua_tostring(L,-1);

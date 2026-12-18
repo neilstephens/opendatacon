@@ -51,7 +51,7 @@ void PushFieldValue(lua_State* const L, const odc::Value& v)
 			else if constexpr (std::is_same_v<T,odc::Bytes>)
 				lua_pushlstring(L,reinterpret_cast<const char*>(x.data()),x.size());
 			else if constexpr (std::is_same_v<T,odc::EnumValue>)
-				lua_pushinteger(L,static_cast<lua_Integer>(x.Num));
+				lua_pushinteger(L,static_cast<lua_Integer>(x.Num)); //(an odc.EventType, odc.ControlCode ... value)
 			else
 				lua_pushinteger(L,static_cast<lua_Integer>(x.Ms));
 		}, v);
@@ -123,10 +123,7 @@ bool Translate(lua_State* const L, Kind kind, std::string& err)
 		size_t spec_len;
 		const char* spec = lua_tolstring(L, 1, &spec_len);
 		const char* sender = lua_isnoneornil(L, 3) ? "" : lua_tostring(L, 3);
-		const int nargs = lua_gettop(L);
 		auto event = EventInfoFromLua(L, "odc translation wrapper", pConf->LogName, 2);
-		//(it leaves what it pushed on the stack: the arguments after the event are where they were)
-		lua_settop(L, nargs);
 		if(!event)
 		{
 			err = "The event argument is not a valid EventInfo";

@@ -461,6 +461,7 @@ std::shared_ptr<odc::EventInfo> EventInfoFromLua(lua_State* const L, const std::
 {
 	if(idx < 0)
 		idx = lua_gettop(L) + (idx+1);
+	StackGuard guard(L);
 
 	if(lua_isnil(L,idx))
 		return nullptr;

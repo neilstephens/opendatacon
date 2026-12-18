@@ -26,7 +26,7 @@
 
 #include <optional>
 #include <opendatacon/TranslationEngine.h>
-#include <opendatacon/Layout.h>
+#include "Layout.h"
 #include <cstdio>
 #include <atomic>
 #include <stdexcept>
@@ -253,16 +253,6 @@ struct ReverseKeyHash
 	}
 };
 
-Value ParamValue(const Json::Value& j, const std::string& name)
-{
-	if(j.isBool()) return j.asBool();
-	if(j.isInt64()) return j.asInt64();
-	if(j.isUInt64()) return j.asUInt64();
-	if(j.isDouble()) return j.asDouble();
-	if(j.isString()) return j.asString();
-	throw TranslationError("The parameter '" + name + "' has to be a boolean, number or text");
-}
-
 }
 
 struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
@@ -278,6 +268,8 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		std::set<std::string> KeyVariants;
 		//Set when the key is static
 		std::shared_ptr<const Route> StaticRoute;
+		//a literal key never identifies a point
+		bool LiteralKey = false;
 		std::shared_ptr<const TypedPointFields> Fields;
 		std::shared_ptr<const TypedPointFields> KeyFields;
 	};
@@ -397,23 +389,8 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		}
 		r.Literal = r.Definition["Type"].asString() == "Literal";
 
-		//the definition's defaults, then the reference's. A name that the port gives too is an error.
+		r.Env.Params = ResolveCodecParams(r.Definition, ref_params, settings.PortParams, where);
 		std::map<std::string,std::string> described;
-		auto add = [&](const Json::Value& params)
-			     {
-				     for(const auto& pname : params.getMemberNames())
-				     {
-					     if(settings.PortParams.count(pname))
-						     throw TranslationError("The parameter '" + pname + "' is given by the config and by the port (" + where + ")");
-					     r.Env.Params[pname] = ParamValue(params[pname], pname);
-				     }
-			     };
-		if(r.Definition.isMember("Params") && r.Definition["Params"].isObject())
-			add(r.Definition["Params"]);
-		if(ref_params.isObject())
-			add(ref_params);
-		for(const auto& [pname, v] : settings.PortParams)
-			r.Env.Params[pname] = v;
 		for(const auto& [pname, v] : r.Env.Params)
 			described[pname] = ValueToText(v, {});
 		r.CacheKey = std::string(role == TranslationRole::Key ? "K" : "P") + r.Definition.toStyledString() + "|";
@@ -577,8 +554,8 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		return pKeySer->SerialiseNow(ctx);
 	}
 
-	//fill in the codecs and key parts of a ForwardPoint. Returns false if the key is dynamic.
-	bool ResolvePoint(const TranslationID& tid, const PointTranslationEntry* pte, ForwardPoint& fp, bool& literal_key, bool need_payload)
+	//fill in the codecs and key parts of a ForwardPoint (the StaticRoute is left empty if the key is dynamic)
+	void ResolvePoint(const TranslationID& tid, const PointTranslationEntry* pte, ForwardPoint& fp, bool need_payload)
 	{
 		static const ExtraPointFields no_extra;
 		const auto& extra = pte ? pte->ExtraFields : no_extra;
@@ -592,7 +569,7 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 			fp.Fields = fp.Serialiser->TypePointFields(extra);
 		}
 		auto key = ResolveFor(pte ? pte->KeyCodec : Json::Value::nullSingleton(), TranslationRole::Key, what);
-		literal_key = key.Literal;
+		fp.LiteralKey = key.Literal;
 		auto pKeySer = GetSerialiser(key);
 		fp.KeyFields = pKeySer->TypePointFields(extra);
 		//(a reverse build has no payload serialiser: keep the one a forward build found)
@@ -604,17 +581,14 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		//the default point isn't a point (it has no identity), so its key is made for each event unless it's a literal
 		fp.KeySerialiser = pKeySer;
 		fp.KeyVariants = pKeySer->VariantNames();
-		if(!is_static || (!pte && !key.Literal))
-			return false;
-		fp.StaticRoute = std::make_shared<const Route>(Route{fp.Channel, ResolveKey(pKeySer, tid, fp.KeyFields)});
-		return true;
+		if(is_static && (pte || key.Literal))
+			fp.StaticRoute = std::make_shared<const Route>(Route{fp.Channel, ResolveKey(pKeySer, tid, fp.KeyFields)});
 	}
 
 	void BuildForward(const PointTranslationMap& ptm)
 	{
 		TranslationID default_tid{"", 0, EventType::BeforeRange};
-		bool literal = false;
-		ResolvePoint(default_tid, nullptr, DefaultPoint, literal, true);
+		ResolvePoint(default_tid, nullptr, DefaultPoint, true);
 		DefaultKeySerialiserForVariants = PointSerialisers[default_tid].second;
 
 		for(const auto& [tid, pte] : ptm)
@@ -622,7 +596,7 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 			ForwardPoint fp;
 			try
 			{
-				ResolvePoint(tid, &pte, fp, literal, true);
+				ResolvePoint(tid, &pte, fp, true);
 			}
 			catch(const std::exception& e)
 			{
@@ -717,9 +691,13 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 			PointExtra[tid] = std::make_shared<const ExtraPointFields>(pte.ExtraFields);
 			try
 			{
-				ForwardPoint fp;
-				bool literal = false;
-				if(!ResolvePoint(tid, &pte, fp, literal, false))
+				//(a Both engine has resolved the point already)
+				ForwardPoint resolved;
+				const auto built = Forward.find(tid);
+				if(built == Forward.end())
+					ResolvePoint(tid, &pte, resolved, false);
+				const auto& fp = built != Forward.end() ? built->second : resolved;
+				if(!fp.StaticRoute)
 					continue; //dynamic keys can't be reverse looked-up
 				auto payload = ResolveFor(pte.PayloadCodec, TranslationRole::Payload, TidToString(tid));
 				auto pDes = GetDeserialiser(payload);
@@ -730,7 +708,7 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 					order.push_back(rk);
 					it = groups.emplace(rk, Group()).first;
 				}
-				it->second.Literal = literal;
+				it->second.Literal = fp.LiteralKey;
 				it->second.Points.emplace_back(tid, std::move(pDes));
 			}
 			catch(const std::exception& e)

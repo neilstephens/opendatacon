@@ -25,7 +25,7 @@
 
 #include "Codecs.h"
 #include <opendatacon/Translation.h>
-#include <opendatacon/Layout.h>
+#include "Layout.h"
 #include <opendatacon/Platform.h>
 #include <map>
 #include <mutex>
@@ -135,6 +135,11 @@ void PostedWork::Drain(DoneCallback done)
 		FireWaiters();
 }
 
+SyncSerialiser::SyncSerialiser(): Work(std::make_shared<PostedWork>()) {}
+void SyncSerialiser::Drain(DoneCallback done) { Work->Drain(std::move(done)); }
+void SyncSerialiser::Shutdown() { Work->Close(); }
+void SyncSerialiser::SetPublishSequenceGuarantee(bool guarantee) { Work->SetPublishSequenceGuarantee(guarantee); }
+
 void SyncSerialiser::SetOutput(MessageSink sink, ErrorSink error)
 {
 	Sink = std::move(sink);
@@ -225,6 +230,11 @@ std::vector<std::vector<uint8_t>> SyncSerialiser::SerialiseBatch(const std::vect
 	}
 	return messages;
 }
+
+SyncDeserialiser::SyncDeserialiser(): Work(std::make_shared<PostedWork>()) {}
+void SyncDeserialiser::Drain(DoneCallback done) { Work->Drain(std::move(done)); }
+void SyncDeserialiser::Shutdown() { Work->Close(); }
+void SyncDeserialiser::SetPublishSequenceGuarantee(bool guarantee) { Work->SetPublishSequenceGuarantee(guarantee); }
 
 void SyncDeserialiser::SetOutput(EventSink sink, ErrorSink error)
 {

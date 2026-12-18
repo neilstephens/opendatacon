@@ -237,40 +237,19 @@ public:
 	virtual std::shared_ptr<ISerialiser> AsSerialiser() { return nullptr; }
 };
 
-//Where the inputs of a translator that doesn't hold state are run: on a strand of its own, so that the outputs are in the order of the inputs, or on the io pool, in parallel.
-//	It knows when the work that was posted is all done.
-class PostedWork: public std::enable_shared_from_this<PostedWork>
-{
-public:
-	void SetPublishSequenceGuarantee(bool guarantee);
-	//Runs work on the strand or the pool. Its argument is true if the translator has been shut down, when the work shouldn't do anything.
-	void Post(std::function<void (bool closed)> work);
-	void Close() { Closed = true; }
-	//Calls done once nothing is pending, so inputs have to stop first: ones that keep arriving can postpone it indefinitely
-	void Drain(DoneCallback done);
-
-private:
-	void Complete();
-	void FireWaiters();
-	std::atomic<bool> Closed {false};
-	std::atomic<size_t> Pending {0};
-	bool Ordered = false;
-	std::once_flag StrandMade;
-	std::shared_ptr<strand_t> Strand; //made when it's first needed. None: the pool
-	std::mutex Mutex;
-	std::vector<DoneCallback> Waiters;
-};
+class PostedWork; //where the inputs of a translator that doesn't hold state are run (libODC's)
 
 //Helper base for serialisers that don't hold state: implement the pure functions. Feed() posts the work (see PostedWork).
 class SyncSerialiser: public ISerialiser, public std::enable_shared_from_this<SyncSerialiser>
 {
 public:
+	SyncSerialiser();
 	void SetOutput(MessageSink sink, ErrorSink error) override;
 	void Feed(const SerialiseContext& context, DoneCallback done = nullptr) final;
 	void FeedBatch(const std::vector<SerialiseContext>& items, const DynamicFields& envelope, const std::string& variant, DoneCallback done = nullptr) final;
-	void Drain(DoneCallback done) override { Work->Drain(std::move(done)); }
-	void Shutdown() override { Work->Close(); }
-	void SetPublishSequenceGuarantee(bool guarantee) { Work->SetPublishSequenceGuarantee(guarantee); }
+	void Drain(DoneCallback done) override;
+	void Shutdown() override;
+	void SetPublishSequenceGuarantee(bool guarantee);
 	std::vector<uint8_t> SerialiseNow(const SerialiseContext& context) const override;
 
 protected:
@@ -284,18 +263,19 @@ private:
 	void FeedBatchNow(const std::vector<SerialiseContext>& items, const DynamicFields& envelope, const std::string& variant, const DoneCallback& done);
 	MessageSink Sink;
 	ErrorSink Error;
-	std::shared_ptr<PostedWork> Work = std::make_shared<PostedWork>();
+	std::shared_ptr<PostedWork> Work;
 };
 
 //Helper base for deserialisers that don't hold state. Feed() posts the work (see PostedWork), with a copy of the input.
 class SyncDeserialiser: public IDeserialiser, public std::enable_shared_from_this<SyncDeserialiser>
 {
 public:
+	SyncDeserialiser();
 	void SetOutput(EventSink sink, ErrorSink error) override;
 	void Feed(const uint8_t* data, size_t size, const KeyContext& key, const std::string& variant = {}, DoneCallback done = nullptr) final;
-	void Drain(DoneCallback done) override { Work->Drain(std::move(done)); }
-	void Shutdown() override { Work->Close(); }
-	void SetPublishSequenceGuarantee(bool guarantee) { Work->SetPublishSequenceGuarantee(guarantee); }
+	void Drain(DoneCallback done) override;
+	void Shutdown() override;
+	void SetPublishSequenceGuarantee(bool guarantee);
 
 protected:
 	//Throw to fail the message. An empty result means that there's nothing in it.
@@ -305,7 +285,7 @@ private:
 	void FeedNow(const uint8_t* data, size_t size, const KeyContext& key, const std::string& variant, const DoneCallback& done);
 	EventSink Sink;
 	ErrorSink Error;
-	std::shared_ptr<PostedWork> Work = std::make_shared<PostedWork>();
+	std::shared_ptr<PostedWork> Work;
 };
 
 //A serialiser for a fixed key

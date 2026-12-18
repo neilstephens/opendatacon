@@ -1192,7 +1192,7 @@ Conversions are global, so they're added before any port is built. The main conf
 * A name is a library, found like a port's `Library`. It can export `odc_library_init(C_ODC_HostAPI*)` (to get the host API) and `odc_translation_init()`, where it registers its conversions with the host's `register_conversion()` (a C++ library that links ODC can use `ConversionRegistry::Register()` and `TranslationFactory::Register()` instead).
 * A name that ends in `.lua` is a script that calls `odc.register_conversion{ Name = "...", Compile = function(options) ... end, Write = function(state, value) ... end, Read = ... }`.
   `Compile` is optional: it gets the field's other members as a table, and returns the state to give to `Write` and `Read`, or `nil` and a reason. `Write` and `Read` return the converted value,
-  or `nil` and a message (and `true` for a value that's out of range, so `OnRangeError` applies). A conversion has to be pure: every thread that runs one has its own Lua state, loaded from the script.
+  or `nil` and a message (and `true` for a value that's out of range, so `OnRangeError` applies). A conversion has to be pure: every thread that runs one has its own Lua state, loaded from the script. A value is `nil`, a boolean, an integer, a float or a string; an enumerated one (`<EVENTTYPE>`, `<QUALITY>`, ...) is its integer, as it is in an event table (compare with `odc.EventType.Analog`, and so on).
 
 A library or script that doesn't load, or a name that's taken, stops opendatacon from starting.
 

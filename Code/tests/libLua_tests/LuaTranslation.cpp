@@ -839,6 +839,19 @@ TEST_CASE(SUITE("A script's parameters tell its instances apart: each has its ow
 	CHECK(got == std::multiset<std::string>{"A:1", "A:2", "B:1", "B:2"});
 }
 
+TEST_CASE(SUITE("A Lua codec's RequiredParams are checked, as for any codec"))
+{
+	IoThreads threads;
+	RegisterLuaTranslation();
+	TranslationSettings s;
+	s.DefaultChannel = "chan";
+	s.Codecs["needs"] = ParseJSON(R"({"Type": "Lua", "RequiredParams": ["Unit"], "Code": "function serialise(context) end"})");
+	s.DefaultPayloadCodec = "needs";
+	CHECK_THROWS_WITH(AsyncEngine(s, TranslationEngine::Direction::Forward), Catch::Contains("'Unit' is required"));
+	s.DefaultPayloadCodec = ParseJSON(R"({"Codec": "needs", "Params": {"Unit": "A"}})");
+	CHECK_NOTHROW(AsyncEngine(s, TranslationEngine::Direction::Forward));
+}
+
 TEST_CASE(SUITE("Lua file"))
 {
 	IoThreads threads;
@@ -1010,5 +1023,26 @@ odc.register_conversion{ Name = "LuaNoRead", Write = function(state, v) return t
 		REQUIRE(engine.Wait(engine.Messages, 1));
 		CHECK(Str(engine.Messages[0].Value) == R"({"v":"1.5!"})");
 	}
+	std::filesystem::remove(file);
+}
+
+TEST_CASE(SUITE("A conversion is given an enumerated value as its integer, as event tables have it"))
+{
+	IoThreads threads;
+	auto file = (std::filesystem::temp_directory_path() / "odc_lua_enum_conversion_test.lua").string();
+	{
+		std::ofstream f(file);
+		f << R"lua(odc.register_conversion{ Name = "LuaEnumKind", Write = function(state, v) return math.type(v) .. ":" .. v end })lua";
+	}
+	char error[512] = "";
+	REQUIRE(odc_load_conversion_script(file.c_str(), error, sizeof(error)) == 0);
+	TranslationSettings s;
+	s.DefaultChannel = "c";
+	s.ClashDetection = KeyClashDetection::Dynamic;
+	s.DefaultPayloadCodec = ParseJSON(R"({"Type": "JSON", "Item": {"t": {"$Field": "<EVENTTYPE>", "$As": "LuaEnumKind"}}})");
+	AsyncEngine engine(s, TranslationEngine::Direction::Forward);
+	engine.Feed(MakeAnalog(1, 2.5), "snd");
+	REQUIRE(engine.Wait(engine.Messages, 1));
+	CHECK(Str(engine.Messages[0].Value) == "{\"t\":\"integer:" + std::to_string(static_cast<int>(EventType::Analog)) + "\"}");
 	std::filesystem::remove(file);
 }

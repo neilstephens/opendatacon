@@ -38,6 +38,7 @@
 #include "NetWrappers.h"
 #include "HttpWrappers.h"
 #include "NetCommon.h"
+#include "UtilWrappers.h"
 #include <Lua/CLua.h>
 #include <json/json.h>
 #include <opendatacon/TCPSessionManager.h>
@@ -253,111 +254,6 @@ std::string ParseSockOpts(lua_State* L, int idx, SockOpts& o)
 	return "";
 }
 
-//A Lua value as JSON, for tls::ParseTlsConf. False, with what is wrong in why, if there is no JSON form (a function, a table of mixed keys ...)
-bool LuaToJson(lua_State* L, int idx, Json::Value& out, const std::string& path, std::string& why, int depth = 0)
-{
-	idx = lua_absindex(L,idx);
-	switch(lua_type(L,idx))
-	{
-		case LUA_TBOOLEAN:
-			out = static_cast<bool>(lua_toboolean(L,idx));
-			return true;
-		case LUA_TNUMBER:
-		{
-			int isint = 0;
-			auto i = lua_tointegerx(L,idx,&isint);
-			if(isint)
-				out = static_cast<Json::Int64>(i);
-			else
-				out = lua_tonumber(L,idx);
-			return true;
-		}
-		case LUA_TSTRING:
-		{
-			size_t len = 0;
-			auto s = lua_tolstring(L,idx,&len);
-			out = std::string(s,len);
-			return true;
-		}
-		case LUA_TTABLE:
-		{
-			if(depth > 3)
-			{
-				why = path+" is nested too deeply";
-				return false;
-			}
-			Json::Value obj(Json::objectValue);
-			std::map<lua_Integer,Json::Value> arr;
-			bool all_str = true;
-			bool all_int = true;
-			bool ok = true;
-			size_t count = 0;
-			lua_pushnil(L);
-			while(ok && lua_next(L,idx))
-			{
-				++count;
-				Json::Value v;
-				if(lua_type(L,-2) == LUA_TSTRING)
-				{
-					all_int = false;
-					const std::string k = lua_tostring(L,-2);
-					ok = LuaToJson(L,-1,v,k,why,depth+1);
-					obj[k] = v;
-				}
-				else if(lua_isinteger(L,-2))
-				{
-					all_str = false;
-					ok = LuaToJson(L,-1,v,path+"[]",why,depth+1);
-					arr[lua_tointeger(L,-2)] = v;
-				}
-				else
-				{
-					why = path+" has a key that is neither a string nor an integer";
-					ok = false;
-				}
-				if(ok)
-					lua_pop(L,1);
-			}
-			if(!ok)
-			{
-				lua_pop(L,2); //the key and the value lua_next left
-				return false;
-			}
-			if(count == 0)
-			{
-				out = Json::Value(Json::arrayValue);
-				return true;
-			}
-			if(all_str)
-			{
-				out = obj;
-				return true;
-			}
-			lua_Integer expect = 1;
-			if(all_int)
-			{
-				Json::Value array(Json::arrayValue);
-				for(const auto& e : arr)
-				{
-					if(e.first != expect++)
-					{
-						why = path+" is a list with gaps";
-						return false;
-					}
-					array.append(e.second);
-				}
-				out = array;
-				return true;
-			}
-			why = path+" mixes names and positions";
-			return false;
-		}
-		default:
-			why = path+" has a value that is not a boolean, number, string or table";
-			return false;
-	}
-}
-
 std::string LowerCase(std::string s)
 {
 	std::transform(s.begin(),s.end(),s.begin(),[](unsigned char c){ return static_cast<char>(std::tolower(c)); });
@@ -389,7 +285,7 @@ std::string ParseTlsOption(lua_State* L, int idx, SockOpts& o)
 	}
 	Json::Value section;
 	std::string why;
-	const bool converted = LuaToJson(L,tls_idx,section,"tls",why);
+	const bool converted = LuaToJson(L,tls_idx,section,why,3);
 	lua_pop(L,1);
 	if(!converted)
 		return "tls config: "+why;

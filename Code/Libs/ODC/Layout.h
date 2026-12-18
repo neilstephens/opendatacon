@@ -86,6 +86,10 @@ struct FieldSpec
 };
 
 //Everything that every codec type has in its definition
+//A codec's parameters: the definition's defaults, then the reference's (`reference_params`, if it's an object), then the port's.
+//	A name that the port gives too is an error, as is a RequiredParams name that isn't given. The one place that merges them: a codec is made with the result (CodecEnv::Params).
+CodecParams ResolveCodecParams(const Json::Value& definition, const Json::Value& reference_params, const CodecParams& port_params, const std::string& origin);
+
 struct CodecCommon
 {
 	CodecParams Params;

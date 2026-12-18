@@ -25,7 +25,7 @@
  *  Author: Neil Stephens
  */
 
-#include <opendatacon/Layout.h>
+#include "Layout.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -220,6 +220,33 @@ FieldSpec CodecCommon::CompileField(const Json::Value& json) const
 	return BuildSpec(json, base.Ref, token, &base, *this);
 }
 
+CodecParams ResolveCodecParams(const Json::Value& definition, const Json::Value& reference_params, const CodecParams& port_params, const std::string& origin)
+{
+	CodecParams params;
+	auto add = [&](const Json::Value& given)
+		     {
+			     if(!given.isObject())
+				     throw TranslationError("Params has to be an object (" + origin + ")");
+			     for(const auto& name : given.getMemberNames())
+			     {
+				     if(port_params.count(name))
+					     throw TranslationError("The parameter '" + name + "' is given by the config and by the port (" + origin + ")");
+				     params[name] = JsonToValue(given[name], "The parameter '" + name + "'");
+			     }
+		     };
+	if(definition.isMember("Params"))
+		add(definition["Params"]);
+	if(!reference_params.isNull())
+		add(reference_params);
+	for(const auto& [name, value] : port_params)
+		params[name] = value;
+	if(definition.isMember("RequiredParams"))
+		for(const auto& name : definition["RequiredParams"])
+			if(params.find(name.asString()) == params.end())
+				throw TranslationError("The parameter '" + name.asString() + "' is required, and wasn't given (" + origin + ")");
+	return params;
+}
+
 CodecCommon CodecCommon::Parse(const Json::Value& def, const CodecEnv& env)
 {
 	CodecCommon c;
@@ -227,19 +254,7 @@ CodecCommon CodecCommon::Parse(const Json::Value& def, const CodecEnv& env)
 	c.Policy = env.Config.RangeErrorPolicy;
 	c.PointIdentities = env.Config.PointIdentities;
 
-	if(def.isMember("Params"))
-	{
-		if(!def["Params"].isObject())
-			throw TranslationError("Params has to be an object");
-		for(const auto& name : def["Params"].getMemberNames())
-			c.Params[name] = JsonToValue(def["Params"][name], "The parameter '" + name + "'");
-	}
-	for(const auto& [name, value] : env.Params)
-		c.Params[name] = value;
-	if(def.isMember("RequiredParams"))
-		for(const auto& name : def["RequiredParams"])
-			if(c.Params.find(name.asString()) == c.Params.end())
-				throw TranslationError("The parameter '" + name.asString() + "' is required, and wasn't given (" + env.Origin + ")");
+	c.Params = env.Params;
 
 	if(def.isMember("DateTimeOptions"))
 		c.Conversion.DateTime = TranslationDateTimeOptions(def["DateTimeOptions"], c.Conversion.DateTime);

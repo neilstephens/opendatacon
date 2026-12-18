@@ -33,11 +33,14 @@
 #include <limits>
 
 //Convert JSON to a Lua table on the Lua stack
-void PushJSON(lua_State* const L, const Json::Value& JSON)
+void PushJSON(lua_State* const L, const Json::Value& JSON, bool nullAsText)
 {
 	if(JSON.isNull())
 	{
-		lua_pushstring(L,"Json::nullValue");
+		if(nullAsText)
+			lua_pushstring(L,"Json::nullValue");
+		else
+			lua_pushnil(L);
 		return;
 	}
 	if(JSON.isObject())
@@ -46,7 +49,7 @@ void PushJSON(lua_State* const L, const Json::Value& JSON)
 		for(const auto& m : JSON.getMemberNames())
 		{
 			lua_pushstring(L,m.c_str());
-			PushJSON(L,JSON[m]);
+			PushJSON(L,JSON[m],nullAsText);
 			lua_settable(L,-3);
 		}
 		return;
@@ -56,7 +59,7 @@ void PushJSON(lua_State* const L, const Json::Value& JSON)
 		lua_createtable(L, JSON.size(), 0);
 		for(Json::ArrayIndex n=0; n<JSON.size(); n++)
 		{
-			PushJSON(L,JSON[n]);
+			PushJSON(L,JSON[n],nullAsText);
 			lua_rawseti(L,-2,n+1);
 		}
 		return;
@@ -68,7 +71,11 @@ void PushJSON(lua_State* const L, const Json::Value& JSON)
 	}
 	if(JSON.isIntegral())
 	{
-		lua_pushinteger(L,JSON.asInt64());
+		//(a number that doesn't fit in a Lua integer is a float, not a negative integer)
+		if(JSON.isUInt64() && !JSON.isInt64())
+			lua_pushnumber(L,JSON.asDouble());
+		else
+			lua_pushinteger(L,JSON.asInt64());
 		return;
 	}
 	if(JSON.isNumeric())
@@ -83,6 +90,105 @@ void PushJSON(lua_State* const L, const Json::Value& JSON)
 	}
 	lua_pushnil(L);
 	return;
+}
+
+//A Lua value as JSON: a table is an array if its keys are 1..n, else an object (so an empty table is an empty object).
+//	False, with the reason in why, if there's no JSON form (a function, a table of mixed keys, nested more than maxDepth deep ...)
+bool LuaToJson(lua_State* L, int idx, Json::Value& out, std::string& why, int maxDepth)
+{
+	idx = lua_absindex(L,idx);
+	switch(lua_type(L,idx))
+	{
+		case LUA_TNIL:
+			out = Json::Value();
+			return true;
+		case LUA_TBOOLEAN:
+			out = static_cast<bool>(lua_toboolean(L,idx));
+			return true;
+		case LUA_TNUMBER:
+			if(lua_isinteger(L,idx))
+				out = static_cast<Json::Int64>(lua_tointeger(L,idx));
+			else
+				out = lua_tonumber(L,idx);
+			return true;
+		case LUA_TSTRING:
+		{
+			size_t len = 0;
+			auto s = lua_tolstring(L,idx,&len);
+			out = std::string(s,len);
+			return true;
+		}
+		case LUA_TTABLE:
+			break;
+		default:
+			why = std::string("a ")+luaL_typename(L,idx)+" has no JSON form";
+			return false;
+	}
+	//(each level of a table uses a few slots of the Lua stack)
+	if(maxDepth < 0 || !lua_checkstack(L,4))
+	{
+		why = "it is nested too deeply";
+		return false;
+	}
+	const auto n = static_cast<lua_Integer>(lua_rawlen(L,idx));
+	size_t count = 0;
+	bool seq = n > 0;
+	lua_pushnil(L);
+	while(lua_next(L,idx))
+	{
+		++count;
+		if(lua_type(L,-2) == LUA_TSTRING)
+			seq = false;
+		else if(!(lua_isinteger(L,-2) && lua_tointeger(L,-2) >= 1 && lua_tointeger(L,-2) <= n))
+		{
+			lua_pop(L,2);
+			why = "a table has a key that isn't a string or a list index";
+			return false;
+		}
+		lua_pop(L,1);
+	}
+	if(seq && static_cast<lua_Integer>(count) != n)
+	{
+		why = "a table mixes a list and named members";
+		return false;
+	}
+	if(seq)
+	{
+		out = Json::Value(Json::arrayValue);
+		for(lua_Integer i = 1; i <= n; ++i)
+		{
+			lua_rawgeti(L,idx,i);
+			Json::Value v;
+			const bool ok = LuaToJson(L,-1,v,why,maxDepth-1);
+			lua_pop(L,1);
+			if(!ok)
+				return false;
+			out.append(v);
+		}
+		return true;
+	}
+	out = Json::Value(Json::objectValue);
+	lua_pushnil(L);
+	while(lua_next(L,idx))
+	{
+		if(lua_type(L,-2) != LUA_TSTRING)
+		{
+			lua_pop(L,2);
+			why = "a table mixes a list and named members";
+			return false;
+		}
+		const std::string k = lua_tostring(L,-2);
+		Json::Value v;
+		const bool ok = LuaToJson(L,-1,v,why,maxDepth-1);
+		if(!ok)
+		{
+			lua_pop(L,2);
+			return false;
+		}
+		out[k] = v;
+		lua_pop(L,1);
+	}
+	return true;
 }
 
 Json::Value JSONFromTable(lua_State* const L, int idx, lua_Integer maxDepth)
