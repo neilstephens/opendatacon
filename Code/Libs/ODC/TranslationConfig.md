@@ -162,7 +162,7 @@ A port has a `Codecs` block of named definitions, and says which codec to use fo
 
 Every codec has a `Type`. The rest of its members depend on the type, see [codec types](#codec-types). A codec definition can also have `Variants`, `Envelope`, `Item` and `Fragments`: see [layouts](#layouts).
 
-Points that use the same codec definition share it (a stateless codec is compiled once for the whole process, so hundreds of ports with a shared `Codecs` block don't each have a copy). A Lua codec has its own state for each port.
+Points that use the same codec definition share it (a stateless codec is compiled once for the whole process, so hundreds of ports with a shared `Codecs` block don't each have a copy). A Lua codec has its own state for each port (and for each set of `Params`: see [sharing and separate instances](#sharing-and-separate-instances)).
 
 How the parts of the configuration fit together:
 
@@ -631,18 +631,42 @@ A `<DYN:>` value makes a key non-static, so a key that uses one needs `KeyClashD
 
 ## Lua scripts
 
-The functions that scripts define keep their names and arguments, with additions. Existing scripts work if they don't depend on the old options.
+The functions that a script defines are named after the methods of the C++ interfaces (`ISerialiser` and `IDeserialiser`, see [the asynchronous interface](#for-port-authors-the-asynchronous-interface)), and mirror them. **This is a change from 1.12**, where a script defined `serialise(event, sender, extra)`, `deserialise(payload, key, hint)` and `key(event, sender, extra)` and returned their results. The functions don't return results now: a script gives them to the output, with `odc.emit_message` and `odc.emit_events`, now or later.
 
-| Function | Now | Added |
-|---|---|---|
-| `serialise(event, sender, extra_fields)` | Returns a string, or `nil` to defer | A 4th argument `dyn` (a table of the values that the port gave) and a 5th, the variant. May instead (or as well) call `odc.emit(payload [, key])` at any time later, from a timer or when something happens, for any number of messages. |
-| `flush()` | | Optional. Called when the port is disabled or stopped, or when a port asks. Sends what's held back with `odc.emit()` (what it returns is ignored). |
-| `deserialise(payload, key, hint)` | Returns an event, a list of events, or `nil` | A 4th argument, the variant. May also call `odc.emit_events(events [, envelope_values])` at any time later (to publish a command's events as responses arrive, for example). |
-| `key(event, sender, extra_fields)` | Returns a string | A message that was sent by `odc.emit` can give its own key: `odc.emit(payload, key)`. |
+| Function | What it's for |
+|---|---|
+| `serialise(context [, done])` | An event to messages. `context` is `{ event, sender, point_fields, dynamic, variant }` (`point_fields` are the point's `<POINT:>` values, `dynamic` the port's `<DYN:>` values). |
+| `serialise_batch(items, envelope, variant [, done])` | Events to one message. `items` is a list of contexts and `envelope` the port's values for it. Optional: a script that has only `serialise()` is given the events of a batch one at a time, with the envelope as their `dynamic`. |
+| `serialise_key(context)` | The key of a point (a key codec). It returns a string, now: it can't be held back. |
+| `deserialise(payload, key, variant [, done])` | A message to events. `key` is `{ bytes, hint }`: the message's key (a string, or absent) and, if the key says which point it is, `hint = { EventType, Index, SourcePort }`. |
+| `flush()` | Optional. Called when the port is disabled or stopped, or when a port asks. A script emits what it holds back, or abandons what it's waiting for. |
 
-*Timers and the strand.* A script runs on its own strand (like the other Lua objects), not under a lock, so it can use timers, and calls are in order. A **key** script is the exception: its `key()` is called now, from whatever thread needs the key, under a lock, so it has no `odc.msTimerCallback`, `odc.msCoroutineLoop` or `odc.Translation` (they would call back on the strand). A message that was deferred or emitted later isn't tied to the event that caused it.
+What a script gives to the output, any time, from any function or timer:
+
+* `odc.emit_message{ payload = , key = , variant = }`. Called from inside `serialise()` or `serialise_batch()`, the message is for the event that is being serialised (it goes where that event's point goes). Otherwise it goes to the default channel, with the `key` that the call gives (or the key codec's, if that's static).
+* `odc.emit_events{ envelope = { name = value, ... }, items = { { event = , dynamic = { ... }, on_status = function(status) end }, ... } }`. `envelope` and `dynamic` are the `<DYN:>` values of the message and of each event. A message that has no events, only an envelope, is `items = {}`. `on_status` is called with the status (an `odc.CommandStatus`) when the event has been published, by a port that publishes the events (the KafkaConsumer does; through the C API a `C_StatusCallback` for each event, and a status callback for each event in `odc.Translation`'s `on_events`), so that a script can wait for the result of a command. An event that is not valid is an error for that call.
+
+*Done.* A function that takes the `done` argument is the one that says when the input has been dealt with: `done(true)` or `done(false)` (`done()` is true), now or later, once. It is how a script waits for something before it's finished with a message: a Kafka record isn't finished (and `MaxRecordsInFlight` counts it) until then. A function that doesn't take it is done when it returns, and an error is `done(false)`. An error or a `done(false)` is a failed input. What a script never calls `done` for stays in flight: `Drain` doesn't wait for it (that's what `flush()` is for).
+
+*Both directions.* A script that defines `deserialise` and `serialise` (or `serialise_batch`) is one codec that does both, with one Lua state. A codec like that, used by a KafkaConsumer, is given the events that the port is given (a DNP3 master's responses to the commands, say), as well as the messages: `serialise()` gets them. Anything it emits as a message is dropped by the KafkaConsumer, because it doesn't produce; with the C API or `odc.Translation` it goes to `on_message`, on the default channel. (An event whose point has a serialiser of its own goes to that, not to the codec.) A codec that only deserialises isn't given events, and the consumer says it doesn't support them.
+
+*Timers and the strand.* A script runs on its own strand (like the other Lua objects), not under a lock, so it can use timers, and calls are in order. A **key** script is the exception: its `serialise_key()` is called now, from whatever thread needs the key, under a lock, so it has no `odc.msTimerCallback`, `odc.msCoroutineLoop` or `odc.Translation` (they would call back on the strand). A message or events that a script emits later aren't tied to the input that caused them.
 
 *Keys for messages from a script.* If a script emits a message without a key, the key codec is used only if its key can't depend on the message (it's [static](#fields-and-placeholders)); otherwise that's an error, logged for each message.
+
+*Converting a 1.12 script:*
+
+```lua
+-- 1.12
+function serialise(event, sender, extra) return "idx=" .. event.Index end
+function deserialise(payload, key, hint) return { EventType = odc.EventType.Analog, Index = 1, Payload = tonumber(payload) } end
+function key(event, sender, extra) return "k" .. event.Index end
+
+-- now
+function serialise(context) odc.emit_message{ payload = "idx=" .. context.event.Index } end
+function deserialise(payload, key) odc.emit_events{ items = { { event = { EventType = odc.EventType.Analog, Index = 1, Payload = tonumber(payload) } } } } end
+function serialise_key(context) return "k" .. context.event.Index end
+```
 
 ## For port authors: the asynchronous interface
 
@@ -1012,7 +1036,33 @@ Later entries for a point update the earlier ones' members, one member at a time
 | `PayloadCodec` | The codec for this point's messages: the name of one in `Codecs`, or a definition (see [codec references](#structure-of-the-configuration)). Without it the port's `DefaultPayloadCodec`. |
 | `KeyCodec` | The same, for this point's keys. Without it the port's `DefaultKeyCodec`. |
 
-Points that give the same codec (with the same parameters) share a single serialiser and deserialiser.
+Points that give the same codec (with the same parameters) share a single serialiser and deserialiser: see [sharing and separate instances](#sharing-and-separate-instances).
+
+### Sharing and separate instances
+
+Each port has its own engine, and a codec instance belongs to one engine: **ports never share instances** (a Lua codec has its own state in every port; only stateless compiled parts, like layouts and Protobuf descriptors, are shared by the process, and they hold no state).
+
+Within a port, points share an instance when all of these are the same: the role (payload or key: they're never shared), the codec definition, and its resolved `Params` (the definition's defaults, then the reference's, then the port's). A codec that deserialises and serialises (a Lua script with both) is one instance for both. It matters for a codec with state (a Lua script), not for a stateless one (Template, JSON, CBOR, Protobuf, where `Params` only fill `<PARAM:>`).
+
+So to get separate instances of one definition, refer to it with different `Params`. A name that the codec doesn't use is enough, and a Lua script reads them from `odc.params`. Without `Params` (or with the same), they share.
+
+```json
+"PointTranslationSource" : "SourcePort",
+"Codecs" : { "batcher" : { "Type" : "Lua", "File" : "batch.lua", "RequiredParams" : ["Unit"] } },
+"PointTranslationMap" : { "Analog" : [
+	{ "Source" : "RTU1", "Range" : {"Start" : 0, "Stop" : 99}, "PayloadCodec" : { "Codec" : "batcher", "Params" : { "Unit" : "RTU1" } } },
+	{ "Source" : "RTU2", "Range" : {"Start" : 0, "Stop" : 99}, "PayloadCodec" : { "Codec" : "batcher", "Params" : { "Unit" : "RTU2" } } } ] }
+```
+
+The codec is defined once and used twice, with a Lua state for each `Unit` (`odc.params.Unit`). Every point of one unit shares its state. `RequiredParams` makes it an error to leave `Unit` out. A single shared state for every point is the default codec, or a reference without `Params`:
+
+```json
+"DefaultPayloadCodec" : "batcher"
+```
+
+* **Consuming:** a message is read by the deserialiser of its channel and static key, so separate instances need messages that can be told apart that way, a `Topic` (or key) for each: `{ "Source" : "RTU1", "Topic" : "doe-rtu1", "PayloadCodec" : { "Codec" : "doe", "Params" : { "Unit" : "RTU1" } } }`. One stream can't be split between instances by what's in its messages.
+* **Many ports:** put `Codecs` in a file that each port `Inherits`, and give each port its own `Params` in its `ConfOverrides` (as `site_codecs.conf` below does). There's no need to repeat the definition.
+* **Not possible:** a separate instance for every point of the same definition and parameters. Points are shared, or told apart by `Params`.
 
 The 1.12 members `Template`, `CBORStructure`, `Lua`, `LuaFile`, `Key`, `KeyTemplate`, `KeyCBORStructure`, `KeyLua` and `KeyLuaFile` aren't per-point settings any more: they're extra fields now.
 
@@ -1337,7 +1387,7 @@ The default layout is no longer the positional array of six values: it is a map 
 "DefaultPayloadCodec" : "doe",
 ```
 
-The script is unchanged. (It could now publish its writes as the outstation confirms each one, with `odc.emit_events`.)
+The script is changed: it's both a deserialiser and a serialiser now, and it waits for the outstation (see `ExampleConfig/Kafka-DOE-DNP3`).
 
 ### C API
 

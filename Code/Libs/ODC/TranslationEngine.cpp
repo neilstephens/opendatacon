@@ -319,6 +319,8 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 	//caches, so that points with identical codecs share (de)serialisers
 	std::map<std::string,std::shared_ptr<ISerialiser>> SerialiserCache;
 	std::map<std::string,std::shared_ptr<IDeserialiser>> DeserialiserCache;
+	//the deserialisers that are serialisers too, made for an engine that reads messages: they're given the events that the engine is fed
+	std::vector<std::shared_ptr<ISerialiser>> Bidirectional;
 	//what the (de)serialisers of each point are, for the variant queries
 	std::map<TranslationID,std::pair<std::shared_ptr<ISerialiser>,std::shared_ptr<ISerialiser>>> PointSerialisers;
 	std::shared_ptr<ISerialiser> DefaultKeySerialiserForVariants;
@@ -427,12 +429,8 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 			asio_service::Get()->post([self = std::move(self)](){});
 	}
 
-	std::shared_ptr<ISerialiser> GetSerialiser(const Resolved& r)
+	void WireSerialiser(const std::shared_ptr<ISerialiser>& pSer)
 	{
-		auto it = SerialiserCache.find(r.CacheKey);
-		if(it != SerialiserCache.end())
-			return it->second;
-		auto pSer = TranslationFactory::CreateSerialiser(r.Definition, r.Env);
 		auto weak = weak_from_this();
 		pSer->SetOutput([weak](MessageOut&& m)
 			{
@@ -450,16 +448,10 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 					LetGo(std::move(self));
 				}
 			});
-		SerialiserCache[r.CacheKey] = pSer;
-		return pSer;
 	}
 
-	std::shared_ptr<IDeserialiser> GetDeserialiser(const Resolved& r)
+	void WireDeserialiser(const std::shared_ptr<IDeserialiser>& pDes)
 	{
-		auto it = DeserialiserCache.find(r.CacheKey);
-		if(it != DeserialiserCache.end())
-			return it->second;
-		auto pDes = TranslationFactory::CreateDeserialiser(r.Definition, r.Env);
 		auto weak = weak_from_this();
 		pDes->SetOutput([weak](EventsOut&& e)
 			{
@@ -478,7 +470,39 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 					LetGo(std::move(self));
 				}
 			});
+	}
+
+	//A codec that is both (one object, so it has one state) is in both caches
+	std::shared_ptr<ISerialiser> GetSerialiser(const Resolved& r)
+	{
+		auto it = SerialiserCache.find(r.CacheKey);
+		if(it != SerialiserCache.end())
+			return it->second;
+		auto pSer = TranslationFactory::CreateSerialiser(r.Definition, r.Env);
+		WireSerialiser(pSer);
+		SerialiserCache[r.CacheKey] = pSer;
+		if(auto pDes = pSer->AsDeserialiser())
+		{
+			WireDeserialiser(pDes);
+			DeserialiserCache.emplace(r.CacheKey, pDes);
+		}
+		return pSer;
+	}
+
+	std::shared_ptr<IDeserialiser> GetDeserialiser(const Resolved& r)
+	{
+		auto it = DeserialiserCache.find(r.CacheKey);
+		if(it != DeserialiserCache.end())
+			return it->second;
+		auto pDes = TranslationFactory::CreateDeserialiser(r.Definition, r.Env);
+		WireDeserialiser(pDes);
 		DeserialiserCache[r.CacheKey] = pDes;
+		if(auto pSer = pDes->AsSerialiser())
+		{
+			WireSerialiser(pSer);
+			SerialiserCache.emplace(r.CacheKey, pSer);
+			Bidirectional.push_back(pSer);
+		}
 		return pDes;
 	}
 
@@ -494,6 +518,9 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 
 	void EmitMessage(MessageOut&& m) const
 	{
+		//(a port that only reads messages has no use for what a codec that's both writes)
+		if(auto out = GetOutputs(); !out || !out->OnMessage)
+			return;
 		Message msg;
 		if(m.MessageRoute)
 		{
@@ -840,6 +867,11 @@ static TranslationID MakeTID(const TranslationSettings& settings, const std::sha
 	return TranslationID(Source, event->GetIndex(), event->GetEventType());
 }
 
+bool TranslationEngine::AcceptsEvents() const
+{
+	return pImpl->DefaultPoint.Serialiser || !pImpl->Forward.empty() || !pImpl->Bidirectional.empty();
+}
+
 bool TranslationEngine::IsMapped(const std::shared_ptr<const EventInfo>& event, const std::string& SenderName) const
 {
 	return pImpl->Forward.find(MakeTID(pImpl->settings, event, SenderName)) != pImpl->Forward.end();
@@ -853,9 +885,34 @@ void TranslationEngine::Feed(const std::shared_ptr<const EventInfo>& event, cons
 	const auto& fp = it != impl.Forward.end() ? it->second : impl.DefaultPoint;
 	if(!fp.Serialiser)
 	{
-		impl.EmitError("The engine was built to read messages only, so it can't write events");
-		if(done)
-			done(false);
+		if(impl.Bidirectional.empty())
+		{
+			impl.EmitError("The engine was built to read messages only, so it can't write events");
+			if(done)
+				done(false);
+			return;
+		}
+		//No serialiser for the point: the codecs that also deserialise are given the event, with no route (a message from them goes to the default channel, like one emitted later; a port with no message handler drops it)
+		auto remaining = std::make_shared<std::atomic<size_t>>(impl.Bidirectional.size());
+		auto all_ok = std::make_shared<std::atomic<bool>>(true);
+		const auto extra = impl.PointExtra.find(MakeTID(impl.settings, event, SenderName));
+		for(const auto& ser : impl.Bidirectional)
+		{
+			SerialiseContext ctx;
+			ctx.Event = event;
+			ctx.SenderName = SenderName;
+			ctx.PointFields = ser->TypePointFields(extra != impl.PointExtra.end() ? *extra->second : ExtraPointFields());
+			ctx.Dynamic = dynamic;
+			ctx.Variant = variant;
+			ctx.Cookie = cookie;
+			ser->Feed(ctx, [remaining, all_ok, done](bool ok)
+				{
+					if(!ok)
+						*all_ok = false;
+					if(--*remaining == 0 && done)
+						done(*all_ok);
+				});
+		}
 		return;
 	}
 

@@ -172,6 +172,36 @@ end
 	h.Destroy();
 }
 
+TEST_CASE(SUITE("A status callback gives the result of a published event to the codec that waits for it"))
+{
+	LuaHarness h(R"lua(
+local cfg = {
+	DefaultChannel = "chan", KeyClashDetection = "DYNAMIC", DefaultPayloadCodec = "lua",
+	Codecs = { lua = {Type = "Lua", Code = [[
+function deserialise(payload, key)
+	odc.emit_events{items = {{event = {EventType = odc.EventType.Analog, Index = 1, Payload = 1.5},
+		on_status = function(status) odc.emit_message{payload = "status " .. status} end}}}
+end
+function serialise(context) end
+]]} }
+}
+function Enable()
+	t = assert(odc.Translation{ config = cfg, direction = "both",
+		on_message = function(self, m) report("message", m.value) end,
+		on_events = function(self, events, dynamic, cookie, callbacks)
+			report("events", #events .. "," .. tostring(cookie) .. "," .. type(callbacks[1]))
+			-- (what odc.PublishEvent(events[1], callbacks[1]) does when a subscriber answers)
+			callbacks[1](odc.CommandStatus.TIMEOUT)
+		end })
+	assert(t:feed_payload("chan", nil, "x"))
+end
+)lua");
+	h.Enable();
+	CHECK(h.Expect("events") == "1,nil,function");
+	CHECK(h.Expect("message") == "status 1");
+	h.Destroy();
+}
+
 TEST_CASE(SUITE("drain() calls back when what was fed has been processed"))
 {
 	LuaHarness h(std::string(PointConfig)+R"lua(

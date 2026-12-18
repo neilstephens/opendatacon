@@ -357,8 +357,8 @@ TEST_CASE(SUITE("Lua translation"))
 		WARN("The LuaWrappers library isn't available, so Lua translation is expected to fail");
 
 	const std::string conf = R"({
-		"DefaultPayloadCodec": {"Type": "Lua", "Code": "function serialise(event) return 'x' end function deserialise(payload) return nil end"},
-		"DefaultKeyCodec": {"Type": "Lua", "Code": "function key(event) return 'k'..event.Index end"},
+		"DefaultPayloadCodec": {"Type": "Lua", "Code": "function serialise(context) odc.emit_message{payload = 'x'} end function deserialise(payload) end"},
+		"DefaultKeyCodec": {"Type": "Lua", "Code": "function serialise_key(context) return 'k'..context.event.Index end"},
 		"PointTranslationMap": { "Analog": [ {"Range": {"Start": 0, "Stop": 5}} ] }
 	})";
 	CHECK(TryBuild("KafkaProducer", conf) == lua_available);
@@ -367,7 +367,7 @@ TEST_CASE(SUITE("Lua translation"))
 	//no code
 	CHECK_FALSE(TryBuild("KafkaProducer", R"({"DefaultPayloadCodec": {"Type": "Lua"}})", "", "needs Code or a File"));
 	//a missing function
-	CHECK_FALSE(TryBuild("KafkaProducer", R"({"DefaultPayloadCodec": {"Type": "Lua", "Code": "function deserialise() end"}})", "", "'serialise' function"));
+	CHECK_FALSE(TryBuild("KafkaProducer", R"({"DefaultPayloadCodec": {"Type": "Lua", "Code": "function deserialise() end"}})", "", "'serialise' or 'serialise_batch' function"));
 	//(a consumer only builds deserialisers for the points it has)
 	CHECK(TryBuild("KafkaConsumer", R"({"DefaultPayloadCodec": {"Type": "Lua", "Code": "function deserialise() end"}, "PointTranslationMap": {"Analog": [{"Index": 1}]}})") == lua_available);
 	//bad syntax

@@ -30,6 +30,8 @@
 #include "CAPI/C_Translation.h"
 #include "C_Internal.h"
 #include "CAPI/C_Version.h"
+#include <algorithm>
+#include <functional>
 #include <opendatacon/TranslationEngine.h>
 #include <shared_mutex>
 #include <opendatacon/util.h>
@@ -983,6 +985,13 @@ extern "C" C_TranslationEngine* odc_TranslationCreate(const char* config_json, i
 				for(const auto& d : events.Envelope)
 					dynamic.push_back(DynamicToC(d, strings));
 				C_TranslationEvents out{};
+				std::vector<C_StatusCallback*> status_callbacks;
+				if(std::any_of(events.Items.begin(), events.Items.end(), [](const auto& i){ return bool(i.OnStatus); }))
+				{
+					for(const auto& item : events.Items)
+						status_callbacks.push_back(item.OnStatus ? new C_StatusCallback(std::make_shared<std::function<void (odc::CommandStatus)>>(item.OnStatus)) : nullptr);
+					out.status_callbacks = status_callbacks.data();
+				}
 				out.cookie = events.Cookie.get();
 				out.event_count = cevents.size();
 				out.events = cevents.data();

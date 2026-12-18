@@ -601,7 +601,7 @@ TEST_CASE(SUITE("Engine - DYNAMIC falls back to the default deserialiser"))
 TEST_CASE(SUITE("Engine - Lua"))
 {
 	TranslationSettings s;
-	s.DefaultPayloadCodec = ParseJSON(R"({"Type": "Lua", "Code": "function serialise(event) return 'lua:'..event.Index end"})");
+	s.DefaultPayloadCodec = ParseJSON(R"({"Type": "Lua", "Code": "function serialise(context) odc.emit_message{payload = 'lua:'..context.event.Index} end"})");
 	PointTranslationMap ptm;
 	if(!TranslationFactory::IsAvailable("Lua"))
 	{

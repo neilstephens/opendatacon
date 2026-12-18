@@ -36,6 +36,7 @@
 #include "TranslationWrappers.h"
 #include <opendatacon/TranslationEngine.h>
 #include <json/json.h>
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <set>
@@ -572,11 +573,33 @@ private:
 					lua_setfield(L,-2,k.c_str());
 				}
 				if(auto cookie = static_cast<const LuaCookie*>(events.Cookie.get()))
-				{
 					PushFieldValue(L,cookie->Val);
+				else
+					lua_pushnil(L);
+				if(std::none_of(events.Items.begin(),events.Items.end(),[](const auto& i){ return bool(i.OnStatus); }))
 					return 3;
+				//callbacks[i]: function(status) for events[i], as for odc.PublishEvent()
+				lua_createtable(L,static_cast<int>(events.Items.size()),0);
+				i = 0;
+				for(const auto& item : events.Items)
+				{
+					++i;
+					if(!item.OnStatus)
+						continue;
+					auto p = lua_newuserdatauv(L,sizeof(std::shared_ptr<void>),0);
+					new(p) std::shared_ptr<void>(std::make_shared<std::function<void (odc::CommandStatus)>>(item.OnStatus));
+					luaL_getmetatable(L,"std_shared_ptr_void");
+					lua_setmetatable(L,-2);
+					lua_pushcclosure(L,[](lua_State* const L) -> int
+						{
+							auto cb_void = static_cast<std::shared_ptr<void>*>(lua_touserdata(L,lua_upvalueindex(1)));
+							auto cb = std::static_pointer_cast<std::function<void (odc::CommandStatus)>>(*cb_void);
+							(*cb)(static_cast<odc::CommandStatus>(luaL_checkinteger(L,1)));
+							return 0;
+						},1);
+					lua_rawseti(L,-2,i);
 				}
-				return 2;
+				return 4;
 			});
 	}
 

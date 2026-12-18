@@ -870,6 +870,7 @@ struct TranslationResults
 	std::vector<std::vector<Evt>> Events;
 	std::vector<std::vector<std::pair<std::string,int64_t>>> Dynamic;
 	std::vector<void*> EventCookies;
+	std::vector<std::vector<C_StatusCallback*>> StatusCallbacks;
 	std::vector<std::string> Errors;
 
 	template <typename V>
@@ -907,6 +908,9 @@ C_TranslationCallbacks MakeCallbacks(TranslationResults& r)
 					dyn.emplace_back(e->dynamic[i].name, e->dynamic[i].value.integer);
 				r.Dynamic.push_back(dyn);
 				r.EventCookies.push_back(e->cookie);
+				r.StatusCallbacks.emplace_back();
+				if(e->status_callbacks)
+					r.StatusCallbacks.back().assign(e->status_callbacks, e->status_callbacks + e->event_count);
 				r.Cv.notify_all();
 			};
 	cb.error = [](void* user, const char* err)
@@ -1105,6 +1109,43 @@ TEST_CASE("C_API - translation of batches, dynamic values and variants")
 
 	c_odc->translation_destroy(engine);
 	TestTearDown();
+}
+
+TEST_CASE("C_API - the status of a published event goes back to the codec that waits for it")
+{
+	TestSetup();
+	ThreadPool pool(2); //the translators post their work
+	auto self = GetCurrentModule();
+	REQUIRE(self != nullptr);
+	auto port = std::make_shared<odc::C_Port>("MockC", "TranslationPort4", "conf.json", Json::Value(Json::objectValue), self);
+
+	//(a Lua codec comes from the LuaWrappers library, if there is one)
+	const char* conf = R"({
+		"DefaultChannel": "chan", "KeyClashDetection": "DYNAMIC", "DefaultPayloadCodec": "lua",
+		"Codecs": { "lua": {"Type": "Lua", "Code": "function deserialise(payload, key) odc.emit_events{items = {{event = {EventType = odc.EventType.Analog, Index = 1, Payload = 1.5}, on_status = function(status) odc.emit_message{payload = 'status ' .. status} end}}} end function serialise(context) end"} }
+	})";
+	TranslationResults results;
+	auto callbacks = MakeCallbacks(results);
+	auto engine = c_odc->translation_create(conf, C_TRANSLATION_BOTH, &callbacks);
+	if(!engine)
+	{
+		WARN("No Lua codec: " << c_odc->translation_last_error());
+		return;
+	}
+	REQUIRE(c_odc->translation_feed_payload(engine, "chan", nullptr, 0, reinterpret_cast<const uint8_t*>("x"), 1, nullptr, nullptr) == C_TRANSLATION_OK);
+	REQUIRE(results.Wait(results.StatusCallbacks, 1));
+	C_StatusCallback* cb;
+	{
+		std::scoped_lock lck(results.Mutex);
+		REQUIRE(results.StatusCallbacks[0].size() == 1);
+		cb = results.StatusCallbacks[0][0];
+	}
+	REQUIRE(cb != nullptr);
+	c_odc->invoke_status_callback(&cb, C_CommandStatus_TIMEOUT);
+	CHECK(cb == nullptr);
+	REQUIRE(results.Wait(results.Messages, 1));
+	CHECK(results.Messages[0].Value == "status 1");
+	c_odc->translation_destroy(engine);
 }
 
 TEST_CASE("C_API - translation callbacks stop when the engine is destroyed")

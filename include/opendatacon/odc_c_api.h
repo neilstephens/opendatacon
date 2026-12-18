@@ -355,6 +355,10 @@ struct C_TranslationEvents
 	/* the <DYN:> values that the message had at the envelope level */
 	size_t dynamic_count;
 	const struct C_DynamicValue* dynamic;
+	/* NULL unless a codec wants the result of publishing these events (a script that waits for a command's result). Otherwise event_count
+	   status callbacks, one for each event (NULL for an event whose result isn't wanted). Like the cb of odc_port_event(): a non-NULL one MUST be
+	   invoked exactly once via invoke_status_callback(), any time, from any thread. The array is only good for the call: copy the pointers. */
+	C_StatusCallback* const* status_callbacks;
 };
 
 /* Where the results of an engine go. They can be called at any time, from any thread, and at the same time:

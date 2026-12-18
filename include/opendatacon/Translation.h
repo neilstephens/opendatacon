@@ -169,6 +169,8 @@ struct EventsOut
 	{
 		std::shared_ptr<EventInfo> Event;
 		DynamicFields Dynamic;
+		//Called with the status of the event when it's been published (by a port that gets the events and publishes them), so that a codec can wait for the result of a command
+		std::function<void (CommandStatus)> OnStatus;
 	};
 	//in the order that they should be published. Empty for a message that has only an envelope (a Sparkplug death, say)
 	std::vector<Item> Items;
@@ -182,6 +184,8 @@ using EventSink = std::function<void (EventsOut&&)>;
 using ErrorSink = std::function<void (const std::string&)>;
 //Called when an input has been processed, whether or not it made any output. ok is false if it failed (the error output was called).
 using DoneCallback = std::function<void (bool ok)>;
+
+class IDeserialiser;
 
 class ISerialiser
 {
@@ -211,6 +215,8 @@ public:
 	virtual std::shared_ptr<const TypedPointFields> TypePointFields(const ExtraPointFields& extra) const;
 	//The names of the variants that the codec has (not including the base layout)
 	virtual std::set<std::string> VariantNames() const { return {}; }
+	//A codec that does both (a script that serialises and deserialises, with the same state) is one object: this is it as a deserialiser. Null if it isn't.
+	virtual std::shared_ptr<IDeserialiser> AsDeserialiser() { return nullptr; }
 };
 
 class IDeserialiser
@@ -227,6 +233,8 @@ public:
 	//The lists of <POINT:name> fields that can identify a point, in priority order.
 	virtual std::vector<std::vector<std::string>> PointIdentities() const { return {}; }
 	virtual std::set<std::string> VariantNames() const { return {}; }
+	//As for ISerialiser::AsDeserialiser(): this as a serialiser, or null
+	virtual std::shared_ptr<ISerialiser> AsSerialiser() { return nullptr; }
 };
 
 //Where the inputs of a translator that doesn't hold state are run: on a strand of its own, so that the outputs are in the order of the inputs, or on the io pool, in parallel.

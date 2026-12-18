@@ -36,6 +36,7 @@
 #include <atomic>
 #include <fstream>
 #include <thread>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -44,6 +45,8 @@
 namespace
 {
 
+//What a script defines (see Translation.h): the functions are named after the methods of ISerialiser and IDeserialiser.
+//	A codec that has both is one object, so it has one Lua state: it's given the events that a consumer is fed, as well as the messages.
 class LuaTranslator: public odc::ISerialiser, public odc::IDeserialiser, public std::enable_shared_from_this<LuaTranslator>
 {
 public:
@@ -84,6 +87,14 @@ public:
 			lua_newtable(L);
 			lua_pushstring(L,Name.c_str());
 			lua_setfield(L,-2,"Name");
+			//the codec's parameters (what makes this instance different from another of the same script)
+			lua_createtable(L,0,static_cast<int>(env.Params.size()));
+			for(const auto& [pname,v] : env.Params)
+			{
+				PushFieldValue(L,v);
+				lua_setfield(L,-2,pname.c_str());
+			}
+			lua_setfield(L,-2,"params");
 			lua_setglobal(L,"odc");
 
 			luaL_openlibs(L);
@@ -107,6 +118,14 @@ public:
 				std::string err = lua_tostring(L,-1) ? lua_tostring(L,-1) : "unknown error";
 				throw odc::TranslationError(Name+": Failed to load Lua code: "+err);
 			}
+			//what the script has. A function that takes the done argument is the one that says when the input is done.
+			HasSerialise = IsFunction("serialise");
+			HasSerialiseBatch = IsFunction("serialise_batch");
+			HasDeserialise = IsFunction("deserialise");
+			HasKey = IsFunction("serialise_key");
+			OwnsDone["serialise"] = TakesDone("serialise",2);
+			OwnsDone["serialise_batch"] = TakesDone("serialise_batch",4);
+			OwnsDone["deserialise"] = TakesDone("deserialise",4);
 		}
 		catch(...)
 		{
@@ -128,14 +147,21 @@ public:
 		lua_close(L);
 	}
 
-	void RequireFunction(const std::string& func_name)
+	//Throws if the script can't be used for what the codec is for
+	void RequireSerialiser()
 	{
-		std::scoped_lock lck(key_mtx);
-		lua_getglobal(L,func_name.c_str());
-		bool is_func = lua_isfunction(L,-1);
-		lua_pop(L,1);
-		if(!is_func)
-			throw odc::TranslationError(Name+": Lua code doesn't have a '"+func_name+"' function.");
+		if(Role == odc::TranslationRole::Key)
+		{
+			if(!HasKey)
+				throw odc::TranslationError(Name+": Lua code doesn't have a 'serialise_key' function.");
+		}
+		else if(!HasSerialise && !HasSerialiseBatch)
+			throw odc::TranslationError(Name+": Lua code doesn't have a 'serialise' or 'serialise_batch' function.");
+	}
+	void RequireDeserialiser()
+	{
+		if(!HasDeserialise)
+			throw odc::TranslationError(Name+": Lua code doesn't have a 'deserialise' function.");
 	}
 
 	void SetOutput(odc::MessageSink sink, odc::ErrorSink error) override
@@ -151,6 +177,20 @@ public:
 	void Shutdown() override { closed = true; }
 	std::set<std::string> VariantNames() const override { return Variants; }
 
+	//A script that has both is one codec
+	std::shared_ptr<odc::IDeserialiser> AsDeserialiser() override
+	{
+		if(Role == odc::TranslationRole::Key || !HasDeserialise)
+			return nullptr;
+		return std::static_pointer_cast<odc::IDeserialiser>(shared_from_this());
+	}
+	std::shared_ptr<odc::ISerialiser> AsSerialiser() override
+	{
+		if(Role == odc::TranslationRole::Key || !(HasSerialise || HasSerialiseBatch))
+			return nullptr;
+		return std::static_pointer_cast<odc::ISerialiser>(shared_from_this());
+	}
+
 	/*********************** serialiser ***********************/
 
 	void Feed(const odc::SerialiseContext& context, odc::DoneCallback done = nullptr) override
@@ -158,19 +198,9 @@ public:
 		Post([context,done](LuaTranslator& self){ self.DoSerialise(context,done); },done);
 	}
 
-	void FeedBatch(const std::vector<odc::SerialiseContext>& items, const odc::DynamicFields&, const std::string& variant, odc::DoneCallback done = nullptr) override
+	void FeedBatch(const std::vector<odc::SerialiseContext>& items, const odc::DynamicFields& envelope, const std::string& variant, odc::DoneCallback done = nullptr) override
 	{
-		//a script is given the events one at a time (it can batch them itself)
-		Post([items,variant,done](LuaTranslator& self)
-			{
-				for(auto ctx : items)
-				{
-					ctx.Variant = variant;
-					self.DoSerialise(ctx,nullptr);
-				}
-				if(done)
-					done(true);
-			},done);
+		Post([items,envelope,variant,done](LuaTranslator& self){ self.DoSerialiseBatch(items,envelope,variant,done); },done);
 	}
 
 	//a key has to be made now, so this uses the Lua state on the calling thread (a key script has no other use of it)
@@ -178,14 +208,12 @@ public:
 	{
 		std::scoped_lock lck(key_mtx);
 		StackGuard guard(L);
-		lua_getglobal(L,"key");
-		PushEventInfo(L,context.Event);
-		lua_pushlstring(L,context.SenderName.data(),context.SenderName.size());
-		PushExtraFields(context);
-		if(PCallTraceback(L,3,1) != LUA_OK)
-			throw odc::TranslationError(Name+": Lua key() error: "+ErrString());
+		lua_getglobal(L,"serialise_key");
+		PushContext(context);
+		if(PCallTraceback(L,1,1) != LUA_OK)
+			throw odc::TranslationError(Name+": Lua serialise_key() error: "+ErrString());
 		if(!lua_isstring(L,-1))
-			throw odc::TranslationError(Name+": Lua key() didn't return a string");
+			throw odc::TranslationError(Name+": Lua serialise_key() didn't return a string");
 		size_t len;
 		auto str = lua_tolstring(L,-1,&len);
 		return std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(str),reinterpret_cast<const uint8_t*>(str)+len);
@@ -204,7 +232,8 @@ public:
 			},nullptr);
 	}
 
-	//Flushes, then done is called when everything that was fed before is processed (inputs are in order on the strand)
+	//Flushes, then done is called when everything that was fed before has been given to the script (inputs are in order on the strand).
+	//	It doesn't wait for the inputs that the script hasn't called done for: flush() is where a script finishes or drops what it's waiting for.
 	void Drain(odc::DoneCallback done) override
 	{
 		Flush();
@@ -261,9 +290,41 @@ private:
 			Log.Error("{}: {}",Name,msg);
 	}
 
+	bool IsFunction(const char* name) const
+	{
+		lua_getglobal(L,name);
+		const bool is_function = lua_isfunction(L,-1);
+		lua_pop(L,1);
+		return is_function;
+	}
+
+	//Whether the function has a parameter at that position (or is variadic): it's the one that calls done. Otherwise it's done when it returns.
+	bool TakesDone(const char* name, int position) const
+	{
+		lua_getglobal(L,name);
+		if(!lua_isfunction(L,-1))
+		{
+			lua_pop(L,1);
+			return false;
+		}
+		lua_Debug info;
+		lua_getinfo(L,">u",&info);
+		return info.isvararg || info.nparams >= position;
+	}
+
+	void PushDynamic(const odc::DynamicFields& dynamic) const
+	{
+		lua_createtable(L,0,static_cast<int>(dynamic.size()));
+		for(const auto& [k,v] : dynamic)
+		{
+			PushFieldValue(L,v);
+			lua_setfield(L,-2,k.c_str());
+		}
+	}
+
 	void PushExtraFields(const odc::SerialiseContext& context) const
 	{
-		lua_createtable(L,0,context.PointFields ? context.PointFields->size() : 0);
+		lua_createtable(L,0,context.PointFields ? static_cast<int>(context.PointFields->size()) : 0);
 		if(context.PointFields)
 			for(const auto& [k,v] : *context.PointFields)
 			{
@@ -272,44 +333,126 @@ private:
 			}
 	}
 
+	//{ event =, sender =, point_fields =, dynamic =, variant = }
+	void PushContext(const odc::SerialiseContext& ctx) const
+	{
+		lua_createtable(L,0,5);
+		PushEventInfo(L,ctx.Event);
+		lua_setfield(L,-2,"event");
+		lua_pushlstring(L,ctx.SenderName.data(),ctx.SenderName.size());
+		lua_setfield(L,-2,"sender");
+		PushExtraFields(ctx);
+		lua_setfield(L,-2,"point_fields");
+		PushDynamic(ctx.Dynamic);
+		lua_setfield(L,-2,"dynamic");
+		lua_pushlstring(L,ctx.Variant.data(),ctx.Variant.size());
+		lua_setfield(L,-2,"variant");
+	}
+
+	//The function and its nargs arguments are on the stack. The script says that it's done, by calling the done function that it's given as the last argument,
+	//	or if it doesn't take one, it's done when it returns. An error is done(false).
+	void Invoke(const char* name, int nargs, const odc::DoneCallback& done)
+	{
+		const bool owns = OwnsDone[name];
+		uint64_t id = 0;
+		if(owns)
+		{
+			id = PushDone(done);
+			++nargs;
+		}
+		const bool ok = PCallTraceback(L,nargs,0) == LUA_OK;
+		if(!ok)
+			Error(std::string("Lua ")+name+"() error: "+ErrString());
+		if(!owns)
+		{
+			if(done)
+				done(ok);
+		}
+		else if(!ok)
+			CallDone(id,false);
+	}
+
+	//the done function that a script is given: done(ok), and ok is true if it's left out
+	uint64_t PushDone(const odc::DoneCallback& done)
+	{
+		const auto id = ++LastDoneId;
+		PendingDone[id] = done;
+		lua_pushlightuserdata(L,this);
+		lua_pushinteger(L,static_cast<lua_Integer>(id));
+		lua_pushcclosure(L,[](lua_State* L)->int
+			{
+				auto self = static_cast<LuaTranslator*>(lua_touserdata(L,lua_upvalueindex(1)));
+				const auto id = static_cast<uint64_t>(lua_tointeger(L,lua_upvalueindex(2)));
+				const bool ok = lua_isnoneornil(L,1) || lua_toboolean(L,1);
+				if(!self->CallDone(id,ok))
+					self->Error("Lua: done was called more than once for an input");
+				return 0;
+			},2);
+		return id;
+	}
+	bool CallDone(uint64_t id, bool ok)
+	{
+		auto it = PendingDone.find(id);
+		if(it == PendingDone.end())
+			return false;
+		auto done = std::move(it->second);
+		PendingDone.erase(it);
+		if(done)
+			done(ok);
+		return true;
+	}
+
 	void DoSerialise(const odc::SerialiseContext& ctx, const odc::DoneCallback& done)
 	{
+		if(!HasSerialise)
+			return DoSerialiseBatch({ctx},{},ctx.Variant,done);
 		StackGuard guard(L);
 		Current = &ctx;
 		lua_getglobal(L,"serialise");
-		PushEventInfo(L,ctx.Event);
-		lua_pushlstring(L,ctx.SenderName.data(),ctx.SenderName.size());
-		PushExtraFields(ctx);
-		lua_createtable(L,0,ctx.Dynamic.size());
-		for(const auto& [k,v] : ctx.Dynamic)
-		{
-			PushFieldValue(L,v);
-			lua_setfield(L,-2,k.c_str());
-		}
-		lua_pushlstring(L,ctx.Variant.data(),ctx.Variant.size());
-
-		const bool ok = PCallTraceback(L,5,1) == LUA_OK;
+		PushContext(ctx);
+		Invoke("serialise",1,done);
 		Current = nullptr;
-		bool result_ok = ok;
-		if(!ok)
-			Error("Lua serialise() error: "+ErrString());
-		else if(!lua_isnil(L,-1))
+	}
+
+	void DoSerialiseBatch(const std::vector<odc::SerialiseContext>& items, const odc::DynamicFields& envelope, const std::string& variant, const odc::DoneCallback& done)
+	{
+		if(!HasSerialiseBatch)
 		{
-			//nil is 'no message (yet)'
-			if(!lua_isstring(L,-1))
+			//a script without serialise_batch is given the events one at a time, with the envelope's values as their dynamic values
+			if(items.empty())
 			{
-				Error("Lua serialise() didn't return a string or nil");
-				result_ok = false;
+				if(done)
+					done(true);
+				return;
 			}
-			else
+			auto remaining = std::make_shared<size_t>(items.size());
+			auto all_ok = std::make_shared<bool>(true);
+			for(auto ctx : items)
 			{
-				size_t len;
-				auto str = lua_tolstring(L,-1,&len);
-				EmitMessage(ctx.MessageRoute,ctx.Cookie,std::nullopt,std::string(str,len),ctx.Variant);
+				ctx.Variant = variant;
+				ctx.Dynamic = envelope;
+				DoSerialise(ctx,[remaining,all_ok,done](bool ok)
+					{
+						*all_ok = *all_ok && ok;
+						if(--*remaining == 0 && done)
+							done(*all_ok);
+					});
 			}
+			return;
 		}
-		if(done)
-			done(result_ok);
+		StackGuard guard(L);
+		Current = items.empty() ? nullptr : &items.front();
+		lua_getglobal(L,"serialise_batch");
+		lua_createtable(L,static_cast<int>(items.size()),0);
+		for(size_t i = 0; i < items.size(); ++i)
+		{
+			PushContext(items[i]);
+			lua_rawseti(L,-2,static_cast<lua_Integer>(i+1));
+		}
+		PushDynamic(envelope);
+		lua_pushlstring(L,variant.data(),variant.size());
+		Invoke("serialise_batch",3,done);
+		Current = nullptr;
 	}
 
 	void EmitMessage(const std::shared_ptr<const odc::Route>& route, const std::shared_ptr<void>& cookie, std::optional<std::vector<uint8_t>> key, const std::string& payload, const std::string& variant) const
@@ -325,10 +468,13 @@ private:
 		StackGuard guard(L);
 		lua_getglobal(L,"deserialise");
 		lua_pushlstring(L,payload.data(),payload.size());
+		//key = { bytes =, hint = { EventType, Index, SourcePort } }
+		lua_createtable(L,0,2);
 		if(key)
+		{
 			lua_pushlstring(L,key->data(),key->size());
-		else
-			lua_pushnil(L);
+			lua_setfield(L,-2,"bytes");
+		}
 		if(hint)
 		{
 			lua_createtable(L,0,3);
@@ -341,99 +487,68 @@ private:
 				lua_pushstring(L,hint->SourcePort->c_str());
 				lua_setfield(L,-2,"SourcePort");
 			}
+			lua_setfield(L,-2,"hint");
 		}
-		else
-			lua_pushnil(L);
 		lua_pushlstring(L,variant.data(),variant.size());
 
-		if(PCallTraceback(L,4,1) != LUA_OK)
-		{
-			Error("Lua deserialise() error: "+ErrString());
-			if(done)
-				done(false);
-			return;
-		}
-		bool ok = true;
-		if(!lua_isnil(L,-1))
-		{
-			odc::EventsOut out;
-			out.Cookie = cookie;
-			ok = EventsFromTop(out,hint);
-			if(ok && !out.Items.empty() && EvSink && !closed)
-				EvSink(std::move(out));
-		}
-		//nil is 'nothing (yet)': the script can emit later
-		if(done)
-			done(ok);
+		CurrentCookie = cookie;
+		CurrentHint = hint;
+		Invoke("deserialise",3,done);
+		CurrentCookie = nullptr;
+		CurrentHint.reset();
 	}
 
-	//the value at the top of the stack is an event, or a list of events (a table without an EventType)
-	bool EventsFromTop(odc::EventsOut& out, const std::optional<odc::PointIdentity>& hint) const
+	//Applies what the key says to an event that a script emits while it's deserialising the message of that key. False if the event isn't what the key says.
+	bool ApplyHint(odc::EventInfo& event) const
 	{
-		if(lua_istable(L,-1))
+		if(!CurrentHint)
+			return true;
+		const auto& hint = *CurrentHint;
+		if(event.GetEventType() != hint.Type)
 		{
-			GetFieldRaw(L, -1,"EventType");
-			const bool is_list = lua_isnil(L,-1) && lua_rawlen(L,-2) > 0;
-			lua_pop(L,1);
-			if(is_list)
-				return EventListFromTop(out,hint);
-		}
-
-		auto event = EventInfoFromLua(L,Name,Config.LogName,-1);
-		if(!event)
-		{
-			Error("Lua deserialise() didn't return a valid event");
+			Error("Lua emitted EventType "+odc::ToString(event.GetEventType())+", but the key says "+odc::ToString(hint.Type)+". Dropping.");
 			return false;
 		}
-		if(hint)
+		if(event.GetIndex() != hint.Index)
 		{
-			if(event->GetEventType() != hint->Type)
-			{
-				Error("Lua deserialise() returned EventType "+odc::ToString(event->GetEventType())+", but the key says "+odc::ToString(hint->Type)+". Dropping.");
-				return false;
-			}
-			if(event->GetIndex() != hint->Index)
-			{
-				Log.Warn("{}: Lua deserialise() returned Index {}, but the key says {}. Using the key's.",Name,event->GetIndex(),hint->Index);
-				event->SetIndex(hint->Index);
-			}
-			if(hint->SourcePort)
-			{
-				if(event->GetSourcePort() != *hint->SourcePort && !event->GetSourcePort().empty())
-					Log.Warn("{}: Lua deserialise() returned SourcePort '{}', but the key says '{}'. Using the key's.",Name,event->GetSourcePort(),*hint->SourcePort);
-				event->SetSource(*hint->SourcePort);
-			}
+			Log.Warn("{}: Lua emitted Index {}, but the key says {}. Using the key's.",Name,event.GetIndex(),hint.Index);
+			event.SetIndex(hint.Index);
 		}
-		out.Items.push_back({event,{}});
+		if(hint.SourcePort)
+		{
+			if(event.GetSourcePort() != *hint.SourcePort && !event.GetSourcePort().empty())
+				Log.Warn("{}: Lua emitted SourcePort '{}', but the key says '{}'. Using the key's.",Name,event.GetSourcePort(),*hint.SourcePort);
+			event.SetSource(*hint.SourcePort);
+		}
 		return true;
 	}
 
-	//the list is at the top of the stack. All of it converts, or none of it: a partial sequence of events would be misleading
-	bool EventListFromTop(odc::EventsOut& out, const std::optional<odc::PointIdentity>& hint) const
+	//The function that's at the top of the stack is called with the status, on the strand, when the event has been published
+	std::function<void (odc::CommandStatus)> MakeOnStatus()
 	{
-		if(hint)
-			Log.Debug("{}: Lua deserialise() returned a list of events, so the key's point is ignored.",Name);
-
-		const int list_idx = lua_gettop(L);
-		const auto count = lua_rawlen(L,list_idx);
-		out.Items.reserve(count);
-		for(lua_Unsigned i = 1; i <= count; i++)
-		{
-			lua_rawgeti(L,list_idx,static_cast<lua_Integer>(i));
-			auto event = EventInfoFromLua(L,Name,Config.LogName,list_idx+1);
-			lua_settop(L,list_idx);
-			if(!event)
-			{
-				Error("Lua returned a list of events, but item "+std::to_string(i)+" isn't a valid event. Dropping all "+std::to_string(count)+" items.");
-				out.Items.clear();
-				return false;
-			}
-			out.Items.push_back({event,{}});
-		}
-		return true;
+		const int ref = luaL_ref(L,LUA_REGISTRYINDEX);
+		auto called = std::make_shared<std::atomic<bool>>(false);
+		return [weak_self = weak_from_this(),ref,called](odc::CommandStatus status)
+			 {
+				 //(only once)
+				 if(called->exchange(true))
+					 return;
+				 auto self = weak_self.lock();
+				 if(!self)
+					 return;
+				 self->Post([ref,status](LuaTranslator& t)
+					 {
+						 StackGuard guard(t.L);
+						 lua_rawgeti(t.L,LUA_REGISTRYINDEX,ref);
+						 luaL_unref(t.L,LUA_REGISTRYINDEX,ref);
+						 lua_pushinteger(t.L,static_cast<lua_Integer>(status));
+						 if(PCallTraceback(t.L,1,0) != LUA_OK)
+							 t.Error("Lua on_status() error: "+t.ErrString());
+					 },nullptr);
+			 };
 	}
 
-	/*********************** odc.emit and odc.emit_events ***********************/
+	/*********************** odc.emit_message and odc.emit_events ***********************/
 
 	void ExportEmit()
 	{
@@ -443,24 +558,36 @@ private:
 			{
 				auto self = static_cast<LuaTranslator*>(lua_touserdata(L,lua_upvalueindex(1)));
 				if(self->Role == odc::TranslationRole::Key || !self->MsgSink)
-					return luaL_error(L,"odc.emit() is only for scripts that serialise");
-				size_t len;
-				const char* payload = luaL_checklstring(L,1,&len);
-				std::optional<std::vector<uint8_t>> key;
-				if(lua_isstring(L,2))
+					return luaL_error(L,"odc.emit_message() is only for scripts that serialise");
+				luaL_checktype(L,1,LUA_TTABLE);
+				lua_getfield(L,1,"payload");
+				if(lua_type(L,-1) != LUA_TSTRING)
+					return luaL_error(L,"odc.emit_message() needs a payload, a string");
+				lua_getfield(L,1,"key");
+				lua_getfield(L,1,"variant");
+				//(no more Lua errors: the C++ objects can't be skipped)
 				{
-					size_t klen;
-					auto k = lua_tolstring(L,2,&klen);
-					key = std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(k),reinterpret_cast<const uint8_t*>(k)+klen);
+					size_t len;
+					const char* payload = lua_tolstring(L,-3,&len);
+					std::optional<std::vector<uint8_t>> key;
+					if(lua_type(L,-2) == LUA_TSTRING)
+					{
+						size_t klen;
+						auto k = lua_tolstring(L,-2,&klen);
+						key = std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(k),reinterpret_cast<const uint8_t*>(k)+klen);
+					}
+					//from within serialise(), the message is for that event. Otherwise it goes to the default channel.
+					std::string variant = self->Current ? self->Current->Variant : std::string();
+					if(lua_type(L,-1) == LUA_TSTRING)
+						variant = lua_tostring(L,-1);
+					if(self->Current)
+						self->EmitMessage(self->Current->MessageRoute,self->Current->Cookie,std::move(key),std::string(payload,len),variant);
+					else
+						self->EmitMessage(nullptr,nullptr,std::move(key),std::string(payload,len),variant);
 				}
-				//from within serialise(), the message is for that event. Otherwise it goes to the default channel.
-				if(self->Current)
-					self->EmitMessage(self->Current->MessageRoute,self->Current->Cookie,std::move(key),std::string(payload,len),self->Current->Variant);
-				else
-					self->EmitMessage(nullptr,nullptr,std::move(key),std::string(payload,len),"");
 				return 0;
 			},1);
-		lua_setfield(L,-2,"emit");
+		lua_setfield(L,-2,"emit_message");
 
 		lua_pushlightuserdata(L,this);
 		lua_pushcclosure(L,[](lua_State* L)->int
@@ -468,31 +595,83 @@ private:
 				auto self = static_cast<LuaTranslator*>(lua_touserdata(L,lua_upvalueindex(1)));
 				if(!self->EvSink)
 					return luaL_error(L,"odc.emit_events() is only for scripts that deserialise");
-				//(the C++ objects are in a scope of their own: a Lua error jumps, and mustn't skip their destructors)
-				bool ok;
+				luaL_checktype(L,1,LUA_TTABLE);
+				//(the C++ objects are in a scope of their own: a Lua error jumps, and mustn't skip their destructors. The error is only ever a literal.)
+				const char* error = nullptr;
 				{
 					odc::EventsOut out;
-					lua_settop(L,2);
-					lua_pushvalue(L,1);
-					ok = self->EventsFromTop(out,std::nullopt);
-					if(ok)
+					out.Cookie = self->CurrentCookie;
+					const int base = lua_gettop(L);
+					lua_getfield(L,1,"envelope");
+					if(lua_istable(L,-1))
 					{
-						if(lua_istable(L,2))
+						lua_pushnil(L);
+						while(lua_next(L,-2) != 0)
 						{
-							lua_pushnil(L);
-							while(lua_next(L,2) != 0)
-							{
-								if(lua_type(L,-2) == LUA_TSTRING)
-									out.Envelope.emplace_back(lua_tostring(L,-2),FieldValueFromLua(L,-1));
-								lua_pop(L,1);
-							}
+							if(lua_type(L,-2) == LUA_TSTRING)
+								out.Envelope.emplace_back(lua_tostring(L,-2),FieldValueFromLua(L,-1));
+							lua_pop(L,1);
 						}
-						if(!self->closed && !out.Items.empty())
-							self->EvSink(std::move(out));
 					}
+					else if(!lua_isnil(L,-1))
+						error = "odc.emit_events() needs an envelope that's a table of values";
+					lua_settop(L,base);
+					lua_getfield(L,1,"items");
+					if(!error && lua_istable(L,-1))
+					{
+						const int items_idx = lua_gettop(L);
+						const auto count = lua_rawlen(L,items_idx);
+						for(lua_Unsigned i = 1; i <= count && !error; ++i)
+						{
+							lua_rawgeti(L,items_idx,static_cast<lua_Integer>(i));
+							const int item_idx = lua_gettop(L);
+							if(!lua_istable(L,item_idx))
+							{
+								error = "odc.emit_events() needs each of the items to be a table with an event";
+								break;
+							}
+							lua_getfield(L,item_idx,"event");
+							auto event = EventInfoFromLua(L,self->Name,self->Config.LogName,lua_gettop(L));
+							lua_settop(L,item_idx);
+							if(!event)
+							{
+								error = "odc.emit_events() needs each of the items to have an event that's valid";
+								break;
+							}
+							if(count == 1 && !self->ApplyHint(*event))
+							{
+								error = "odc.emit_events() has an event that isn't what the key says";
+								break;
+							}
+							odc::EventsOut::Item item;
+							item.Event = event;
+							lua_getfield(L,item_idx,"dynamic");
+							if(lua_istable(L,-1))
+							{
+								lua_pushnil(L);
+								while(lua_next(L,-2) != 0)
+								{
+									if(lua_type(L,-2) == LUA_TSTRING)
+										item.Dynamic.emplace_back(lua_tostring(L,-2),FieldValueFromLua(L,-1));
+									lua_pop(L,1);
+								}
+							}
+							lua_settop(L,item_idx);
+							lua_getfield(L,item_idx,"on_status");
+							if(lua_isfunction(L,-1))
+								item.OnStatus = self->MakeOnStatus();
+							lua_settop(L,item_idx - 1);
+							out.Items.push_back(std::move(item));
+						}
+					}
+					else if(!error && !lua_isnil(L,-1))
+						error = "odc.emit_events() needs items that's a list of tables";
+					lua_settop(L,base);
+					if(!error && !self->closed && (!out.Items.empty() || !out.Envelope.empty()))
+						self->EvSink(std::move(out));
 				}
-				if(!ok)
-					return luaL_error(L,"odc.emit_events() needs an event or a list of events");
+				if(error)
+					return luaL_error(L,"%s",error);
 				return 0;
 			},1);
 		lua_setfield(L,-2,"emit_events");
@@ -528,8 +707,16 @@ private:
 	odc::MessageSink MsgSink;
 	odc::EventSink EvSink;
 	odc::ErrorSink Err;
-	//the input that serialise() is being called for, on the strand
+	//what the script defines
+	bool HasSerialise = false, HasSerialiseBatch = false, HasDeserialise = false, HasKey = false;
+	std::map<std::string,bool> OwnsDone;
+	//the inputs that a script has been given a done function for, and hasn't called it (strand only)
+	uint64_t LastDoneId = 0;
+	std::map<uint64_t,odc::DoneCallback> PendingDone;
+	//the input that the script is being called for, on the strand
 	const odc::SerialiseContext* Current = nullptr;
+	std::shared_ptr<void> CurrentCookie;
+	std::optional<odc::PointIdentity> CurrentHint;
 };
 
 }
@@ -540,13 +727,13 @@ extern "C" void RegisterLuaTranslation()
 		[](const Json::Value& def, const odc::CodecEnv& env)->std::shared_ptr<odc::ISerialiser>
 		{
 			auto pTranslator = std::make_shared<LuaTranslator>(def,env);
-			pTranslator->RequireFunction(env.Role == odc::TranslationRole::Key ? "key" : "serialise");
+			pTranslator->RequireSerialiser();
 			return pTranslator;
 		},
 		[](const Json::Value& def, const odc::CodecEnv& env)->std::shared_ptr<odc::IDeserialiser>
 		{
 			auto pTranslator = std::make_shared<LuaTranslator>(def,env);
-			pTranslator->RequireFunction("deserialise");
+			pTranslator->RequireDeserialiser();
 			return pTranslator;
 		});
 }

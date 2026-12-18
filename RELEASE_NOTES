@@ -34,6 +34,9 @@
     * Consumer: `MaxRecordsInFlight` (default 10000) limits the records waiting to be translated
     * Ports finish translating and sending what they have before they're disabled
   * Lua
+    * **Breaking: the functions of a Lua codec have new names, and give their results to the output.** `serialise(context, done)`, `serialise_batch(items, envelope, variant, done)`, `serialise_key(context)` and `deserialise(payload, key, variant, done)`, with `odc.emit_message{...}` and `odc.emit_events{...}`. See the guide's Lua section, with a conversion example
+    * An event that a Lua codec publishes can have an `on_status` function, called with the result (of a command, say); a script that has both `deserialise` and `serialise` is one codec, and a KafkaConsumer gives it the events that it's given (so a script can wait for an outstation's feedback). The C API and `odc.Translation` give a status callback for each event, as for a published event. `ExampleConfig/Kafka-DOE-DNP3` does the whole IEEE 1815.2 sequence that way
+    * A Lua codec reads its codec `Params` from `odc.params`, so one script referenced with different `Params` is separate instances, each with its own state
     * `odc.Translation`: the translation engine for any Lua script (so a LuaPort can speak any protocol the codecs describe)
     * The lua-protobuf modules (`pb`, `pb.io`, `protoc`, ...) are available to every script by `require`
     * A LuaPort reports `Enabled()` correctly
@@ -63,8 +66,8 @@
     * Generate message keys per point using templates, CBOR or Lua
     * Consumers can use the key to identify a point without index and event type in the payload
     * New `KeyClashDetection` option: `WARN` (default), `STRICT`, `DYNAMIC`
-    * A deserialiser can produce several events from one message, published in order: a Lua `deserialise()` returns a list of event tables
-    * A Lua `serialise()` can return `nil` to defer the message, so a script can batch events into one message
+    * A deserialiser can produce several events from one message, published in order
+    * A Lua codec can hold messages back (and emit them later), so a script can batch events into one message
     * Example: `ExampleConfig/Kafka-DOE-DNP3` turns a dynamic operating envelope into IEEE 1815.2 schedule writes
   * C API 1.2
     * Translation and datetime options functions added to `C_ODC_HostAPI`

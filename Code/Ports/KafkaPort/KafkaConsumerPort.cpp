@@ -99,7 +99,17 @@ void KafkaConsumerPort::Event(std::shared_ptr<const EventInfo> event, const std:
 		return;
 	}
 
-	(*pStatusCallback)(odc::CommandStatus::NOT_SUPPORTED);
+	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
+	//a codec that reads the messages and takes events too (a script that has both) is given the events. (What it writes isn't sent.)
+	if(!pConf->pEngine->AcceptsEvents())
+	{
+		(*pStatusCallback)(odc::CommandStatus::NOT_SUPPORTED);
+		return;
+	}
+	pConf->pEngine->Feed(event,SenderName,{},"",nullptr,[pStatusCallback](bool ok)
+		{
+			(*pStatusCallback)(ok ? odc::CommandStatus::SUCCESS : odc::CommandStatus::NOT_SUPPORTED);
+		});
 }
 
 void KafkaConsumerPort::BuildConsumer()
@@ -346,6 +356,10 @@ void KafkaConsumerPort::PublishEvents(EventsOut&& events)
 		if(item.Event->GetSourcePort().empty())
 			item.Event->SetSource(Name);
 
-		PublishEvent(item.Event);
+		//the codec can wait for the result (of a command, say)
+		if(item.OnStatus)
+			PublishEvent(item.Event,std::make_shared<std::function<void (CommandStatus)>>(item.OnStatus));
+		else
+			PublishEvent(item.Event);
 	}
 }

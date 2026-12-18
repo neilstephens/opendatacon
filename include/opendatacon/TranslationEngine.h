@@ -128,6 +128,9 @@ public:
 	//	They can hold the last reference to the engine: it's then destroyed on an io thread, never inside a handler.
 	void SetOutputs(MessageHandler messages, EventHandler events, ErrorHandler errors);
 
+	//Whether Feed() has anything to give the events to: an engine for writing events, or one that has a codec that reads messages and takes events too
+	bool AcceptsEvents() const;
+
 	//Forward
 	bool IsMapped(const std::shared_ptr<const EventInfo>& event, const std::string& SenderName) const;
 	//0..n messages may result, now or later. done is called when the event has been processed, whether or not there's a message.

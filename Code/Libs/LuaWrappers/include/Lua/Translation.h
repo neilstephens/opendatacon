@@ -27,25 +27,37 @@
  *
  *  The Lua codec type of libODC translation, and conversions written in Lua.
  *
- *  A Lua script (a codec's Code or File) defines some of these global functions:
+ *  A Lua script (a codec's Code or File) defines some of these global functions, named after the methods of ISerialiser and IDeserialiser:
  *
- *    serialise(event, sender_name, extra_fields, dyn, variant) -> string | nil
- *        Serialise an event to a message payload. extra_fields has the point's <POINT:...> values (strings), dyn the values that the port gave
- *        (<DYN:...>), and variant the layout that the port asks for. nil holds the event back: emit later with odc.emit().
+ *    serialise(context [, done])
+ *        An event to messages. context is { event, sender, point_fields, dynamic, variant }: point_fields has the point's <POINT:...> values
+ *        (strings), dynamic the values that the port gave (<DYN:...>), and variant the layout that the port asks for.
  *
- *    deserialise(payload, key, hint, variant) -> event | list of events | nil
- *        Deserialise a message payload to an event table (or a list of them, all or nothing), or nil. key is the message key (a string),
- *        or nil if there wasn't one. hint is nil, or { EventType, Index, SourcePort } if the key identifies the point (the key wins).
+ *    serialise_batch(items, envelope, variant [, done])
+ *        Events to one message: items is a list of contexts, envelope the port's values for the message. Optional: a script that only has serialise()
+ *        is given the events one at a time, with the envelope as their dynamic values.
  *
- *    key(event, sender_name, extra_fields) -> string
+ *    serialise_key(context) -> string
  *        The key for a point (it's needed now: it can't be held back). Without KeyClashDetection DYNAMIC it can only depend on the point's identity.
  *        It's called from any thread, so a key script has no odc.msTimerCallback, odc.msCoroutineLoop or odc.Translation (they call back on the strand).
  *
- *    flush()
- *        Optional. Release anything that's held back (call odc.emit()).
+ *    deserialise(payload, key, variant [, done])
+ *        A message to events. key is { bytes, hint }: the message's key (a string, or absent) and, if the key identifies the point,
+ *        hint = { EventType, Index, SourcePort } (the key wins).
  *
- *  odc.emit(payload [, key]) and odc.emit_events(events [, envelope_values]) can be called at any time, from a timer too. The script runs on its own strand.
- *  Events are tables, as in the LuaPort. The odc table has FillTemplate() and CBOREncode().
+ *    flush()
+ *        Optional. Release anything that's held back (emit it), or abandon what it's waiting for.
+ *
+ *  The results go to the output: odc.emit_message{ payload =, key =, variant = } and
+ *  odc.emit_events{ envelope = {name = value}, items = { { event =, dynamic = {}, on_status = function(status) end }, ... } },
+ *  any time, from a timer too. From inside serialise() the message is for that event; otherwise it goes to the default channel.
+ *  on_status is called with the status of the event when a port has published it (a KafkaConsumer does), so a script can wait for a command's result.
+ *
+ *  A function that takes the done argument says when its input is dealt with: done(ok), now or later, once. A function without it is done when it
+ *  returns (an error is done(false)). A script that has deserialise and serialise (or serialise_batch) is one codec for both: a consumer gives it the
+ *  events that it's given, as well as the messages. The script runs on its own strand. Events are tables, as in the LuaPort.
+ *  The odc table has FillTemplate() and CBOREncode(), and params: the codec's parameters (a table of name to value), which tell apart
+ *  the instances of one script (a reference with other Params is another instance, with its own state), and are there when the script is loaded.
  *
  *  A conversion: odc.register_conversion{ Name=, Compile=function(options), Write=function(state, v), Read=function(state, v) } in a script that
  *  the main config's TranslationLibraries lists. It has to be pure: each thread has its own Lua state.
