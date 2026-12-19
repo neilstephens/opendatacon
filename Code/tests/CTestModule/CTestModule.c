@@ -33,13 +33,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* On Windows, the symbols that a library exports have to say so */
-#ifdef _WIN32
-#define EXPORT __declspec(dllexport)
-#else
-#define EXPORT
-#endif
-
 static struct C_ODC_HostAPI* odc = NULL;
 
 struct state
@@ -94,37 +87,37 @@ static void timer_fired(uint8_t status, void* user)
 	record(s->path, "%s_timer %d", s->kind, (int)status);
 }
 
-EXPORT const char* odc_c_api_version(void) { return ODC_C_API_VERSION; }
-EXPORT const char* odc_module_version(void) { return "1.2.3"; }
-EXPORT void odc_library_init(struct C_ODC_HostAPI* host_api) { odc = host_api; }
+const char* odc_c_api_version(void) { return ODC_C_API_VERSION; }
+const char* odc_module_version(void) { return "1.2.3"; }
+void odc_library_init(struct C_ODC_HostAPI* host_api) { odc = host_api; }
 
 /* ---- Transform ---- */
 
-EXPORT void* odc_transform_create(const char* type, const char* name, const char* config_json)
+void* odc_transform_create(const char* type, const char* name, const char* config_json)
 {
 	return make("transform", type, name, config_json);
 }
 
-EXPORT void odc_transform_destroy(void* inst)
+void odc_transform_destroy(void* inst)
 {
 	struct state* s = (struct state*)inst;
 	record(s->path, "transform_destroy");
 	free(s);
 }
 
-EXPORT void odc_transform_enable(void* inst)
+void odc_transform_enable(void* inst)
 {
 	struct state* s = (struct state*)inst;
 	record(s->path, "transform_enable %s", odc->get_config_json(inst) ? "config" : "no_config");
 	odc->ms_timer_callback(inst, 10, timer_fired, s);
 }
 
-EXPORT void odc_transform_disable(void* inst)
+void odc_transform_disable(void* inst)
 {
 	record(((struct state*)inst)->path, "transform_disable");
 }
 
-EXPORT void odc_transform_event(void* inst, const struct C_EventInfo* event, C_PassCallback* cb)
+void odc_transform_event(void* inst, const struct C_EventInfo* event, C_PassCallback* cb)
 {
 	(void)inst;
 	odc->invoke_pass_callback(&cb, event);

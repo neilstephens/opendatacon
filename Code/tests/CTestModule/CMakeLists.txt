@@ -23,4 +23,5 @@ project(CTestModule C)
 # It has no link to the host: it only uses what the host gives it.
 add_library(${PROJECT_NAME} MODULE CTestModule.c)
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/include)
-set_target_properties(${PROJECT_NAME} PROPERTIES FOLDER tests)
+# (the header declares the functions without dllexport, and MSVC doesn't allow a definition to add it)
+set_target_properties(${PROJECT_NAME} PROPERTIES FOLDER tests WINDOWS_EXPORT_ALL_SYMBOLS ON)
