@@ -170,8 +170,8 @@ func newGoModbusServerPort(name, typ string) *GoModbusServerPort {
 // or the helper's default UTC RFC 3339 format when no options are configured.
 func goTimeStr(options *DateTimeOptionsConfig) (string, error) {
 	var zone, format *C.char
-	style := C.int(C.C_DATETIME_CHRONO)
-	ambiguous := C.int(C.C_DATETIME_REJECT)
+	style := C.int(C.C_DateTimeFormatStyle_Chrono)
+	ambiguous := C.int(C.C_DateTimeAmbiguous_Reject)
 	if options != nil {
 		if options.Zone != "" {
 			zone = C.CString(options.Zone)
@@ -184,16 +184,16 @@ func goTimeStr(options *DateTimeOptionsConfig) (string, error) {
 		switch options.Style {
 		case "", "chrono":
 		case "legacy":
-			style = C.int(C.C_DATETIME_LEGACY)
+			style = C.int(C.C_DateTimeFormatStyle_Legacy)
 		default:
 			return "", fmt.Errorf("DateTimeOptions.Style must be chrono or legacy")
 		}
 		switch options.Ambiguous {
 		case "", "reject":
 		case "earliest":
-			ambiguous = C.int(C.C_DATETIME_EARLIEST)
+			ambiguous = C.int(C.C_DateTimeAmbiguous_Earliest)
 		case "latest":
-			ambiguous = C.int(C.C_DATETIME_LATEST)
+			ambiguous = C.int(C.C_DateTimeAmbiguous_Latest)
 		default:
 			return "", fmt.Errorf("DateTimeOptions.Ambiguous must be reject, earliest or latest")
 		}

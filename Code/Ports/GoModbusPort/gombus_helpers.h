@@ -78,13 +78,13 @@ static inline const char* odc_get_config_json(void* inst)
 	return NULL;
 }
 
-static inline void odc_log(void* inst, uint8_t level, const char* message)
+static inline void odc_log(void* inst, int level, const char* message)
 {
 	if(odc && odc->log)
 		odc->log(inst, level, message);
 }
 
-static inline int odc_should_log(void* inst, uint8_t level)
+static inline int odc_should_log(void* inst, int level)
 {
 	if(odc && odc->should_log)
 		return odc->should_log(inst, level);
@@ -222,7 +222,7 @@ static inline const char* odc_control_code_to_string(uint8_t code)
 	return "UNKNOWN";
 }
 
-static inline const char* odc_connect_state_to_string(uint8_t state)
+static inline const char* odc_connect_state_to_string(int state)
 {
 	if(odc && odc->connect_state_to_string)
 		return odc->connect_state_to_string(state);

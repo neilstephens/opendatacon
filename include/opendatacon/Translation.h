@@ -311,9 +311,8 @@ struct CodecEnv
 };
 
 //Factory/registry for codec types, by name.
-//	Template, JSON, CBOR, Protobuf and Literal are built in. Other types can be registered by the module that implements them.
-//	Lua is implemented by the LuaWrappers library: if it hasn't been registered when it's first needed, the factory loads
-//	the shared library (if there is one) and registers it.
+//	Template, JSON, CBOR, Protobuf and Literal are built in. Other types are registered by the plugin that implements them (the
+//	LuaCodecs plugin has Lua), which the main config's Plugins list loads before any port is built. A type can only be registered once.
 class TranslationFactory
 {
 public:
@@ -321,11 +320,9 @@ public:
 	using SerialiserCreator = std::function<std::shared_ptr<ISerialiser>(const Json::Value& definition, const CodecEnv&)>;
 	using DeserialiserCreator = std::function<std::shared_ptr<IDeserialiser>(const Json::Value& definition, const CodecEnv&)>;
 
+	//throws TranslationError if there's already a type of that name
 	static void Register(const std::string& type, SerialiserCreator serialiser, DeserialiserCreator deserialiser);
-	//whether an implementation has been registered (doesn't try to load anything)
 	static bool IsRegistered(const std::string& type);
-	//whether an implementation is registered, or can be: tries to load the library that has it
-	static bool IsAvailable(const std::string& type);
 
 	//these throw TranslationError on failure (bad definition, or unregistered type)
 	static std::shared_ptr<ISerialiser> CreateSerialiser(const Json::Value& definition, const CodecEnv& env);

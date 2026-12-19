@@ -27,6 +27,7 @@
  *  because they only construct and Build() the ports
  */
 #include "Helpers.h"
+#include "../PluginHelpers.h"
 #include "../PortLoader.h"
 #include <catch.hpp>
 #include <chrono>
@@ -349,27 +350,26 @@ TEST_CASE(SUITE("Codecs layer through Inherits"))
 	std::filesystem::remove(codecs_file);
 }
 
+#ifdef ODC_LUA_CODECS
 TEST_CASE(SUITE("Lua translation"))
 {
-	//The Lua translation is loaded when needed from the LuaWrappers library, which is optional
-	const bool lua_available = odc::TranslationFactory::IsAvailable("Lua");
-	if(!lua_available)
-		WARN("The LuaWrappers library isn't available, so Lua translation is expected to fail");
+	LoadTranslationPlugin("LuaCodecs");
 
 	const std::string conf = R"({
 		"DefaultPayloadCodec": {"Type": "Lua", "Code": "function serialise(context) odc.emit_message{payload = 'x'} end function deserialise(payload) end"},
 		"DefaultKeyCodec": {"Type": "Lua", "Code": "function serialise_key(context) return 'k'..context.event.Index end"},
 		"PointTranslationMap": { "Analog": [ {"Range": {"Start": 0, "Stop": 5}} ] }
 	})";
-	CHECK(TryBuild("KafkaProducer", conf) == lua_available);
-	CHECK(TryBuild("KafkaConsumer", conf) == lua_available);
+	CHECK(TryBuild("KafkaProducer", conf));
+	CHECK(TryBuild("KafkaConsumer", conf));
 
 	//no code
 	CHECK_FALSE(TryBuild("KafkaProducer", R"({"DefaultPayloadCodec": {"Type": "Lua"}})", "", "needs Code or a File"));
 	//a missing function
 	CHECK_FALSE(TryBuild("KafkaProducer", R"({"DefaultPayloadCodec": {"Type": "Lua", "Code": "function deserialise() end"}})", "", "'serialise' or 'serialise_batch' function"));
 	//(a consumer only builds deserialisers for the points it has)
-	CHECK(TryBuild("KafkaConsumer", R"({"DefaultPayloadCodec": {"Type": "Lua", "Code": "function deserialise() end"}, "PointTranslationMap": {"Analog": [{"Index": 1}]}})") == lua_available);
+	CHECK(TryBuild("KafkaConsumer", R"({"DefaultPayloadCodec": {"Type": "Lua", "Code": "function deserialise() end"}, "PointTranslationMap": {"Analog": [{"Index": 1}]}})"));
 	//bad syntax
 	CHECK_FALSE(TryBuild("KafkaProducer", R"({"DefaultPayloadCodec": {"Type": "Lua", "Code": "function ("}})", "", "Failed to load Lua code"));
 }
+#endif

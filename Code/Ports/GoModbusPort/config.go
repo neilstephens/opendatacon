@@ -260,7 +260,7 @@ type ControlPoint struct {
 func parseConfig(inst unsafe.Pointer) (*PortConfig, error) {
 	cJSON := C.odc_get_config_json(inst)
 	if cJSON == nil {
-		return nil, fmt.Errorf("odc_GetConfigJSON returned nil")
+		return nil, fmt.Errorf("get_config_json returned nil")
 	}
 	jsonStr := C.GoString(cJSON)
 	if jsonStr == "" {
@@ -321,7 +321,7 @@ func warnScaleZero(inst unsafe.Pointer, groups ...[]AnalogPointConfig) {
 func parseServerConfig(inst unsafe.Pointer) (*ServerPortConfig, error) {
 	cJSON := C.odc_get_config_json(inst)
 	if cJSON == nil {
-		return nil, fmt.Errorf("odc_GetConfigJSON returned nil")
+		return nil, fmt.Errorf("get_config_json returned nil")
 	}
 	jsonStr := C.GoString(cJSON)
 	if jsonStr == "" {

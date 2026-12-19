@@ -63,6 +63,7 @@ add_custom_command(
     DEPENDS
         ${CMAKE_CURRENT_SOURCE_DIR}/go.mod
         ${GO_SOURCES}
+        ${CMAKE_SOURCE_DIR}/include/opendatacon/odc_c_api.h
     COMMENT "Building GoModbusPort (go build -buildmode=c-shared)"
 )
 

@@ -25,10 +25,15 @@
           * `builtin:sparkplug_b-topic`
     * Layouts with envelopes (batches), items, variants, fragments and `$Switch`
     * Conversions per field (`$As`, `Fields`): `DateTime`, `Map`, `Scale`, `Int32Bits`, ...
-      * Libraries and Lua scripts can add more
+      * Plugins and Lua scripts can add more
     * New placeholders: `<DYN:name>` (values from the port), `<PARAM:name>`, `<NOW>`, `<UUID>`
     * Points can be found from alternative lists of fields (`PointIdentities`)
     * Times default to RFC 3339 in UTC; `DateTimeFormat`/`DateTimeIsUTC` are replaced by `DateTimeOptions`
+  * Plugins
+    * **Breaking: the `Plugins` list now loads every kind of non-topological module**, by what the library exports for its `Type`: user interfaces, translation (codec types and conversions) and log sinks. See the README
+    * **Breaking: UI libraries export `new_<Type>Controller` and `delete_<Type>Controller`** (were `...Plugin`): rename them and rebuild
+    * New plugins: `LuaCodecs` (the Lua codec and Lua conversions: add it to `Plugins` to use `"Type": "Lua"` codecs), `LuaLogging` (was the `LuaLogSink` library), `TCPLogging` and `SyslogLogging` (were built into opendatacon)
+    * **Breaking: the main config's `LuaLog`, `TCPLog` and `SyslogLog` are gone.** Use a `Plugins` entry (the old members' settings are its `ConfOverrides`) or `add_logsink`. They log an error, and are ignored
   * KafkaPort
     * `PublishSequenceGuarantee` (default `true`) keeps each codec's output in order; `false` lets a codec run in parallel with itself
     * Consumer: `MaxRecordsInFlight` (default 10000) limits the records waiting to be translated
@@ -41,6 +46,9 @@
     * The lua-protobuf modules (`pb`, `pb.io`, `protoc`, ...) are available to every script by `require`
     * A LuaPort reports `Enabled()` correctly
   * C API 2.0. **Breaking: 1.x libraries don't load.**
+    * A module is a port or a transform: `odc_port_*` and `odc_transform_*`. **C plugins (`odc_plugin_*`, user interfaces) are removed**: they could only log. Every `create` is `(type, name, config_json)` with the resolved config, and returns a unique instance (not `NULL`)
+    * Logging, config and timers work for transforms too (they could only log). A transform passes an event with a callback handle that it invokes exactly once, as a port responds with a status callback (so it can pass an event later)
+    * Enumerators are `C_<Enum>_<Value>` (eg. `C_LogLevel_Info`), an enumerated value has the type of its C++ enum
     * Access to the new translation API
     * Datetime functions take `C_DateTimeOptions`.
     * A C API port reports `Enabled()` correctly

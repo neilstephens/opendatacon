@@ -20,12 +20,12 @@
 
 #include "LuaUICommander.h"
 
-extern "C" LuaUICommander* new_LuaUICommanderPlugin(const std::string& Name, const std::string& File, const Json::Value& Overrides)
+extern "C" LuaUICommander* new_LuaUICommanderController(const std::string& Name, const std::string& File, const Json::Value& Overrides)
 {
 	return new LuaUICommander(Name,File,Overrides);
 }
 
-extern "C" void delete_LuaUICommanderPlugin(LuaUICommander* aIUI_ptr)
+extern "C" void delete_LuaUICommanderController(LuaUICommander* aIUI_ptr)
 {
 	delete aIUI_ptr;
 	return;

@@ -36,7 +36,7 @@ Severity: **H**igh, **M**edium, **L**ow. "Fixed" means fixed in this review.
 |---|---|---|
 | H | `Direction::Both`: the reverse build overwrote each mapped point's payload serialiser with null, so `PayloadVariants()` was empty for mapped points | **Fixed**, with a test |
 | H | `<ITEMS>` in an Item layout dereferenced null when written | **Fixed**: `<ITEMS>`/`<ITEMCOUNT>` outside an envelope is a config error. Test added. |
-| H | `Feed`/`FeedBatch` on a `Reverse`-only engine dereferenced null | **Fixed**: an error to the output, and `done(false)`. Test added. |
+| H | `Serialise`/`SerialiseBatch` on a `Reverse`-only engine dereferenced null | **Fixed**: an error to the output, and `done(false)`. Test added. |
 | M | `Range` with `Increment: 0` looped forever; `Stop` at the largest index wrapped (pre-existing in 1.12) | **Fixed**: 0 is skipped with an error, and the loop is counted. Test added. |
 | M | `Drain` waits for the count to reach 0 (open item 1) | **Documented** (stop the input first) |
 | M | Outputs can be called during/after engine destruction (open item 2) | **Fixed** |
@@ -54,7 +54,7 @@ Severity: **H**igh, **M**edium, **L**ow. "Fixed" means fixed in this review.
 | L | `uint64` index → `size_t` truncates on 32-bit; `ReverseKeyHash` 64-bit constant on 32-bit | **Fixed**: an index that's too big is an error, and the hash constant is a `size_t` |
 | L | `<QUALITY:x>` and `<PAYLOAD:part>` names are only checked per event | **Fixed**: checked when the codec is made (`CheckFieldRef`) |
 | Nit | Identical ternary, unused `allow_override`, dead `Value v`, unused `JsonKeyText`, missing `<cerrno>`/`<cctype>`/`<cstdio>`, duplicated header comment in `Codecs.h`, `PublishSequenceGuarantee` missing from the documented member list | **Fixed** |
-| Nit | The unused members were removed (`FieldSpec::Policy` is read when a field inherits, so it stays) | **Fixed**: `DynamicOf` is in `Layout.cpp`; the lone `;` that uncrustify left is gone (braces); `FeedPayload` takes `(variant, cookie, done)`, as `Feed` does |
+| Nit | The unused members were removed (`FieldSpec::Policy` is read when a field inherits, so it stays) | **Fixed**: `DynamicOf` is in `Layout.cpp`; the lone `;` that uncrustify left is gone (braces); `Deserialise` takes `(variant, cookie, done)`, as `Serialise` does |
 
 ### Protobuf (`ProtoSchema`, `ProtobufCodec`)
 
@@ -95,7 +95,7 @@ The use of `pb.h` is correct: tag reading, `pb_addlength` with a 1-byte placehol
 | H | `translation_drain`'s header said "destroy the engine in `done`", but `done` runs with the callback lock held, so that deadlocks | **Fixed** (docs, in the header, guide and README): signal your own thread from `done`. The lock stays: it's what guarantees no callback after `translation_destroy()`. |
 | H | Lua conversions leaked a stack slot for each compile (every `$As` field, every engine build, reload or `odc.Translation{}`), heading for a stack overrun | **Fixed** |
 | H | `LuaToJson` (the `odc.Translation` config) didn't grow the Lua stack for deep configs | **Fixed** |
-| M | The Lua codec dropped the `FeedPayload` cookie | **Fixed** |
+| M | The Lua codec dropped the `Deserialise` cookie | **Fixed** |
 | M | Lua errors raised with C++ objects alive (the `odc.Translation` methods, `FillTemplate`/`CBOREncode`, `emit_events`) skipped their destructors (Lua is built as C, so this is a `longjmp`) | **Fixed** for those; argument checks now report instead of raising |
 | M | The Lua codec's docs (`Translation.h`, guide) described signatures the code doesn't have (`dyn` as the 4th argument of `deserialise`, a table of strings from `serialise`/`flush`, a `nil` key) | **Fixed** (docs follow the code) |
 | M | Translation libraries skipped the C API version check that ports, transforms and UIs do | **Fixed**: checked whenever a library has `odc_library_init` or `odc_c_api_version` |
@@ -103,7 +103,7 @@ The use of `pb.h` is correct: tag reading, `pb_addlength` with a 1-byte placehol
 | M | An exception could escape a Lua conversion's `Write`/`Read` (the first call on a thread loads the script) | **Fixed** |
 | M | `odc_TranslationFlush`/`Drain` (`extern "C"`) and the Lua `flush`/`drain` had no `try` | **Fixed** |
 | M | `CloseTranslationObjects` (and `CloseNetObjects`) are never called | **Removed**, with `CloseHttpObjects`, `HttpClientObj::CloseForPort` and the contexts' `dead` flags: closing is up to the script, and what's left is torn down with the Lua state by `__gc` |
-| L | `translation_feed_payload` accepted a null key with a size | **Fixed** |
+| L | `translation_deserialise` accepted a null key with a size | **Fixed** |
 | L | A Lua key codec's state is used from two threads (`SerialiseNow` locks; strand work doesn't) | **Fixed**: a key script can't use the things that call back on the strand (`odc.msTimerCallback`, `odc.msCoroutineLoop`, `odc.Translation`), so only the locked `key()` ever uses its state |
 | L | The Lua codec ignores a batch's envelope values, and can't produce an envelope-only result | **Fixed**: the codec functions were redesigned (`serialise_batch(items, envelope, ...)`, `odc.emit_events{envelope=, items=}`); envelope-only results are `items = {}` |
 | L | `__odc_states` entries for Lua conversions are never removed (they grow with reloads) | **Fixed**: each thread drops the state of a conversion that's gone, and closes the Lua state of a script that's gone, when it next runs a conversion |
@@ -179,8 +179,9 @@ Left:
   - the Lua function table and the drain advice follow the code.
 - **`README.md`:**
   - the C API section described standalone `odc_*` helpers that don't exist; now it describes the `C_ODC_HostAPI` table, including translation;
-  - `TranslationLibraries` added to the main config keys;
-  - the datetime defaults sentence corrected.
+  - non-topological modules (UIs, translation, log sinks) load from `Plugins`, by their entry points (replaces `TranslationLibraries` and libODC loading LuaWrappers);
+  - the datetime defaults sentence corrected;
+  - the C API section follows the 2.0 re-think (`odc_<kind>_<verb>`, uniform `create(type, name, config_json)`, a transform pass callback handle, C plugins removed, `C_<Enum>_<Value>`).
 - **Lua:**
   - `LuaPortDoco.lua` has a translation section (`FillTemplate`, `CBOREncode`, `odc.Translation`, `pb`/`protoc`), checked by running it;
   - the LuaWrappers README and `Translation.h` corrected.

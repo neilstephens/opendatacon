@@ -53,7 +53,7 @@ std::atomic<size_t> LiveObjects{0};
 using odcnet::PortInfo;
 using odcnet::LogMsg;
 
-//What a feed() cookie is: a nil, boolean, number or string, given back in the message
+//What a serialise() cookie is: a nil, boolean, number or string, given back in the message
 struct LuaCookie
 {
 	odc::Value Val;
@@ -128,7 +128,7 @@ public:
 	}
 
 	//---- the Lua methods (Lua strand)
-	int LuaFeed(lua_State* L)
+	int LuaSerialise(lua_State* L)
 	{
 		if(closed)
 			return PushError(L,"closed");
@@ -185,7 +185,7 @@ public:
 		return true;
 	}
 
-	int LuaFeedPayload(lua_State* L)
+	int LuaDeserialise(lua_State* L)
 	{
 		if(closed)
 			return PushError(L,"closed");
@@ -671,8 +671,8 @@ int CtxGC(lua_State* L)
 
 const luaL_Reg TransMethods[] =
 {
-	{"feed",[](lua_State* L) -> int { return Self(L).LuaFeed(L); }},
-	{"feed_payload",[](lua_State* L) -> int { return Self(L).LuaFeedPayload(L); }},
+	{"serialise",[](lua_State* L) -> int { return Self(L).LuaSerialise(L); }},
+	{"deserialise",[](lua_State* L) -> int { return Self(L).LuaDeserialise(L); }},
 	{"is_mapped",[](lua_State* L) -> int { return Self(L).LuaIsMapped(L); }},
 	{"flush",[](lua_State* L) -> int { return Self(L).LuaFlush(L); }},
 	{"drain",[](lua_State* L) -> int { return Self(L).LuaDrain(L); }},

@@ -1,6 +1,6 @@
  ;	opendatacon
  ;
- ;	Copyright (c) 2015:
+ ;	Copyright (c) 2026:
  ;
  ;		DCrip3fJguWgVCLrZFfA7sIGgvx1Ou3fHfCxnrz4svAi
  ;		yxeOtDhDCXf1Z4ApgXvX5ahqQmzRfJ2DoX8S05SqHA==
@@ -16,8 +16,10 @@
  ;	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  ;	See the License for the specific language governing permissions and
  ;	limitations under the License.
- ; 
-LIBRARY LuaLogSink
+ ;
+ ;	Author: Neil Stephens
+ ;
+LIBRARY TCPLogging
 EXPORTS
-	new_LuaLogSink
-	delete_LuaLogSink
+	new_TCPLoggingSink
+	delete_TCPLoggingSink

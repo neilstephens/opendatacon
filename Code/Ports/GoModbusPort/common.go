@@ -109,62 +109,62 @@ func invokeStatusCallback(cb unsafe.Pointer, status uint8) {
 // ---------------------------------------------------------------------------
 
 func logTrace(inst unsafe.Pointer, format string, args ...interface{}) {
-	if C.odc_should_log(inst, C.C_LOG_LEVEL_TRACE) == 0 {
+	if C.odc_should_log(inst, C.C_LogLevel_Trace) == 0 {
 		return
 	}
 	msg := fmt.Sprintf(format, args...)
 	cmsg := C.CString(msg)
-	C.odc_log(inst, C.C_LOG_LEVEL_TRACE, cmsg)
+	C.odc_log(inst, C.C_LogLevel_Trace, cmsg)
 	C.free(unsafe.Pointer(cmsg))
 }
 
 func logDebug(inst unsafe.Pointer, format string, args ...interface{}) {
-	if C.odc_should_log(inst, C.C_LOG_LEVEL_DEBUG) == 0 {
+	if C.odc_should_log(inst, C.C_LogLevel_Debug) == 0 {
 		return
 	}
 	msg := fmt.Sprintf(format, args...)
 	cmsg := C.CString(msg)
-	C.odc_log(inst, C.C_LOG_LEVEL_DEBUG, cmsg)
+	C.odc_log(inst, C.C_LogLevel_Debug, cmsg)
 	C.free(unsafe.Pointer(cmsg))
 }
 
 func logInfo(inst unsafe.Pointer, format string, args ...interface{}) {
-	if C.odc_should_log(inst, C.C_LOG_LEVEL_INFO) == 0 {
+	if C.odc_should_log(inst, C.C_LogLevel_Info) == 0 {
 		return
 	}
 	msg := fmt.Sprintf(format, args...)
 	cmsg := C.CString(msg)
-	C.odc_log(inst, C.C_LOG_LEVEL_INFO, cmsg)
+	C.odc_log(inst, C.C_LogLevel_Info, cmsg)
 	C.free(unsafe.Pointer(cmsg))
 }
 
 func logWarn(inst unsafe.Pointer, format string, args ...interface{}) {
-	if C.odc_should_log(inst, C.C_LOG_LEVEL_WARN) == 0 {
+	if C.odc_should_log(inst, C.C_LogLevel_Warn) == 0 {
 		return
 	}
 	msg := fmt.Sprintf(format, args...)
 	cmsg := C.CString(msg)
-	C.odc_log(inst, C.C_LOG_LEVEL_WARN, cmsg)
+	C.odc_log(inst, C.C_LogLevel_Warn, cmsg)
 	C.free(unsafe.Pointer(cmsg))
 }
 
 func logError(inst unsafe.Pointer, format string, args ...interface{}) {
-	if C.odc_should_log(inst, C.C_LOG_LEVEL_ERROR) == 0 {
+	if C.odc_should_log(inst, C.C_LogLevel_Error) == 0 {
 		return
 	}
 	msg := fmt.Sprintf(format, args...)
 	cmsg := C.CString(msg)
-	C.odc_log(inst, C.C_LOG_LEVEL_ERROR, cmsg)
+	C.odc_log(inst, C.C_LogLevel_Error, cmsg)
 	C.free(unsafe.Pointer(cmsg))
 }
 
 func logCritical(inst unsafe.Pointer, format string, args ...interface{}) {
-	if C.odc_should_log(inst, C.C_LOG_LEVEL_CRITICAL) == 0 {
+	if C.odc_should_log(inst, C.C_LogLevel_Critical) == 0 {
 		return
 	}
 	msg := fmt.Sprintf(format, args...)
 	cmsg := C.CString(msg)
-	C.odc_log(inst, C.C_LOG_LEVEL_CRITICAL, cmsg)
+	C.odc_log(inst, C.C_LogLevel_Critical, cmsg)
 	C.free(unsafe.Pointer(cmsg))
 }
 

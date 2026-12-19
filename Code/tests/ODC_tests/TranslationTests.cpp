@@ -598,21 +598,12 @@ TEST_CASE(SUITE("Engine - DYNAMIC falls back to the default deserialiser"))
 	CHECK(event->GetIndex() == 7);
 }
 
-TEST_CASE(SUITE("Engine - Lua"))
+TEST_CASE(SUITE("Engine - a codec type that no plugin has added"))
 {
 	TranslationSettings s;
-	s.DefaultPayloadCodec = ParseJSON(R"({"Type": "Lua", "Code": "function serialise(context) odc.emit_message{payload = 'lua:'..context.event.Index} end"})");
+	s.DefaultPayloadCodec = ParseJSON(R"({"Type": "Lua", "Code": "function serialise(context) end"})");
 	PointTranslationMap ptm;
-	if(!TranslationFactory::IsAvailable("Lua"))
-	{
-		//the LuaWrappers library isn't there
-		CHECK_THROWS_WITH(TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Forward), Catch::Contains("LuaWrappers"));
-		return;
-	}
-	//nothing in this executable links to LuaWrappers or registers it, so the factory must have loaded it
-	TestEngine engine(s, ptm, TranslationEngine::Direction::Forward);
-	//the script runs on its own strand, so the result isn't ready when Feed returns: see the Lua tests
-	CHECK(engine.Messages.empty());
+	CHECK_THROWS_WITH(TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Forward), Catch::Contains("no codec type 'Lua'"));
 }
 
 namespace

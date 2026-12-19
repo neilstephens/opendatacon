@@ -28,12 +28,10 @@
  *  the required odc_port_* symbols.
  *
  *  Key points:
- *    - odc_port_create() receives (type, name) — type comes from config
- *    - During odc_port_build(), call odc_GetConfigJSON(inst) to read
- *      the full resolved config JSON
- *    - Use odc_Log(inst, level, msg) for logging
- *    - Use odc_PublishEvent(inst, event, cb, handle) to publish events
- *    - Use odc_InvokeStatusCallback(&cb, status) to respond
+ *    - odc_port_create() receives (type, name, config_json) and returns the
+ *      instance (unique, not NULL): host calls take it as their first argument
+ *    - Use the host API (c_odc->log, publish_event, ...) for host services
+ *    - Use c_odc->invoke_status_callback(&cb, status) to respond
  */
 
 #include <opendatacon/odc_c_api.h>
@@ -70,8 +68,9 @@ const char* odc_module_version(void)
 	return "0.3.2";
 }
 
-void* odc_port_create(const char* type, const char* name)
+void* odc_port_create(const char* type, const char* name, const char* config_json)
 {
+	(void)config_json;
 	struct mock_port_state* state = (struct mock_port_state*)calloc(1, sizeof(struct mock_port_state));
 	if(state)
 	{
@@ -99,7 +98,7 @@ void odc_port_build(void* inst)
 	/* Demonstrate retrieving config JSON during build */
 	const char* json = c_odc ? c_odc->get_config_json(inst) : NULL;
 	if(json)
-		c_odc->log(inst, C_LOG_LEVEL_INFO, "mock_c_port: build with config available");
+		c_odc->log(inst, C_LogLevel_Info, "mock_c_port: build with config available");
 }
 
 void odc_port_enable(void* inst)

@@ -27,3 +27,9 @@ file(GLOB ${PROJECT_NAME}_SRC *.cpp *.h ../../opendatacon/DataConcentrator.cpp .
 add_test_executable(${PROJECT_NAME} ${${PROJECT_NAME}_SRC} $<TARGET_OBJECTS:VersionStrings>)
 target_compile_definitions(${PROJECT_NAME} PRIVATE MAIN_EXE)
 target_link_libraries(${PROJECT_NAME} CAPI)
+#the plugins that the tests load
+add_dependencies(${PROJECT_NAME} TCPLogging SyslogLogging CTestModule)
+if(TARGET LuaCodecs)
+	add_dependencies(${PROJECT_NAME} LuaCodecs)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_LUA_CODECS)
+endif()

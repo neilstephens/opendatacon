@@ -20,7 +20,7 @@
 
 #include "ConsoleUI.h"
 
-extern "C" ConsoleUI* new_ConsoleUIPlugin(const std::string& Name, const std::string& File, const Json::Value& Overrides)
+extern "C" ConsoleUI* new_ConsoleUIController(const std::string& Name, const std::string& File, const Json::Value& Overrides)
 {
 	if(Overrides.isObject())
 	{}
@@ -28,7 +28,7 @@ extern "C" ConsoleUI* new_ConsoleUIPlugin(const std::string& Name, const std::st
 	return new ConsoleUI();
 }
 
-extern "C" void delete_ConsoleUIPlugin(ConsoleUI* aIUI_ptr)
+extern "C" void delete_ConsoleUIController(ConsoleUI* aIUI_ptr)
 {
 	delete aIUI_ptr;
 	return;

@@ -706,7 +706,7 @@ deserialiser->Feed(payload, key_context);
 * The order of the messages from one translator is kept. Between translators it isn't: two points with different codecs can have their messages in a different order from the events.
 * A consumer commits a record's offset once it has been fed to the translator (the port sets `enable.auto.commit` to `false` itself, so the client doesn't commit offsets as well), as the translator owns it from then on (a clean stop drains them). Back-pressure is the number of fed records that aren't finished: `MaxRecordsInFlight`.
 
-The `TranslationEngine` has the same shape, and adds the channel and key to a message. The C API gets matching functions that take **callbacks** (with a user pointer) for messages, events and errors, a way to feed values and a variant, a flush, and a destroy that guarantees that no callback runs after it returns. There are no blocking wrappers.
+The `TranslationEngine` has the same shape, and adds the channel and key to a message. Its `Feed()` and `FeedPayload()` are `serialise()` and `deserialise()` in Lua (`odc.Translation`) and `translation_serialise` and `translation_deserialise` in the C API, which don't have the class to say what is fed. The C API gets matching functions that take **callbacks** (with a user pointer) for messages, events and errors, a way to feed values and a variant, a flush, and a destroy that guarantees that no callback runs after it returns. There are no blocking wrappers.
 
 The interfaces are sketched in [Plan.md](Plan.md#interface-sketch-draft-v3--async-output-model).
 
@@ -1173,28 +1173,30 @@ The options that aren't translation options are:
 
 C API modules (see `include/opendatacon/odc_c_api.h`) can use a translation engine through `C_ODC_HostAPI`. The results come to callbacks, so there are no blocking calls:
 
-* `translation_create(config_json, direction, callbacks)` takes the JSON of the options above, and `PointTranslationMap` (a point's channel is `Channel`, and the default is `DefaultChannel`). Direction is `C_TRANSLATION_FORWARD`, `C_TRANSLATION_REVERSE` or `C_TRANSLATION_BOTH`. It returns `NULL` for an error: see `translation_last_error()`.
+* `translation_create(config_json, direction, callbacks)` takes the JSON of the options above, and `PointTranslationMap` (a point's channel is `Channel`, and the default is `DefaultChannel`). Direction is `C_TranslationDirection_Forward`, `_Reverse` or `_Both`. It returns `NULL` for an error: see `translation_last_error()`.
 * The `C_TranslationCallbacks` have `message` (a channel, key, value, variant and the cookie of the event), `events` (the events of a message, and the `<DYN:>` values of its envelope) and `error`. They can be called at any time, from any thread. `translation_destroy()` guarantees that none is called after it returns.
-* `translation_feed(engine, event, sender, dynamic_values, count, variant, cookie)` serialises an event. `translation_feed_payload(engine, channel, key, key_size, value, value_size, variant, cookie)` deserialises a message (`C_TRANSLATION_OK` or `C_TRANSLATION_NO_MATCH`); the cookie comes back with the events of that message. A message that has only an envelope (a Sparkplug death, read with its variant) gives no events, only its `<DYN:>` values. `translation_flush` releases what a codec held back. `translation_drain(engine, done, user)` calls `done` once everything fed so far has been processed and its callbacks made: do it in `Disable()`, and destroy the engine after `done` (`translation_destroy` drops what hasn't been processed, and nothing is called after it). `done`, like the other callbacks, can't destroy the engine itself: have it signal your own thread.
+* `translation_serialise(engine, event, sender, dynamic_values, count, variant, cookie)` serialises an event. `translation_deserialise(engine, channel, key, key_size, value, value_size, variant, cookie)` deserialises a message (`C_TranslationResult_Ok` or `_NoMatch`); the cookie comes back with the events of that message. A message that has only an envelope (a Sparkplug death, read with its variant) gives no events, only its `<DYN:>` values. `translation_flush` releases what a codec held back. `translation_drain(engine, done, user)` calls `done` once everything fed so far has been processed and its callbacks made: do it in `Disable()`, and destroy the engine after `done` (`translation_destroy` drops what hasn't been processed, and nothing is called after it). `done`, like the other callbacks, can't destroy the engine itself: have it signal your own thread.
 * `translation_is_mapped`, `translation_channel_count` and `translation_channel` as before.
-* `register_conversion(name, &C_ConversionType)` adds a [conversion](#named-conversions). Call it from the library's `odc_translation_init()` (see [translation libraries](#translation-libraries)). The callbacks can be called from any thread at the same time, so a conversion has to be pure.
 
-The Lua codec is there if the `LuaWrappers` library can be loaded (Protobuf is built in).
+The Lua codec is there if the `LuaCodecs` plugin is in the main config's `Plugins` (Protobuf is built in).
 
-## Translation libraries
+## Translation plugins
 
-Conversions are global, so they're added before any port is built. The main config's `TranslationLibraries` lists what to load, in order:
+Codec types and conversions that aren't built in come from plugins: entries in the main config's `Plugins`, like a UI (`Name`, `Type`, `ConfFilename`, and optionally `Library` and `ConfOverrides`). They're global, so they're added before any port is built, and they stay until opendatacon exits: changing or removing one in a reload takes effect when opendatacon restarts. A codec type can only be added once.
 
 ```json
-"TranslationLibraries" : ["AcmeConversions", "conversions/acme.lua"]
+"Plugins" : [
+	{ "Name" : "Lua",  "Type" : "LuaCodecs", "ConfFilename" : "", "ConfOverrides" : { "ConversionScripts" : ["conversions/acme.lua"] } },
+	{ "Name" : "Acme", "Type" : "AcmeConversions", "ConfFilename" : "" }
+]
 ```
 
-* A name is a library, found like a port's `Library`. It can export `odc_library_init(C_ODC_HostAPI*)` (to get the host API) and `odc_translation_init()`, where it registers its conversions with the host's `register_conversion()` (a C++ library that links ODC can use `ConversionRegistry::Register()` and `TranslationFactory::Register()` instead).
-* A name that ends in `.lua` is a script that calls `odc.register_conversion{ Name = "...", Compile = function(options) ... end, Write = function(state, value) ... end, Read = ... }`.
+* **`LuaCodecs`** has the Lua codec type. `ConversionScripts` is a list of scripts that call `odc.register_conversion{ Name = "...", Compile = function(options) ... end, Write = function(state, value) ... end, Read = ... }`.
   `Compile` is optional: it gets the field's other members as a table, and returns the state to give to `Write` and `Read`, or `nil` and a reason. `Write` and `Read` return the converted value,
   or `nil` and a message (and `true` for a value that's out of range, so `OnRangeError` applies). A conversion has to be pure: every thread that runs one has its own Lua state, loaded from the script. A value is `nil`, a boolean, an integer, a float or a string; an enumerated one (`<EVENTTYPE>`, `<QUALITY>`, ...) is its integer, as it is in an event table (compare with `odc.EventType.Analog`, and so on).
+* **A C++ library** exports `void init_<Type>Translation(const std::string& Name, const std::string& ConfFilename, const Json::Value& ConfOverrides)`, which uses `TranslationFactory::Register()` and `ConversionRegistry::Register()`.
 
-A library or script that doesn't load, or a name that's taken, stops opendatacon from starting.
+A library can be more than one kind of plugin (a UI, a translation plugin, a log sink): what it exports for its `Type` decides. A plugin that doesn't load stops its codecs from being found: a port that needs one fails with "There's no codec type".
 
 ### The default template
 
@@ -1391,7 +1393,7 @@ The script is changed: it's both a deserialiser and a serialiser now, and it wai
 
 ### C API
 
-`translation_create(config_json, direction, callbacks)` takes the same JSON, so it takes the new options. The functions that serialise and deserialise (`translation_feed`, `translation_feed_payload`) give their results to the callbacks. A module that uses it has to change, and the C API version (2.0) says so.
+`translation_create(config_json, direction, callbacks)` takes the same JSON, so it takes the new options. The functions that serialise and deserialise (`translation_serialise`, `translation_deserialise`) give their results to the callbacks. A module that uses it has to change, and the C API version (2.0) says so.
 
 ## Status of the design decisions
 

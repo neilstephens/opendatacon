@@ -131,7 +131,7 @@ Plugin specific dependencies:
 * ModbusPort: libmodbus http://libmodbus.org/
     * available in most linux repos (try install libmodbus-dev or libmodbus-devel)
     * download and build yourself for windows - or search the net for binaries
-* LuaPort, LuaTransform, LuaLogSink, LuaUICommander
+* LuaPort, LuaTransform, LuaLogging, LuaUICommander, LuaCodecs
     * Lua! did you guess? http://www.lua.org
 
 ### CMake options
@@ -269,7 +269,25 @@ Custom Transforms can be implemented in Lua (see example configs in the repo). A
 
 ### Plugins
 
-Plugins don't form a component of the data/event processing path. They're separate modules that use the user interface API to control the other components.
+Plugins don't form a component of the data/event processing path. They're separate modules, listed in the main config's `Plugins`, with a `Name`, a `Type` and a `ConfFilename` (and optionally a `Library` and `ConfOverrides`), like the other components. The library is `lib<Type>`, unless `Library` is given. What it is depends on what it exports for its `Type`. A library can be more than one of these:
+
+| Kind | Entry points (C++) | What it does |
+|---|---|---|
+| User interface (ConsoleUI, WebUI, LuaUICommander) | `new_<Type>Controller`, `delete_<Type>Controller` | Uses the user interface API to control the other components. |
+| Translation | `init_<Type>Translation` | Adds codec types and conversions for event translation (`LuaCodecs` has the Lua codec). They're loaded before any port is built, and stay loaded. See [translation plugins](Code/Libs/ODC/TranslationConfig.md#translation-plugins). |
+| Log sink | `new_<Type>Sink`, `delete_<Type>Sink` | Adds a log sink (`LuaLogging`, `TCPLogging`, `SyslogLogging`). The `ConfOverrides` (or the file) have the sink's own settings, and `LogLevel` (default `"info"`), `Format` and `UTC`. Like a sink from `add_logsink`, it starts after start-up, so it doesn't get the first messages. |
+
+Plugins are C++ only: a C library can be a port or a connector's transform (see the [C API](#c-api-odc_c_apih)), but not a plugin.
+
+Settings of the log sink plugins:
+
+| Type | Settings |
+|---|---|
+| `LuaLogging` | `LuaFile` (a script with a `LogSink(time, logger, level, message)` function), `NetEnabled` |
+| `TCPLogging` | `IP`, `Port`, `TCPClientServer` (`CLIENT` or `SERVER`) |
+| `SyslogLogging` | `Host`; `Port` (514), `LocalHost` ("-"), `AppName` ("opendatacon"), `MsgCategory` ("-") |
+
+The same sinks can be added at run time with `add_logsink <name> <level> LUA|TCP|SYSLOG ...`. The `LuaLog`, `TCPLog` and `SyslogLog` members of the main config don't exist any more: they're reported as errors and ignored.
 
 ### Extensibility
 
@@ -352,7 +370,6 @@ Here are the available keys for configuration of the main opendatacon configurat
 | "LogFileSizekB" | number | The size in kilobytes after which a log file is full, and the logging system will start a new log file. | No | 5120 |
 | "LogLevel" | string | "trace", "debug", "info", "warning", "error", "critical" or "off" | No | "info" |
 | "ConsoleLevel" | string | Console sink log level. Same values as LogLevel. | No | "error" |
-| "TranslationLibraries" | array | Libraries (by name, found like a port's "Library") and Lua scripts (names that end in `.lua`) that add conversions for event translation, loaded in order before any port is built. See [translation libraries](Code/Libs/ODC/TranslationConfig.md#translation-libraries). | No | Empty |
 
 ### Port configuration
 
@@ -1009,9 +1026,9 @@ See include/opendatacon/IUI.h
 
 ## C API (`odc_c_api.h`)
 
-opendatacon provides a pure C API (`include/opendatacon/odc_c_api.h`) that lets you write port, transform, and UI plugin modules as ordinary C shared libraries — no C++ inheritance or complex build setup required.
+opendatacon provides a pure C API (`include/opendatacon/odc_c_api.h`) that lets you write port and transform modules as ordinary C shared libraries — no C++ inheritance or complex build setup required.
 
-A C plugin is a shared library that exports a fixed set of `odc_*` symbols. The C++ framework (`C_Port`, `C_Transform`, `C_UI` wrappers in the `CAPI` library) loads the library, resolves the symbols, and bridges between the C functions and the opendatacon event system.
+A C module is a shared library that exports a fixed set of `odc_*` symbols. The C++ framework (`C_Port` and `C_Transform` wrappers in the `CAPI` library) loads the library, resolves the symbols, and bridges between the C functions and the opendatacon event system.
 
 ### Version symbol
 
@@ -1039,50 +1056,37 @@ const char* odc_module_version(void)
 ```
 The returned release-version string must remain valid while the library is loaded. The `version` command returns `CAPIModules` as an object mapping each configured library name to its release version. Multiple instances using the same library name appear once. Libraries without the optional symbol remain supported and report `"unknown"`.
 
-### Port module — required symbols
+### Module kinds
+
+Every kind is `odc_<kind>_<verb>`, and its `create` has the same shape: `(type, name, config_json)`. `type` is the `Type` of the config entry (a library can handle more than one), `name` is the unique name, and `config_json` is the resolved config as JSON (the `ConfFilename` file with the `ConfOverrides` over it; for a transform, its `Parameters`). They're borrowed: copy what you need.
+
+`create` returns the **instance**: your own per-instance state, as an opaque pointer. The other functions are passed it back as `inst`, and so are the host's functions. It has to be unique, and not `NULL` (that's an error, and nothing is made). The host's functions for an instance work once `create` has returned.
 
 ```c
-void* odc_port_create(const char* type, const char* name);
+// Port: a "Ports" entry
+void* odc_port_create(const char* type, const char* name, const char* config_json);
 void  odc_port_destroy(void* inst);
 void  odc_port_build(void* inst);
 void  odc_port_enable(void* inst);
 void  odc_port_disable(void* inst);
-void  odc_port_event(void* inst, const C_EventInfo* event, const char* sender, C_StatusCallback* cb);
-```
+void  odc_port_event(void* inst, const struct C_EventInfo* event, const char* sender, C_StatusCallback* cb);
 
-`odc_port_create` receives the port type string (e.g. `"MyCustom"`) and the unique instance name. Return an opaque instance pointer (like a pointer to a strust storing the port instance's internal state). The remaining functions have that pointer passed back as `inst`. `odc_port_build` is called after config is fully resolved — use the host API's `get_config_json` inside it to read the merged config. `odc_port_event` is called for incoming events; respond with the host API's `invoke_status_callback(&cb, status)`.
+// optional: JSON strings (malloc'd), and the function that frees them
+const char* odc_port_stats_json(void* inst);
+const char* odc_port_state_json(void* inst);
+const char* odc_port_status_json(void* inst);
+void        odc_port_free_string(const char* str);
 
-### Port module — optional symbols
-
-```c
-const char* odc_port_stats_json(void* inst);   // JSON statistics string (malloc'd)
-const char* odc_port_state_json(void* inst);    // JSON current state string (malloc'd)
-const char* odc_port_status_json(void* inst);   // JSON status string (malloc'd)
-void        odc_port_free_string(const char* str); // free() a string returned above
-```
-
-### Transform module — required symbols
-
-```c
-void* odc_transform_create(const char* type, const char* json_param_str);
-void  odc_transform_enable(void* inst);
-void odc_transform_event(void* inst,
-	struct C_EventInfo* event,
-	C_PassContext* pass_ctx,
-	void (*pass)(C_PassContext* ctx, struct C_EventInfo* evt));
-void  odc_transform_disable(void* inst);
+// Transform: a "Transforms" entry of a connector
+void* odc_transform_create(const char* type, const char* name, const char* config_json);
 void  odc_transform_destroy(void* inst);
+void  odc_transform_enable(void* inst);
+void  odc_transform_disable(void* inst);
+void  odc_transform_event(void* inst, const struct C_EventInfo* event, C_PassCallback* cb);
 ```
 
-### UI plugin module — required symbols
-
-```c
-void* odc_plugin_create(const char* type, const char* conf_filename, const char* json_overrides_str);
-void  odc_plugin_build(void* inst);
-void  odc_plugin_enable(void* inst);
-void  odc_plugin_disable(void* inst);
-void  odc_plugin_destroy(void* inst);
-```
+* A port gets events in `odc_port_event()`, and has to respond with the host's `invoke_status_callback(&cb, status)` exactly once. It publishes with `publish_event`.
+* A transform gets a pass callback handle with each event, and has to invoke it exactly once, with the host's `invoke_pass_callback(&cb, event)`: with the (possibly modified) event to pass it on, or `NULL` to drop it. Like a port's status callback (and the C++ `Event()`'s allow callback, and the Lua transform's second argument) it can be invoked later, from any thread.
 
 ### Host API (calling opendatacon from C code)
 
@@ -1098,20 +1102,20 @@ odc->invoke_status_callback(&cb, C_CommandStatus_SUCCESS);
 
 The table has, among others:
 
-* Events: `invoke_status_callback` (respond to `odc_port_event`, exactly once), `publish_event`, `publish_connect_state`, `in_demand`.
-* Config and logging: `get_config_json` (the merged config, valid from `odc_port_build()`), `log` and `should_log`, with the levels `C_LOG_LEVEL_TRACE` (0) to `C_LOG_LEVEL_OFF` (6). The `odc_LogInfo(inst, msg)` and similar macros call `odc->log`, so they need the table to be called `odc`.
-* Timers: `ms_timer_callback`, `ms_repeating_callback` and `cancel_timer`, on the port's strand.
+* Events (ports): `invoke_status_callback` (respond to `odc_port_event`, exactly once), `publish_event`, `publish_connect_state`, `in_demand`.
+* Ports and transforms: `get_config_json` (the config that `create` was given), `log` and `should_log`, with the levels `C_LogLevel_Trace` (0) to `C_LogLevel_Off` (6), and timers. Transforms: `invoke_pass_callback`. The `odc_LogInfo(inst, msg)` and similar macros call `odc->log`, so they need the table to be called `odc`.
+* Timers (ports and transforms): `ms_timer_callback`, `ms_repeating_callback` and `cancel_timer`, in order with the instance's other calls.
 * Utilities: dates and times with `C_DateTimeOptions` (`ms_since_epoch`, `ms_since_epoch_to_datetime`, `datetime_to_ms_since_epoch`), hex, paths, processes, and names of enumerated values.
-* Event translation, the same engine as the KafkaPort's: `translation_create` (from the JSON of a [translation config](Code/Libs/ODC/TranslationConfig.md)), `translation_feed` and `translation_feed_payload` (results go to callbacks), `translation_flush`, `translation_drain` (do this in `odc_port_disable()`, and destroy the engine after it calls back), `translation_destroy`, and `register_conversion` for a library named in the main config's `TranslationLibraries`.
+* Event translation, the same engine as the KafkaPort's: `translation_create` (from the JSON of a [translation config](Code/Libs/ODC/TranslationConfig.md)), `translation_serialise` and `translation_deserialise` (results go to callbacks), `translation_flush`, `translation_drain` (do this in `odc_port_disable()`, and destroy the engine after it calls back), `translation_destroy`, and `register_conversion` (from `odc_translation_init()`).
 
-Members are only ever added to the end of the struct, in a minor version. `odc_c_api.h` documents each one.
+Structs don't change within a major version: a minor version adds host functions (at the end of the table), or optional functions for a library to export. `C_EVENT_INFO_INIT` zeroes an event. Enumerators are `C_<Enum>_<Value>`, and an enumerated value has the type of its C++ enum (`uint8_t` for an event type, command status or control code). `odc_c_api.h` documents each one.
 
 ### Naming convention
 
 By default, the framework derives the library filename from the port type: `"Type" + "Port"`. For a port with `"Type": "MyCustom"`, it loads `libMyCustomPort.so` (or `.dylib`/`.dll`). This can be overridden with the `"Library"` config key, in which case the library may implement multiple types.
 
-A logger is created per library, named after the library (the same convention as the native C++ ports, eg. `DNP3Port`). So the port above logs to `"MyCustomPort"`, and a library loaded with `"Library": "GoModbusPort"` logs to `"GoModbusPort"` for all of its types. For transforms the default library name is `Type + "Transform"`, and for UI plugins it's `Type`. Messages are prefixed with the port or transform instance name. Use the host API's `log` from your C code to write to it, and check `should_log` to avoid expensive string formatting when logging is disabled. They work for all three module types (ports, transforms, UIs).
+A logger is created per library, named after the library (the same convention as the native C++ ports, eg. `DNP3Port`). So the port above logs to `"MyCustomPort"`, and a library loaded with `"Library": "GoModbusPort"` logs to `"GoModbusPort"` for all of its types. For transforms the default library name is `Type + "Transform"`, . Messages are prefixed with the instance name. Use the host API's `log` from your C code to write to it, and check `should_log` to avoid expensive string formatting when logging is disabled. They work for every kind.
 
 ### Template / quick-start
 
-Copy `Code/tests/C_API_tests/mock_c_port.c` as a starting point. It implements all required symbols and demonstrates `get_config_json` and `log`. See `odc_c_api.h` for the full API reference.
+Copy `Code/tests/C_API_tests/mock_c_port.c` (a port) or `Code/tests/CTestModule/CTestModule.c` (a transform) as a starting point. See `odc_c_api.h` for the full API reference.

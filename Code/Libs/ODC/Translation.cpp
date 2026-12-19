@@ -417,7 +417,6 @@ struct Registry
 	std::mutex Mutex;
 	std::map<std::string,TranslationFactory::SerialiserCreator> Serialisers;
 	std::map<std::string,TranslationFactory::DeserialiserCreator> Deserialisers;
-	std::map<std::string,module_ptr> Modules;
 };
 Registry& GetRegistry()
 {
@@ -444,77 +443,18 @@ Registry& GetRegistry()
 	return registry;
 }
 
-//Codec types that are implemented by a library that's loaded when one is first needed: type, library, function that registers it
-struct LazyType
-{
-	const char* Type;
-	const char* Library;
-	const char* Function;
-};
-const LazyType lazy_types[] =
-{
-	{"Lua", "LuaWrappers", "RegisterLuaTranslation"},
-};
-
-//Loads the library that has a type, and lets it register. Returns whether the type is then registered.
-bool TryLoad(const std::string& type)
-{
-	auto& reg = GetRegistry();
-	const LazyType* lazy = nullptr;
-	for(const auto& l : lazy_types)
-		if(type == l.Type)
-			lazy = &l;
-	if(!lazy)
-		return false;
-	{
-		std::scoped_lock lck(reg.Mutex);
-		if(reg.Serialisers.count(type))
-			return true;
-		if(reg.Modules.count(lazy->Library))
-			return false; //already tried
-	}
-	//don't hold the lock while loading, because registering needs it
-	auto handle = LoadModule(GetLibFileName(lazy->Library));
-	{
-		std::scoped_lock lck(reg.Mutex);
-		reg.Modules[lazy->Library] = handle;
-	}
-	if(!handle)
-		return false;
-	auto register_func = reinterpret_cast<void (*)()>(LoadSymbol(handle, lazy->Function));
-	if(!register_func)
-		return false;
-	register_func();
-	std::scoped_lock lck(reg.Mutex);
-	return reg.Serialisers.count(type) > 0;
-}
-
 template <typename Creator>
 Creator Find(std::map<std::string,Creator>& creators, const std::string& type)
 {
 	auto& reg = GetRegistry();
-	{
-		std::scoped_lock lck(reg.Mutex);
-		auto it = creators.find(type);
-		if(it != creators.end())
-			return it->second;
-	}
-	if(TryLoad(type))
-	{
-		std::scoped_lock lck(reg.Mutex);
-		auto it = creators.find(type);
-		if(it != creators.end())
-			return it->second;
-	}
-	return nullptr;
+	std::scoped_lock lck(reg.Mutex);
+	auto it = creators.find(type);
+	return it == creators.end() ? nullptr : it->second;
 }
 
 std::string Unavailable(const std::string& type)
 {
-	for(const auto& l : lazy_types)
-		if(type == l.Type)
-			return std::string(type) + " translation isn't available: the " + GetLibFileName(l.Library) + " library couldn't be loaded";
-	return "There's no codec type '" + type + "'";
+	return "There's no codec type '" + type + "'. A type that isn't built in comes from a plugin: is it in the Plugins list?";
 }
 
 std::string TypeOf(const Json::Value& def)
@@ -529,6 +469,8 @@ void TranslationFactory::Register(const std::string& type, SerialiserCreator ser
 {
 	auto& reg = GetRegistry();
 	std::scoped_lock lck(reg.Mutex);
+	if(reg.Serialisers.count(type))
+		throw TranslationError("There's already a codec type '" + type + "'");
 	reg.Serialisers[type] = std::move(serialiser);
 	reg.Deserialisers[type] = std::move(deserialiser);
 }
@@ -538,11 +480,6 @@ bool TranslationFactory::IsRegistered(const std::string& type)
 	auto& reg = GetRegistry();
 	std::scoped_lock lck(reg.Mutex);
 	return reg.Serialisers.count(type) > 0;
-}
-
-bool TranslationFactory::IsAvailable(const std::string& type)
-{
-	return IsRegistered(type) || TryLoad(type);
 }
 
 namespace

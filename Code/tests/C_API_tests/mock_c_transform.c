@@ -26,9 +26,10 @@
  *  Copy-paste-able template for implementing a C transform library.
  *
  *  Key points:
- *    - odc_transform_event() receives a pass callback — call it to
- *      forward the (possibly modified) event downstream, or skip it
- *      to drop the event.
+ *    - odc_transform_event() receives a pass callback handle, which like a
+ *      port's status callback must be invoked exactly once: with the
+ *      (possibly modified) event to pass it downstream, or NULL to drop it.
+ *      It can be invoked later, as the delayed event shows.
  */
 
 #include <opendatacon/odc_c_api.h>
@@ -44,9 +45,12 @@ struct mock_transform_state
 	int event_count;
 };
 
-void* odc_transform_create(const char* name, const char* params_json)
+extern struct C_ODC_HostAPI* c_odc; /* set by odc_library_init(), in mock_c_port.c */
+
+void* odc_transform_create(const char* type, const char* name, const char* config_json)
 {
-	(void)params_json;
+	(void)type;
+	(void)config_json;
 	struct mock_transform_state* state = (struct mock_transform_state*)calloc(1, sizeof(struct mock_transform_state));
 	if(state && name)
 		strncpy(state->name, name, sizeof(state->name) - 1);
@@ -73,11 +77,38 @@ void odc_transform_disable(void* inst)
 	((struct mock_transform_state*)inst)->enabled = 0;
 }
 
-void odc_transform_event(void* inst, struct C_EventInfo* event, C_PassContext* pass_ctx, void (*pass)(C_PassContext* ctx, struct C_EventInfo* evt))
+/* An event that's passed later: the callback is kept until a timer fires */
+struct delayed
 {
-	if(!inst || !pass_ctx || !pass)
+	C_PassCallback* cb;
+	struct C_EventInfo event;
+};
+
+static void pass_delayed(uint8_t status, void* user)
+{
+	struct delayed* d = (struct delayed*)user;
+	(void)status;
+	d->event.index += 1000;
+	c_odc->invoke_pass_callback(&d->cb, &d->event);
+	free(d);
+}
+
+/* Index 666 is dropped, 777 is passed 10ms later (with 1000 added to its index), and the others are passed unchanged */
+void odc_transform_event(void* inst, const struct C_EventInfo* event, C_PassCallback* cb)
+{
+	if(!inst || !cb)
 		return;
 	((struct mock_transform_state*)inst)->event_count++;
-	/* Forward the event downstream unchanged */
-	pass(pass_ctx, event);
+	if(event->index == 666)
+		c_odc->invoke_pass_callback(&cb, NULL);
+	else if(event->index == 777)
+	{
+		struct delayed* d = (struct delayed*)malloc(sizeof(struct delayed));
+		d->cb = cb;
+		d->event = *event;
+		d->event.source_port = NULL; /* borrowed: only good for this call */
+		c_odc->ms_timer_callback(inst, 10, pass_delayed, d);
+	}
+	else
+		c_odc->invoke_pass_callback(&cb, event);
 }

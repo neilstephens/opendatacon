@@ -268,8 +268,8 @@ function translation_example()
     on_message = function(t, msg)
       odc.log.info("Translation message on "..msg.channel..": "..msg.value);
       -- and back again; the cookie comes back with the events
-      local ok, err = t:feed_payload(msg.channel, msg.key, msg.value, nil, "my cookie");
-      if not ok then odc.log.error("feed_payload: "..tostring(err)) end
+      local ok, err = t:deserialise(msg.channel, msg.key, msg.value, nil, "my cookie");
+      if not ok then odc.log.error("deserialise: "..tostring(err)) end
     end,
     on_events = function(t, events, dynamic, cookie)
       odc.log.info("Translation events: "..#events.." ("..tostring(cookie)..")");
@@ -279,7 +279,7 @@ function translation_example()
     end,
     on_error = function(t, err) odc.log.error("Translation: "..err) end
   };
-  Engine:feed(AnEvent);
+  Engine:serialise(AnEvent);
 
   -- the lua-protobuf modules: pb (descriptors, encode, decode), pb.io, pb.conv, pb.slice, pb.buffer and protoc (parses .proto text)
   local pb, protoc = require "pb", require "protoc";

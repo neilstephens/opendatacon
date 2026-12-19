@@ -27,6 +27,7 @@
  *  Tests of odc.Translation: real Lua scripts in a LuaPort. The engine runs its codecs on the io service's threads, so results arrive after the call.
  */
 #include "NetTestHelpers.h"
+#include "../PluginHelpers.h"
 
 #define SUITE(name) "LuaTranslationObjectTestSuite - " name
 
@@ -67,7 +68,7 @@ function Enable()
 		on_message = function(self, m)
 			order[#order+1] = "message"
 			report("message", table.concat({m.channel, m.key, m.value, m.variant, tostring(m.cookie)}, "|"))
-			assert(self:feed_payload(m.channel, m.key, m.value, nil, "back"))
+			assert(self:deserialise(m.channel, m.key, m.value, nil, "back"))
 		end,
 		on_events = function(self, events, dynamic, cookie)
 			order[#order+1] = "events"
@@ -77,7 +78,7 @@ function Enable()
 		end })
 	report("channels", table.concat(t:channels(), ","))
 	report("mapped", tostring(t:is_mapped(analog(2, 1)))..","..tostring(t:is_mapped(analog(5, 1))))
-	assert(t:feed(analog(2, 12.5), "sender", nil, nil, "cookie1"))
+	assert(t:serialise(analog(2, 12.5), "sender", nil, nil, "cookie1"))
 	order[#order+1] = "after_feed"
 end
 )lua");
@@ -98,11 +99,11 @@ function Enable()
 	t = assert(odc.Translation{ config = cfg, direction = "reverse",
 		on_events = function(self, events) report("events", #events) end,
 		on_error = function(self, err) report("error", err) end })
-	local r, e = t:feed_payload("chan", "pt/Analog/77", "1")
+	local r, e = t:deserialise("chan", "pt/Analog/77", "1")
 	report("nomatch", tostring(r)..","..tostring(e))
-	r, e = t:feed_payload("chan", "pt/Analog/2", "not a number")
+	r, e = t:deserialise("chan", "pt/Analog/2", "not a number")
 	report("garbage", tostring(r))
-	assert(t:feed_payload("chan", "pt/Analog/3", "7.5"))
+	assert(t:deserialise("chan", "pt/Analog/3", "7.5"))
 end
 )lua");
 	h.Enable();
@@ -154,12 +155,12 @@ function Enable()
 		on_message = function(self, m) report("msg_"..m.variant, m.value) end,
 		on_events = function(self, events, dyn) report("events", #events..","..events[1].Index..","..events[1].Payload..","..dyn.seq) end,
 		on_error = function(self, err) report("error", err) end })
-	assert(t:feed(analog(4, 1.5), "", {seq = 42}))
-	assert(t:feed(analog(4, 1.5), "", {seq = 42}, "short"))
-	report("bad_dynamic", tostring(select(2, t:feed(analog(4, 1.5), "", {seq = {}}))))
-	report("bad_cookie", tostring(select(2, t:feed(analog(4, 1.5), "", nil, nil, {}))))
-	report("bad_event", tostring(select(2, t:feed({}))))
-	assert(t:feed_payload("", nil, '{"points":[{"t":"Analog","i":4,"v":1.5}],"seq":7}'))
+	assert(t:serialise(analog(4, 1.5), "", {seq = 42}))
+	assert(t:serialise(analog(4, 1.5), "", {seq = 42}, "short"))
+	report("bad_dynamic", tostring(select(2, t:serialise(analog(4, 1.5), "", {seq = {}}))))
+	report("bad_cookie", tostring(select(2, t:serialise(analog(4, 1.5), "", nil, nil, {}))))
+	report("bad_event", tostring(select(2, t:serialise({}))))
+	assert(t:deserialise("", nil, '{"points":[{"t":"Analog","i":4,"v":1.5}],"seq":7}'))
 end
 )lua");
 	h.Enable();
@@ -174,6 +175,7 @@ end
 
 TEST_CASE(SUITE("A status callback gives the result of a published event to the codec that waits for it"))
 {
+	LoadTranslationPlugin("LuaCodecs");
 	LuaHarness h(R"lua(
 local cfg = {
 	DefaultChannel = "chan", KeyClashDetection = "DYNAMIC", DefaultPayloadCodec = "lua",
@@ -193,7 +195,7 @@ function Enable()
 			-- (what odc.PublishEvent(events[1], callbacks[1]) does when a subscriber answers)
 			callbacks[1](odc.CommandStatus.TIMEOUT)
 		end })
-	assert(t:feed_payload("chan", nil, "x"))
+	assert(t:deserialise("chan", nil, "x"))
 end
 )lua");
 	h.Enable();
@@ -208,7 +210,7 @@ TEST_CASE(SUITE("drain() calls back when what was fed has been processed"))
 local count = 0
 function Enable()
 	t = assert(odc.Translation{ config = cfg, direction = "forward", on_message = function() count = count + 1 end })
-	for i = 1, 3 do assert(t:feed(analog(i, i))) end
+	for i = 1, 3 do assert(t:serialise(analog(i, i))) end
 	assert(t:drain(function(self) report("drained", count..","..tostring(self == t)) end))
 	report("bad_drain", tostring(select(2, t:drain(1))))
 end
@@ -225,11 +227,11 @@ TEST_CASE(SUITE("close(): nothing more is called, and the methods say so"))
 function Enable()
 	t = assert(odc.Translation{ config = cfg, direction = "forward",
 		on_message = function() report("message", "after close") end })
-	assert(t:feed(analog(1, 1)))
+	assert(t:serialise(analog(1, 1)))
 	assert(t:close())
 	assert(t:close())
-	report("feed", tostring(select(2, t:feed(analog(1, 1)))))
-	report("payload", tostring(select(2, t:feed_payload("chan", nil, "x"))))
+	report("feed", tostring(select(2, t:serialise(analog(1, 1)))))
+	report("payload", tostring(select(2, t:deserialise("chan", nil, "x"))))
 	report("channels", tostring(select(2, t:channels())))
 	report("drain", tostring(select(2, t:drain(function() end))))
 end
@@ -255,8 +257,8 @@ function Enable()
 		report("second", m.key)
 	end))
 	report("bad_on", tostring(select(2, t:on("nonsense", function() end))))
-	assert(t:feed(analog(1, 1)))
-	assert(t:drain(function() assert(t:feed(analog(2, 2))) end))
+	assert(t:serialise(analog(1, 1)))
+	assert(t:drain(function() assert(t:serialise(analog(2, 2))) end))
 end
 )lua");
 	h.Enable();

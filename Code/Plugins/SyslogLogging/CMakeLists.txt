@@ -1,6 +1,6 @@
  #	opendatacon
  #
- #	Copyright (c) 2015:
+ #	Copyright (c) 2026:
  #
  #		DCrip3fJguWgVCLrZFfA7sIGgvx1Ou3fHfCxnrz4svAi
  #		yxeOtDhDCXf1Z4ApgXvX5ahqQmzRfJ2DoX8S05SqHA==
@@ -17,10 +17,9 @@
  #	See the License for the specific language governing permissions and
  #	limitations under the License.
  # 
-project(LuaLogSink)
+project(SyslogLogging)
 
 file(GLOB ${PROJECT_NAME}_SRC *.cpp *.h *.def)
 
 add_plugin_library(${PROJECT_NAME} ${${PROJECT_NAME}_SRC})
-target_link_libraries(${PROJECT_NAME} LuaWrappers)
-
+target_link_libraries(${PROJECT_NAME} ODC)

@@ -129,7 +129,7 @@ inline bool file_exists (const std::string& name)
 	return f.good();
 }
 
-extern "C" WebUI* new_WebUIPlugin(const std::string& Name, const std::string& File, const Json::Value& Overrides)
+extern "C" WebUI* new_WebUIController(const std::string& Name, const std::string& File, const Json::Value& Overrides)
 {
 	std::string ip = "0.0.0.0";
 	uint16_t port = 443;
@@ -180,7 +180,7 @@ extern "C" WebUI* new_WebUIPlugin(const std::string& Name, const std::string& Fi
 	return new WebUI(port, web_root, web_crt, web_key, tcp_port, log_q_size);
 }
 
-extern "C" void delete_WebUIPlugin(WebUI* aIUI_ptr)
+extern "C" void delete_WebUIController(WebUI* aIUI_ptr)
 {
 	delete aIUI_ptr;
 	return;

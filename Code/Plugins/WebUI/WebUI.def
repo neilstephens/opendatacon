@@ -19,5 +19,5 @@
  ; 
 LIBRARY WebUI
 EXPORTS
-	new_WebUIPlugin
-	delete_WebUIPlugin
+	new_WebUIController
+	delete_WebUIController

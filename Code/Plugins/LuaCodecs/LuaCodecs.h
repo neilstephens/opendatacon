@@ -18,14 +18,15 @@
  *	limitations under the License.
  */
 /*
- * Translation.h
+ * LuaCodecs.h
  *
  *  Author: Neil Stephens
  */
 /*
- *  Translation.h
+ *  LuaCodecs.h
  *
- *  The Lua codec type of libODC translation, and conversions written in Lua.
+ *  The LuaCodecs plugin: the Lua codec type of libODC translation, and conversions written in Lua.
+ *  A "Plugins" entry for it adds the type, and the conversions of the scripts in its ConversionScripts list.
  *
  *  A Lua script (a codec's Code or File) defines some of these global functions, named after the methods of ISerialiser and IDeserialiser:
  *
@@ -59,16 +60,18 @@
  *  The odc table has FillTemplate() and CBOREncode(), and params: the codec's parameters (a table of name to value), which tell apart
  *  the instances of one script (a reference with other Params is another instance, with its own state), and are there when the script is loaded.
  *
- *  A conversion: odc.register_conversion{ Name=, Compile=function(options), Write=function(state, v), Read=function(state, v) } in a script that
- *  the main config's TranslationLibraries lists. It has to be pure: each thread has its own Lua state.
+ *  A conversion: odc.register_conversion{ Name=, Compile=function(options), Write=function(state, v), Read=function(state, v) } in a script in a LuaCodecs plugin's
+ *  ConversionScripts. It has to be pure: each thread has its own Lua state.
  */
-#ifndef LUA_TRANSLATION_H
-#define LUA_TRANSLATION_H
+#ifndef LUACODECS_H
+#define LUACODECS_H
 
-//Registers the Lua translation method with the odc::TranslationFactory.
-//	There's no need to call this: the factory loads LuaWrappers and calls it when Lua is first needed
-//	(that's why it has C linkage - so it can be found by name). Linking to LuaWrappers and calling it
-//	explicitly is fine too.
-extern "C" void RegisterLuaTranslation();
+#include <string>
 
-#endif // LUA_TRANSLATION_H
+//Adds the Lua codec type to the odc::TranslationFactory, if it isn't there
+void RegisterLuaCodec();
+
+//Adds the conversions that a script registers. Throws std::runtime_error if it can't.
+void LoadConversionScript(const std::string& path);
+
+#endif // LUACODECS_H

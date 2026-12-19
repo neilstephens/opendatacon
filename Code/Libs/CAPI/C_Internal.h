@@ -36,6 +36,7 @@
 #include <unordered_map>
 
 #include "CAPI/C_Port.h"
+#include "CAPI/C_Instance.h"
 
 //  Internal C_StatusCallback — opaque to C, wraps pSharedStatusCallback
 struct C_StatusCallback
@@ -44,11 +45,11 @@ struct C_StatusCallback
 	explicit C_StatusCallback(odc::SharedStatusCallback_t&& c): cb(std::move(c)) {}
 };
 
-//  Internal C_PassContext — opaque to C, wraps the pAllow callback
-struct C_PassContext
+//  Internal C_PassCallback — opaque to C, wraps the pAllow callback
+struct C_PassCallback
 {
 	odc::EvtHandler_ptr pAllow;
-	explicit C_PassContext(odc::EvtHandler_ptr&& a): pAllow(std::move(a)) {}
+	explicit C_PassCallback(odc::EvtHandler_ptr&& a): pAllow(std::move(a)) {}
 };
 
 //  Internal C_TimerHandle — opaque cancel handle for odc_msTimerCallback
@@ -59,18 +60,16 @@ struct C_TimerHandle
 	std::shared_ptr<void> extra; // optional — used by odc_msRepeatingCallback to keep the handler alive
 };
 
-namespace odc
-{
-extern std::unordered_map<void*, C_Port*> C_Port_instances;
-}
-
 void SerializePayload(const odc::EventInfo& src, union C_Payload* dst);
+
+/* EventInfo -> C_EventInfo: borrows from src */
+void EventToC(const odc::EventInfo& src, struct C_EventInfo& dst);
 
 /* C_EventInfo -> EventInfo (copies everything) */
 std::shared_ptr<odc::EventInfo> EventFromC(const struct C_EventInfo* cevt);
 
-/* Host API vtable — defined in C_Helpers.cpp, used by C_Port/Transform/UI
-   constructors to call odc_library_init() on each loaded library. */
+/* Host API vtable — defined in C_Helpers.cpp, used by every kind
+   constructor to call odc_library_init() on each loaded library. */
 extern C_ODC_HostAPI g_host_api;
 
 #endif // C_INTERNAL_H

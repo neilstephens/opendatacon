@@ -43,10 +43,10 @@ local function send(kind, topic, payload)
 	if sock and sock:is_open() then sock:write(C.Frame(kind, topic, payload)) end
 end
 
-local function feed(event, variant, dynamic, cookie)
-	local ok, err = engine:feed(event, "", dynamic, variant, cookie)
+local function serialise(event, variant, dynamic, cookie)
+	local ok, err = engine:serialise(event, "", dynamic, variant, cookie)
 	if not ok then
-		odc.log.error("Edge: feed "..variant..": "..tostring(err))
+		odc.log.error("Edge: serialise "..variant..": "..tostring(err))
 		C.Report("edge_error", err)
 	end
 end
@@ -60,11 +60,11 @@ end
 local function birth()
 	seq = 0
 	birthed = {}
-	feed(C.NodeEvent(), "nbirth", { bdSeq = bdSeq, seq = next_seq() }, "nbirth")
+	serialise(C.NodeEvent(), "nbirth", { bdSeq = bdSeq, seq = next_seq() }, "nbirth")
 	for _, p in ipairs(C.Points) do
 		local e = values[C.PointKey({ EventType = odc.EventType[p.Type], Index = p.Index })]
 		if e then
-			feed(e, "birth", { seq = next_seq() }, "birth")
+			serialise(e, "birth", { seq = next_seq() }, "birth")
 			birthed[C.PointKey(e)] = true
 		end
 	end
@@ -111,7 +111,7 @@ local function on_open()
 	online = false
 	host_state = nil
 	reader = C.Reader()
-	feed(C.NodeEvent(), "death", { bdSeq = bdSeq }, "will")
+	serialise(C.NodeEvent(), "death", { bdSeq = bdSeq }, "will")
 	C.Report("edge_connected", "bdSeq="..bdSeq)
 end
 
@@ -121,7 +121,7 @@ local function on_data(_, data)
 			if f.topic == C.StateTopic then
 				on_state(f.payload)
 			elseif f.topic == C.Topic("NCMD") then
-				engine:feed_payload("", f.topic, f.payload, "ncmd", "ncmd")
+				engine:deserialise("", f.topic, f.payload, "ncmd", "ncmd")
 			end
 		end
 	end
@@ -149,7 +149,7 @@ function Disable()
 	stopping = true
 	local e, s = engine, sock
 	if online and s:is_open() then
-		feed(C.NodeEvent(), "death", { bdSeq = bdSeq }, "bye")
+		serialise(C.NodeEvent(), "death", { bdSeq = bdSeq }, "bye")
 		e:drain(function()
 			s:write(C.Frame("D", "", ""))
 			s:close()
@@ -171,7 +171,7 @@ function Event(e, sender, cb)
 		values[C.PointKey(e)] = e
 		if online and not stopping then
 			if birthed[C.PointKey(e)] then
-				feed(e, "data", { seq = next_seq() }, "data")
+				serialise(e, "data", { seq = next_seq() }, "data")
 			else
 				birth() -- a point that wasn't in the birth: birth again
 			end

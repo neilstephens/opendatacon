@@ -26,12 +26,12 @@
 /*
  * LuaTranslation.cpp
  *
- *  Tests for the Lua codec type (registered by LuaWrappers). A script runs on its own strand, so the results
+ *  Tests for the Lua codec type (the LuaCodecs plugin). A script runs on its own strand, so the results
  *  of a Lua codec arrive at the engine's outputs some time after Feed(), and are waited for here.
  */
 
+#include "../PluginHelpers.h"
 #include "../TranslationTestHelpers.h"
-#include <Lua/Translation.h>
 #include <opendatacon/TranslationEngine.h>
 #include <opendatacon/asio.h>
 #include <catch.hpp>
@@ -145,7 +145,7 @@ end
 TEST_CASE(SUITE("Serialise and deserialise"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	auto s = LuaSettings(payload_script);
 
 	PointTranslationMap ptm;
@@ -184,7 +184,7 @@ TEST_CASE(SUITE("Serialise and deserialise"))
 TEST_CASE(SUITE("The cookie and the route come back with a message"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	AsyncEngine engine(LuaSettings(payload_script), TranslationEngine::Direction::Forward);
 	auto cookie = std::make_shared<int>(7);
 	engine.Engine->Feed(MakeAnalog(1, 2.5), "snd", {}, "", cookie);
@@ -195,7 +195,7 @@ TEST_CASE(SUITE("The cookie and the route come back with a message"))
 TEST_CASE(SUITE("Per point scripts"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	auto s = LuaSettings(payload_script);
 	PointTranslationMap ptm;
 	PointTranslationEntry pte;
@@ -212,7 +212,7 @@ TEST_CASE(SUITE("Per point scripts"))
 TEST_CASE(SUITE("Lua key with hint"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	auto s = LuaSettings(R"lua(
 		function serialise(context) odc.emit_message{payload = tostring(context.event.Payload)} end
 		function deserialise(payload, key)
@@ -245,7 +245,7 @@ TEST_CASE(SUITE("Lua key with hint"))
 TEST_CASE(SUITE("Wrapper functions in scripts"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	{
 		AsyncEngine engine(LuaSettings(R"lua(
 			function serialise(context)
@@ -272,7 +272,7 @@ TEST_CASE(SUITE("Wrapper functions in scripts"))
 TEST_CASE(SUITE("Deserialise a list of events"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	auto s = LuaSettings(R"lua(
 function serialise(context) odc.emit_message{payload = "x"} end
 function deserialise(payload, key)
@@ -311,7 +311,7 @@ end
 TEST_CASE(SUITE("A table that raises an error when it's read is an error for that message, not an abort"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	auto s = LuaSettings(R"lua(
 function serialise(context) odc.emit_message{payload = "x"} end
 function deserialise(payload, key)
@@ -328,7 +328,7 @@ end
 TEST_CASE(SUITE("A key script has no timers: it's called from any thread, not on the strand"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	const std::string payload = "function serialise(context) odc.emit_message{payload = 'x'} end";
 	CHECK_THROWS_WITH(AsyncEngine(LuaSettings(payload, "odc.msTimerCallback(10, function() end) function serialise_key() return 'k' end"), TranslationEngine::Direction::Forward),
 		Catch::Contains("msTimerCallback"));
@@ -340,7 +340,7 @@ TEST_CASE(SUITE("A key script has no timers: it's called from any thread, not on
 TEST_CASE(SUITE("Serialise can hold messages back, and Flush releases them"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	AsyncEngine engine(LuaSettings(R"lua(
 local batch = {}
 function serialise(context)
@@ -374,7 +374,7 @@ end
 TEST_CASE(SUITE("A script can emit later, from a timer"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	AsyncEngine engine(LuaSettings(R"lua(
 function serialise(context)
 	local index = context.event.Index
@@ -394,7 +394,7 @@ end
 TEST_CASE(SUITE("A script can emit events later"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	auto s = LuaSettings(R"lua(
 function deserialise(payload, key)
 	odc.msTimerCallback(30, function()
@@ -415,7 +415,7 @@ end
 TEST_CASE(SUITE("Dynamic values and the variant are passed to the script"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	auto s = LuaSettings(R"lua(
 function serialise(context)
 	odc.emit_message{payload = context.variant .. ":" .. tostring(context.dynamic.seq) .. ":" .. tostring(context.dynamic.name)}
@@ -443,7 +443,7 @@ struct DOERig
 
 	explicit DOERig(int timeout_ms = 3000)
 	{
-		RegisterLuaTranslation();
+		LoadTranslationPlugin("LuaCodecs");
 		std::ifstream file(ODC_DOE_SCHEDULE_SCRIPT, std::ios::binary);
 		REQUIRE(file);
 		std::stringstream ss;
@@ -780,7 +780,7 @@ TEST_CASE(SUITE("DOE message: a new one replaces the one that's running, and a b
 TEST_CASE(SUITE("A script that has both interfaces is one codec that takes events when the engine reads messages: only then"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	{
 		//deserialise only: nothing to give events to
 		auto s = LuaSettings("function deserialise(payload, key) end");
@@ -815,7 +815,7 @@ end
 TEST_CASE(SUITE("A script's parameters tell its instances apart: each has its own state"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	TranslationSettings s;
 	s.DefaultChannel = "chan";
 	s.ClashDetection = KeyClashDetection::Dynamic;
@@ -842,7 +842,7 @@ TEST_CASE(SUITE("A script's parameters tell its instances apart: each has its ow
 TEST_CASE(SUITE("A Lua codec's RequiredParams are checked, as for any codec"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	TranslationSettings s;
 	s.DefaultChannel = "chan";
 	s.Codecs["needs"] = ParseJSON(R"({"Type": "Lua", "RequiredParams": ["Unit"], "Code": "function serialise(context) end"})");
@@ -855,7 +855,7 @@ TEST_CASE(SUITE("A Lua codec's RequiredParams are checked, as for any codec"))
 TEST_CASE(SUITE("Lua file"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	auto file = (std::filesystem::temp_directory_path() / "odc_lua_translation_test.lua").string();
 	{
 		std::ofstream f(file);
@@ -878,10 +878,10 @@ TEST_CASE(SUITE("Lua file"))
 	CHECK_THROWS(TranslationEngine::Create(s, {}, TranslationEngine::Direction::Forward));
 }
 
-TEST_CASE(SUITE("Bad scripts"))
+TEST_CASE(SUITE("Bad scripts are refused when the engine is made"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 
 	//syntax error
 	CHECK_THROWS(TranslationEngine::Create(LuaSettings("function serialise( end end"), {}, TranslationEngine::Direction::Forward));
@@ -890,41 +890,55 @@ TEST_CASE(SUITE("Bad scripts"))
 	auto s = LuaSettings("function deserialise() end");
 	CHECK_THROWS(TranslationEngine::Create(s, {}, TranslationEngine::Direction::Forward));
 	CHECK_NOTHROW(TranslationEngine::Create(s, {}, TranslationEngine::Direction::Reverse));
+}
 
-	//no code at all
+TEST_CASE(SUITE("A script with no code is refused when the engine is made"))
+{
+	IoThreads threads;
+	LoadTranslationPlugin("LuaCodecs");
+	auto s = LuaSettings("function deserialise() end");
 	s.DefaultPayloadCodec = ParseJSON(R"({"Type": "Lua"})");
 	CHECK_THROWS(TranslationEngine::Create(s, {}, TranslationEngine::Direction::Forward));
+}
 
-	//runtime errors are errors for that input
-	{
-		AsyncEngine engine(LuaSettings("function serialise() error('boom') end"), TranslationEngine::Direction::Forward);
-		engine.Feed(MakeAnalog(1, 1), "");
-		CHECK_FALSE(engine.last_ok);
-		REQUIRE(engine.Wait(engine.Errors, 1));
-		CHECK(engine.Errors[0].find("boom") != std::string::npos);
-		CHECK(engine.Messages.empty());
-	}
-	//and so is a bad argument to emit
-	{
-		AsyncEngine engine(LuaSettings("function serialise(context) odc.emit_message{payload = {}} end"), TranslationEngine::Direction::Forward);
-		engine.Feed(MakeAnalog(1, 1), "");
-		CHECK_FALSE(engine.last_ok);
-		CHECK(engine.Wait(engine.Errors, 1));
-	}
-	{
-		auto fail = LuaSettings("function deserialise() error('boom') end");
-		fail.ClashDetection = KeyClashDetection::Dynamic;
-		AsyncEngine engine(fail, TranslationEngine::Direction::Reverse);
-		engine.FeedPayload("c", "", "x");
-		CHECK_FALSE(engine.last_ok);
-		CHECK(engine.Wait(engine.Errors, 1));
-	}
+TEST_CASE(SUITE("A runtime error in serialise is an error for that event"))
+{
+	IoThreads threads;
+	LoadTranslationPlugin("LuaCodecs");
+	AsyncEngine engine(LuaSettings("function serialise() error('boom') end"), TranslationEngine::Direction::Forward);
+	engine.Feed(MakeAnalog(1, 1), "");
+	CHECK_FALSE(engine.last_ok);
+	REQUIRE(engine.Wait(engine.Errors, 1));
+	CHECK(engine.Errors[0].find("boom") != std::string::npos);
+	CHECK(engine.Messages.empty());
+}
+
+TEST_CASE(SUITE("A bad argument to emit is an error for that event"))
+{
+	IoThreads threads;
+	LoadTranslationPlugin("LuaCodecs");
+	AsyncEngine engine(LuaSettings("function serialise(context) odc.emit_message{payload = {}} end"), TranslationEngine::Direction::Forward);
+	engine.Feed(MakeAnalog(1, 1), "");
+	CHECK_FALSE(engine.last_ok);
+	CHECK(engine.Wait(engine.Errors, 1));
+}
+
+TEST_CASE(SUITE("A runtime error in deserialise is an error for that message"))
+{
+	IoThreads threads;
+	LoadTranslationPlugin("LuaCodecs");
+	auto fail = LuaSettings("function deserialise() error('boom') end");
+	fail.ClashDetection = KeyClashDetection::Dynamic;
+	AsyncEngine engine(fail, TranslationEngine::Direction::Reverse);
+	engine.FeedPayload("c", "", "x");
+	CHECK_FALSE(engine.last_ok);
+	CHECK(engine.Wait(engine.Errors, 1));
 }
 
 TEST_CASE(SUITE("A translator is quiet once the engine is gone"))
 {
 	IoThreads threads;
-	RegisterLuaTranslation();
+	LoadTranslationPlugin("LuaCodecs");
 	//the outputs outlive the engine, and count what arrives after it's gone
 	auto messages = std::make_shared<std::atomic<int>>(0);
 	auto late = std::make_shared<std::atomic<int>>(0);
@@ -948,7 +962,13 @@ function serialise(context) odc.msTimerCallback(100, function() odc.emit_message
 	CHECK(*messages == 1);
 }
 
-extern "C" int odc_load_conversion_script(const char* path, char* error, size_t error_size);
+//the conversions of a script, added the way a LuaCodecs plugin entry does
+Json::Value ConversionScripts(const std::string& file)
+{
+	Json::Value overrides;
+	overrides["ConversionScripts"].append(file);
+	return overrides;
+}
 
 TEST_CASE(SUITE("A conversion in Lua"))
 {
@@ -973,12 +993,9 @@ odc.register_conversion{
 odc.register_conversion{ Name = "LuaNoRead", Write = function(state, v) return tostring(v) .. "!" end }
 )lua";
 	}
-	char error[512] = "";
-	REQUIRE(odc_load_conversion_script(file.c_str(), error, sizeof(error)) == 0);
-	CHECK(odc_load_conversion_script(file.c_str(), error, sizeof(error)) != 0); //the names are taken
-	CHECK(std::string(error).find("already registered") != std::string::npos);
-	CHECK(odc_load_conversion_script("/no/such/script.lua", error, sizeof(error)) != 0);
-	CHECK(std::string(error).find("Can't read") != std::string::npos);
+	REQUIRE_NOTHROW(LoadTranslationPlugin("LuaCodecs", ConversionScripts(file)));
+	CHECK_THROWS_WITH(LoadTranslationPlugin("LuaCodecs", ConversionScripts(file)), Catch::Contains("already registered")); //the names are taken
+	CHECK_THROWS_WITH(LoadTranslationPlugin("LuaCodecs", ConversionScripts("/no/such/script.lua")), Catch::Contains("Can't read"));
 
 	TranslationSettings s;
 	s.DefaultChannel = "c";
@@ -1034,8 +1051,7 @@ TEST_CASE(SUITE("A conversion is given an enumerated value as its integer, as ev
 		std::ofstream f(file);
 		f << R"lua(odc.register_conversion{ Name = "LuaEnumKind", Write = function(state, v) return math.type(v) .. ":" .. v end })lua";
 	}
-	char error[512] = "";
-	REQUIRE(odc_load_conversion_script(file.c_str(), error, sizeof(error)) == 0);
+	REQUIRE_NOTHROW(LoadTranslationPlugin("LuaCodecs", ConversionScripts(file)));
 	TranslationSettings s;
 	s.DefaultChannel = "c";
 	s.ClashDetection = KeyClashDetection::Dynamic;

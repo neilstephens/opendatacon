@@ -41,10 +41,10 @@
 
 #include "CAPI/C_Port.h"
 #include "CAPI/C_Transform.h"
-#include "CAPI/C_UI.h"
 #include "CAPI/C_Version.h"
 #include <opendatacon/Translation.h>
 
+#include "../PluginHelpers.h"
 #include "../ThreadPool.h"
 
 #include <spdlog/common.h>
@@ -146,26 +146,17 @@ static_assert(static_cast<uint16_t>(odc::QualityFlags::ROLLOVER) == C_QualityFla
 static_assert(static_cast<uint16_t>(odc::QualityFlags::DISCONTINUITY) == C_QualityFlags_DISCONTINUITY, "");
 static_assert(static_cast<uint16_t>(odc::QualityFlags::CHATTER_FILTER) == C_QualityFlags_CHATTER_FILTER, "");
 
-// --- C_ControlRelayOutputBlock layout matches ControlRelayOutputBlock ---
-static_assert(sizeof(C_ControlRelayOutputBlock) == sizeof(odc::ControlRelayOutputBlock), "");
-static_assert(alignof(C_ControlRelayOutputBlock) == alignof(odc::ControlRelayOutputBlock), "");
-static_assert(offsetof(C_ControlRelayOutputBlock, function_code) == offsetof(odc::ControlRelayOutputBlock, functionCode), "");
-static_assert(offsetof(C_ControlRelayOutputBlock, count) == offsetof(odc::ControlRelayOutputBlock, count), "");
-static_assert(offsetof(C_ControlRelayOutputBlock, on_time_ms) == offsetof(odc::ControlRelayOutputBlock, onTimeMS), "");
-static_assert(offsetof(C_ControlRelayOutputBlock, off_time_ms) == offsetof(odc::ControlRelayOutputBlock, offTimeMS), "");
-static_assert(offsetof(C_ControlRelayOutputBlock, status) == offsetof(odc::ControlRelayOutputBlock, status), "");
-
 // --- C_Payload alignment is sufficient for largest scalar ---
 static_assert(alignof(C_Payload) >= alignof(double), "");
 
 // --- Log level #defines match spdlog level enum values ---
-static_assert(SPDLOG_LEVEL_TRACE    == C_LOG_LEVEL_TRACE, "");
-static_assert(SPDLOG_LEVEL_DEBUG    == C_LOG_LEVEL_DEBUG, "");
-static_assert(SPDLOG_LEVEL_INFO     == C_LOG_LEVEL_INFO, "");
-static_assert(SPDLOG_LEVEL_WARN     == C_LOG_LEVEL_WARN, "");
-static_assert(SPDLOG_LEVEL_ERROR    == C_LOG_LEVEL_ERROR, "");
-static_assert(SPDLOG_LEVEL_CRITICAL == C_LOG_LEVEL_CRITICAL, "");
-static_assert(SPDLOG_LEVEL_OFF      == C_LOG_LEVEL_OFF, "");
+static_assert(SPDLOG_LEVEL_TRACE    == C_LogLevel_Trace, "");
+static_assert(SPDLOG_LEVEL_DEBUG    == C_LogLevel_Debug, "");
+static_assert(SPDLOG_LEVEL_INFO     == C_LogLevel_Info, "");
+static_assert(SPDLOG_LEVEL_WARN     == C_LogLevel_Warn, "");
+static_assert(SPDLOG_LEVEL_ERROR    == C_LogLevel_Error, "");
+static_assert(SPDLOG_LEVEL_CRITICAL == C_LogLevel_Critical, "");
+static_assert(SPDLOG_LEVEL_OFF      == C_LogLevel_Off, "");
 
 // ---------------------------------------------------------------------------
 //  Test helpers
@@ -230,14 +221,12 @@ TEST_CASE("C API datetime options")
 	options.zone = "America/New_York";
 	options.format = "%F %T";
 	CHECK(host.datetime_to_ms_since_epoch("2024-11-03 01:30:00.000",&options,&ms) != 0);
-	options.ambiguous = C_DATETIME_LATEST;
+	options.ambiguous = C_DateTimeAmbiguous_Latest;
 	REQUIRE(host.datetime_to_ms_since_epoch("2024-11-03 01:30:00.000",&options,&ms) == 0);
 	CHECK(ms == 1730615400000);
 
 	options.ambiguous = 99;
 	CHECK(host.datetime_to_ms_since_epoch("2024-11-03 01:30:00.000",&options,&ms) != 0);
-	options.struct_size = 1;
-	CHECK(host.datetime_to_ms_since_epoch("2026-07-15T12:34:56.123Z",&options,&ms) != 0);
 
 	CHECK(host.ms_since_epoch_to_datetime(0,nullptr,buf,sizeof(buf)) == 0);
 	CHECK(std::string(buf) == "1970-01-01T00:00:00.000+00:00");
@@ -281,7 +270,7 @@ TEST_CASE("C_API - mock_c_port direct calls")
 	REQUIRE(std::string(odc_module_version()) == "0.3.2");
 
 	// Create port
-	void* inst = odc_port_create("TestType", "TestPort");
+	void* inst = odc_port_create("TestType", "TestPort", "{}");
 	REQUIRE(inst != nullptr);
 
 	// Build
@@ -292,8 +281,7 @@ TEST_CASE("C_API - mock_c_port direct calls")
 	odc_port_disable(inst);
 
 	// Send event (null callback = no invoke needed)
-	C_EventInfo evt;
-	memset(&evt, 0, sizeof(evt));
+	C_EventInfo evt = C_EVENT_INFO_INIT;
 	evt.event_type = C_EventType_Binary;
 	evt.index = 42;
 	evt.timestamp = 1000;
@@ -310,21 +298,11 @@ TEST_CASE("C_API - mock_c_port direct calls")
 
 TEST_CASE("C_API - mock_c_transform direct calls")
 {
-	void* inst = odc_transform_create("TestTransform", "{}");
+	void* inst = odc_transform_create("TestType", "TestTransform", "{}");
 	REQUIRE(inst != nullptr);
 	odc_transform_enable(inst);
 	odc_transform_disable(inst);
 	odc_transform_destroy(inst);
-}
-
-TEST_CASE("C_API - mock_c_ui direct calls")
-{
-	void* inst = odc_plugin_create("TestUI", "conf.json", "{}");
-	REQUIRE(inst != nullptr);
-	odc_plugin_build(inst);
-	odc_plugin_enable(inst);
-	odc_plugin_disable(inst);
-	odc_plugin_destroy(inst);
 }
 
 // ---------------------------------------------------------------------------
@@ -370,13 +348,11 @@ TEST_CASE("C_API - module release versions are keyed by library")
 		auto port1 = std::make_shared<odc::C_Port>("MockC", "VersionPort1", "conf.json", overrides, self, "MockLib");
 		auto port2 = std::make_shared<odc::C_Port>("MockC", "VersionPort2", "conf.json", overrides, self, "MockLib");
 		auto transform = std::make_shared<odc::C_Transform>("MockTx", "VersionTransform", Json::objectValue, self, "MockLib");
-		auto ui = std::make_shared<odc::C_UI>("MockUI", "VersionUI", "conf.json", overrides, self, "MockLib");
 
 		Json::Value modules(Json::objectValue);
 		port1->AddModuleVersion(modules);
 		port2->AddModuleVersion(modules);
 		transform->AddModuleVersion(modules);
-		ui->AddModuleVersion(modules);
 		CHECK(modules.size() == 1);
 		CHECK(modules["MockLib"] == "0.3.2");
 	}
@@ -458,8 +434,7 @@ TEST_CASE("C_API - odc_PublishEvent callback")
 	pub->Subscribe(sub.get(), "Subscriber");
 
 	// Build C event to publish via odc_PublishEvent
-	C_EventInfo cevt;
-	memset(&cevt, 0, sizeof(cevt));
+	C_EventInfo cevt = C_EVENT_INFO_INIT;
 	cevt.event_type = C_EventType_Binary;
 	cevt.index = 99;
 	cevt.timestamp = 5000;
@@ -505,8 +480,7 @@ TEST_CASE("C_API - odc_PublishEvent no callback")
 	pub->Build();
 	pub->Enable();
 
-	C_EventInfo cevt;
-	memset(&cevt, 0, sizeof(cevt));
+	C_EventInfo cevt = C_EVENT_INFO_INIT;
 	cevt.event_type = C_EventType_Analog;
 	cevt.index = 7;
 	cevt.payload.analog_val = 3.14;
@@ -593,54 +567,48 @@ TEST_CASE("C_API - c_odc log and should_log")
 	port->Enable();
 	auto cinst = port->GetCInst();
 
-	// Transform and UI instances
+	// Transform instance
 	auto tx = std::make_shared<odc::C_Transform>("TestTxType", "LogTx", Json::objectValue, self);
 	tx->Enable();
-	auto ux = std::make_shared<odc::C_UI>("TestUIType", "LogUI", "conf.json", overrides, self);
-	ux->Build();
-	ux->Enable();
 
-	// log at various levels — verify no crash (port, transform, UI)
-	c_odc->log(cinst, C_LOG_LEVEL_TRACE, "trace message");
-	c_odc->log(cinst, C_LOG_LEVEL_INFO, "info message");
-	c_odc->log(cinst, C_LOG_LEVEL_ERROR, "error message");
-	c_odc->log(cinst, C_LOG_LEVEL_OFF, nullptr); // null message — no crash
-	c_odc->log(tx->GetCInst(), C_LOG_LEVEL_ERROR, "tx error");
-	c_odc->log(ux->GetCInst(), C_LOG_LEVEL_ERROR, "ui error");
+	// log at various levels — verify no crash (port, transform)
+	c_odc->log(cinst, C_LogLevel_Trace, "trace message");
+	c_odc->log(cinst, C_LogLevel_Info, "info message");
+	c_odc->log(cinst, C_LogLevel_Error, "error message");
+	c_odc->log(cinst, C_LogLevel_Off, nullptr); // null message — no crash
+	c_odc->log(tx->GetCInst(), C_LogLevel_Error, "tx error");
 
 	// Null inst — no crash
-	c_odc->log(nullptr, C_LOG_LEVEL_INFO, "no instance");
+	c_odc->log(nullptr, C_LogLevel_Info, "no instance");
 
-	// should_log on all three types
+	// should_log on both kinds
 	if(log_level <= spdlog::level::err)
 	{
-		REQUIRE(c_odc->should_log(cinst, C_LOG_LEVEL_ERROR));
-		REQUIRE(c_odc->should_log(cinst, C_LOG_LEVEL_CRITICAL));
-		REQUIRE(c_odc->should_log(tx->GetCInst(), C_LOG_LEVEL_ERROR));
-		REQUIRE(c_odc->should_log(ux->GetCInst(), C_LOG_LEVEL_ERROR));
+		REQUIRE(c_odc->should_log(cinst, C_LogLevel_Error));
+		REQUIRE(c_odc->should_log(cinst, C_LogLevel_Critical));
+		REQUIRE(c_odc->should_log(tx->GetCInst(), C_LogLevel_Error));
 	}
 	// trace: positive when enabled, negative when not
 	if(log_level <= spdlog::level::trace)
-		REQUIRE(c_odc->should_log(cinst, C_LOG_LEVEL_TRACE));
+		REQUIRE(c_odc->should_log(cinst, C_LogLevel_Trace));
 	else
-		REQUIRE(!c_odc->should_log(cinst, C_LOG_LEVEL_TRACE));
+		REQUIRE(!c_odc->should_log(cinst, C_LogLevel_Trace));
 	// nullptr inst always returns false regardless of level
-	REQUIRE(!c_odc->should_log(nullptr, C_LOG_LEVEL_TRACE));
-	REQUIRE(!c_odc->should_log(nullptr, C_LOG_LEVEL_INFO));
+	REQUIRE(!c_odc->should_log(nullptr, C_LogLevel_Trace));
+	REQUIRE(!c_odc->should_log(nullptr, C_LogLevel_Info));
 
 	// Log via vtable at each level
-	c_odc->log(cinst, C_LOG_LEVEL_TRACE,    "trace via vtable");
-	c_odc->log(cinst, C_LOG_LEVEL_DEBUG,    "debug via vtable");
-	c_odc->log(cinst, C_LOG_LEVEL_INFO,     "info via vtable");
-	c_odc->log(cinst, C_LOG_LEVEL_WARN,     "warn via vtable");
-	c_odc->log(cinst, C_LOG_LEVEL_ERROR,    "error via vtable");
-	c_odc->log(cinst, C_LOG_LEVEL_CRITICAL, "critical via vtable");
+	c_odc->log(cinst, C_LogLevel_Trace,    "trace via vtable");
+	c_odc->log(cinst, C_LogLevel_Debug,    "debug via vtable");
+	c_odc->log(cinst, C_LogLevel_Info,     "info via vtable");
+	c_odc->log(cinst, C_LogLevel_Warn,     "warn via vtable");
+	c_odc->log(cinst, C_LogLevel_Error,    "error via vtable");
+	c_odc->log(cinst, C_LogLevel_Critical, "critical via vtable");
 
 	// Wait for log posts to drain
 	std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	port->Disable();
 	tx->Disable();
-	ux->Disable();
 	TestTearDown();
 }
 
@@ -658,7 +626,7 @@ TEST_CASE("C_API - log goes to the library logger when it differs from the type"
 	auto captured = std::make_shared<std::ostringstream>();
 	auto capture_sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(*captured);
 	capture_sink->set_pattern("%n|%v");
-	for(const auto& name : {"MockLib", "TxLib", "UILib"})
+	for(const auto& name : {"MockLib", "TxLib"})
 	{
 		auto logger = std::make_shared<spdlog::logger>(name, capture_sink);
 		logger->set_level(spdlog::level::trace);
@@ -668,26 +636,22 @@ TEST_CASE("C_API - log goes to the library logger when it differs from the type"
 	auto overrides = Json::Value(Json::objectValue);
 	auto port = std::make_shared<odc::C_Port>("MockC", "LibLogPort", "conf.json", overrides, self, "MockLib");
 	auto tx = std::make_shared<odc::C_Transform>("TestTxType", "LibLogTx", Json::objectValue, self, "TxLib");
-	auto ux = std::make_shared<odc::C_UI>("TestUIType", "LibLogUI", "conf.json", overrides, self, "UILib");
 
-	REQUIRE(c_odc->should_log(port->GetCInst(), C_LOG_LEVEL_TRACE));
-	REQUIRE(c_odc->should_log(tx->GetCInst(), C_LOG_LEVEL_TRACE));
-	REQUIRE(c_odc->should_log(ux->GetCInst(), C_LOG_LEVEL_TRACE));
+	REQUIRE(c_odc->should_log(port->GetCInst(), C_LogLevel_Trace));
+	REQUIRE(c_odc->should_log(tx->GetCInst(), C_LogLevel_Trace));
 
-	c_odc->log(port->GetCInst(), C_LOG_LEVEL_INFO, "port message");
-	c_odc->log(tx->GetCInst(), C_LOG_LEVEL_INFO, "tx message");
-	c_odc->log(ux->GetCInst(), C_LOG_LEVEL_INFO, "ui message");
+	c_odc->log(port->GetCInst(), C_LogLevel_Info, "port message");
+	c_odc->log(tx->GetCInst(), C_LogLevel_Info, "tx message");
 
 	const auto out = captured->str();
 	CHECK(out.find("MockLib|LibLogPort: port message") != std::string::npos);
 	CHECK(out.find("TxLib|LibLogTx: tx message") != std::string::npos);
-	CHECK(out.find("UILib|ui message") != std::string::npos);
 
 	// The level of the library logger is respected
 	odc::spdlog_get("MockLib")->set_level(spdlog::level::off);
 	odc::BumpLogRefreshSequenceNum(); //what the datacon does when log levels change
-	CHECK(!c_odc->should_log(port->GetCInst(), C_LOG_LEVEL_TRACE));
-	CHECK(!c_odc->should_log(port->GetCInst(), C_LOG_LEVEL_CRITICAL));
+	CHECK(!c_odc->should_log(port->GetCInst(), C_LogLevel_Trace));
+	CHECK(!c_odc->should_log(port->GetCInst(), C_LogLevel_Critical));
 
 	TestTearDown();
 }
@@ -796,28 +760,48 @@ TEST_CASE("C_API - C_Transform wrapper")
 	TestTearDown();
 }
 
-// ---------------------------------------------------------------------------
-//  C_UI wrapper
-// ---------------------------------------------------------------------------
-
-TEST_CASE("C_API - C_UI wrapper")
+TEST_CASE("C_API - a transform passes, drops and delays events with its pass callback")
 {
 	TestSetup();
 	ThreadPool pool;
 
 	auto self = GetCurrentModule();
 	REQUIRE(self != nullptr);
+	auto tx = std::make_shared<odc::C_Transform>("TestTxType", "PassTransform", Json::objectValue, self);
+	tx->Enable();
 
-	auto overrides = Json::Value(Json::objectValue);
-	auto ui = std::make_shared<odc::C_UI>("TestUIType", "TestUI", "conf.json", overrides, self);
-	REQUIRE(ui != nullptr);
+	std::mutex mtx;
+	std::vector<size_t> passed;
+	auto allow = std::make_shared<std::function<void (std::shared_ptr<odc::EventInfo>)>>([&](std::shared_ptr<odc::EventInfo> event)
+		{
+			std::scoped_lock lck(mtx);
+			passed.push_back(event->GetIndex());
+		});
+	for(size_t index : {1, 666, 777, 2})
+	{
+		auto event = std::make_shared<odc::EventInfo>(odc::EventType::Binary, index, "Source");
+		event->SetPayload<odc::EventType::Binary>(true);
+		tx->Event(event, allow);
+	}
 
-	ui->Build();
-	ui->Enable();
-	std::this_thread::sleep_for(std::chrono::milliseconds(10));
-	ui->Disable();
-	std::this_thread::sleep_for(std::chrono::milliseconds(10));
-
+	//the delayed one comes last, from a timer: it has been changed, and the dropped one never comes
+	for(int i = 0; i < 100; ++i)
+	{
+		{
+			std::scoped_lock lck(mtx);
+			if(passed.size() == 3)
+				break;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	{
+		std::scoped_lock lck(mtx);
+		REQUIRE(passed.size() == 3);
+		CHECK(passed[0] == 1);
+		CHECK(passed[1] == 2);
+		CHECK(passed[2] == 1777);
+	}
+	tx->Disable();
 	TestTearDown();
 }
 
@@ -883,9 +867,7 @@ struct TranslationResults
 
 C_TranslationCallbacks MakeCallbacks(TranslationResults& r)
 {
-	C_TranslationCallbacks cb;
-	memset(&cb, 0, sizeof(cb));
-	cb.struct_size = sizeof(cb);
+	C_TranslationCallbacks cb{};
 	cb.user = &r;
 	cb.message = [](void* user, const C_TranslationMessage* m)
 			 {
@@ -950,7 +932,7 @@ TEST_CASE("C_API - translation")
 	})";
 	TranslationResults results;
 	auto callbacks = MakeCallbacks(results);
-	auto engine = c_odc->translation_create(conf, C_TRANSLATION_BOTH, &callbacks);
+	auto engine = c_odc->translation_create(conf, C_TranslationDirection_Both, &callbacks);
 	INFO(c_odc->translation_last_error());
 	REQUIRE(engine != nullptr);
 
@@ -959,8 +941,7 @@ TEST_CASE("C_API - translation")
 	CHECK(std::string(c_odc->translation_channel(engine, 1)) == "other");
 	CHECK(c_odc->translation_channel(engine, 2) == nullptr);
 
-	C_EventInfo evt;
-	memset(&evt, 0, sizeof(evt));
+	C_EventInfo evt = C_EVENT_INFO_INIT;
 	evt.event_type = C_EventType_Analog;
 	evt.index = 2;
 	evt.timestamp = 1000;
@@ -974,7 +955,7 @@ TEST_CASE("C_API - translation")
 	evt.index = 2;
 
 	int cookie = 0;
-	REQUIRE(c_odc->translation_feed(engine, &evt, "sender", nullptr, 0, nullptr, &cookie) == 0);
+	REQUIRE(c_odc->translation_serialise(engine, &evt, "sender", nullptr, 0, nullptr, &cookie) == 0);
 	REQUIRE(results.Wait(results.Messages, 1));
 	auto msg = results.Messages[0];
 	CHECK(msg.Channel == "chan");
@@ -986,7 +967,7 @@ TEST_CASE("C_API - translation")
 	// and back again
 	auto key = reinterpret_cast<const uint8_t*>(msg.Key.data());
 	auto value = reinterpret_cast<const uint8_t*>(msg.Value.data());
-	REQUIRE(c_odc->translation_feed_payload(engine, msg.Channel.c_str(), key, msg.Key.size(), value, msg.Value.size(), nullptr, &cookie) == C_TRANSLATION_OK);
+	REQUIRE(c_odc->translation_deserialise(engine, msg.Channel.c_str(), key, msg.Key.size(), value, msg.Value.size(), nullptr, &cookie) == C_TranslationResult_Ok);
 	REQUIRE(results.Wait(results.Events, 1));
 	CHECK(results.EventCookies[0] == &cookie);
 	REQUIRE(results.Events[0].size() == 1);
@@ -996,10 +977,10 @@ TEST_CASE("C_API - translation")
 
 	// a key that isn't known
 	std::string unknown = "pt/Analog/77";
-	CHECK(c_odc->translation_feed_payload(engine, "chan", reinterpret_cast<const uint8_t*>(unknown.data()), unknown.size(), value, msg.Value.size(), nullptr, nullptr) == C_TRANSLATION_NO_MATCH);
+	CHECK(c_odc->translation_deserialise(engine, "chan", reinterpret_cast<const uint8_t*>(unknown.data()), unknown.size(), value, msg.Value.size(), nullptr, nullptr) == C_TranslationResult_NoMatch);
 	// a known key, but a payload that can't be parsed: an error, to the callback
 	std::string garbage = "not a number";
-	CHECK(c_odc->translation_feed_payload(engine, msg.Channel.c_str(), key, msg.Key.size(), reinterpret_cast<const uint8_t*>(garbage.data()), garbage.size(), nullptr, nullptr) == C_TRANSLATION_OK);
+	CHECK(c_odc->translation_deserialise(engine, msg.Channel.c_str(), key, msg.Key.size(), reinterpret_cast<const uint8_t*>(garbage.data()), garbage.size(), nullptr, nullptr) == C_TranslationResult_Ok);
 	REQUIRE(results.Wait(results.Errors, 1));
 	CHECK(results.Events.size() == 1);
 
@@ -1009,7 +990,7 @@ TEST_CASE("C_API - translation")
 	for(int i = 0; i < 3; ++i)
 	{
 		evt.index = 1;
-		REQUIRE(c_odc->translation_feed(engine, &evt, "sender", nullptr, 0, nullptr, nullptr) == 0);
+		REQUIRE(c_odc->translation_serialise(engine, &evt, "sender", nullptr, 0, nullptr, nullptr) == 0);
 	}
 	std::promise<size_t> drained;
 	struct DrainState { TranslationResults* Results; std::promise<size_t>* Promise; } drain_state{&results, &drained};
@@ -1025,13 +1006,13 @@ TEST_CASE("C_API - translation")
 	c_odc->translation_destroy(engine);
 
 	// config errors
-	CHECK(c_odc->translation_create("not json", C_TRANSLATION_BOTH, &callbacks) == nullptr);
+	CHECK(c_odc->translation_create("not json", C_TranslationDirection_Both, &callbacks) == nullptr);
 	CHECK(std::string(c_odc->translation_last_error()).size() > 0);
-	CHECK(c_odc->translation_create(nullptr, C_TRANSLATION_BOTH, &callbacks) == nullptr);
+	CHECK(c_odc->translation_create(nullptr, C_TranslationDirection_Both, &callbacks) == nullptr);
 	CHECK(c_odc->translation_create("{}", 0, &callbacks) == nullptr);
-	CHECK(c_odc->translation_create("{}", C_TRANSLATION_BOTH, nullptr) == nullptr);
+	CHECK(c_odc->translation_create("{}", C_TranslationDirection_Both, nullptr) == nullptr);
 	// non-static key
-	CHECK(c_odc->translation_create(R"({"DefaultKeyCodec": {"Type": "Template", "Template": "<TIMESTAMP>"}})", C_TRANSLATION_FORWARD, &callbacks) == nullptr);
+	CHECK(c_odc->translation_create(R"({"DefaultKeyCodec": {"Type": "Template", "Template": "<TIMESTAMP>"}})", C_TranslationDirection_Forward, &callbacks) == nullptr);
 
 	TestTearDown();
 }
@@ -1053,24 +1034,22 @@ TEST_CASE("C_API - translation of batches, dynamic values and variants")
 	})";
 	TranslationResults results;
 	auto callbacks = MakeCallbacks(results);
-	auto engine = c_odc->translation_create(conf, C_TRANSLATION_BOTH, &callbacks);
+	auto engine = c_odc->translation_create(conf, C_TranslationDirection_Both, &callbacks);
 	INFO(c_odc->translation_last_error());
 	REQUIRE(engine != nullptr);
 
-	C_EventInfo evt;
-	memset(&evt, 0, sizeof(evt));
+	C_EventInfo evt = C_EVENT_INFO_INIT;
 	evt.event_type = C_EventType_Analog;
 	evt.index = 4;
 	evt.quality = C_QualityFlags_ONLINE;
 	evt.source_port = "src";
 	evt.payload.analog_val = 1.5;
-	C_DynamicValue dyn;
-	memset(&dyn, 0, sizeof(dyn));
+	C_DynamicValue dyn{};
 	dyn.name = "seq";
-	dyn.type = C_DYNAMIC_INT;
+	dyn.type = C_DynamicValueType_Int;
 	dyn.value.integer = 42;
-	REQUIRE(c_odc->translation_feed(engine, &evt, "", &dyn, 1, nullptr, nullptr) == 0);
-	REQUIRE(c_odc->translation_feed(engine, &evt, "", &dyn, 1, "short", nullptr) == 0);
+	REQUIRE(c_odc->translation_serialise(engine, &evt, "", &dyn, 1, nullptr, nullptr) == 0);
+	REQUIRE(c_odc->translation_serialise(engine, &evt, "", &dyn, 1, "short", nullptr) == 0);
 	REQUIRE(results.Wait(results.Messages, 2));
 	CHECK(results.Messages[0].Value == R"({"points":[{"i":4,"v":1.5}],"seq":42})");
 	CHECK(results.Messages[1].Value == R"({"points":[{"i":4}],"seq":42})");
@@ -1079,18 +1058,18 @@ TEST_CASE("C_API - translation of batches, dynamic values and variants")
 	//the envelope's dynamic values come back with the events
 	const std::string message = R"({"points":[{"i":4,"v":1.5}],"seq":7})";
 	//(the items don't say their type, so there's no point to find: it's an error)
-	CHECK(c_odc->translation_feed_payload(engine, "", nullptr, 0, reinterpret_cast<const uint8_t*>(message.data()), message.size(), nullptr, nullptr) == C_TRANSLATION_NO_MATCH);
+	CHECK(c_odc->translation_deserialise(engine, "", nullptr, 0, reinterpret_cast<const uint8_t*>(message.data()), message.size(), nullptr, nullptr) == C_TranslationResult_NoMatch);
 	{
 		//items that say their type, and DYNAMIC (with no point map, a message is read by what's in it)
 		TranslationResults typed;
 		auto typed_callbacks = MakeCallbacks(typed);
 		auto reader = c_odc->translation_create(R"({"KeyClashDetection": "DYNAMIC", "Codecs": {"batch": {"Type": "JSON",
 			"Envelope": {"seq": "<DYN:seq>", "points": "<ITEMS>"}, "Item": {"t": "<EVENTTYPE>", "i": "<INDEX>", "v": "<PAYLOAD>"}}},
-			"DefaultPayloadCodec": "batch"})", C_TRANSLATION_REVERSE, &typed_callbacks);
+			"DefaultPayloadCodec": "batch"})", C_TranslationDirection_Reverse, &typed_callbacks);
 		INFO(c_odc->translation_last_error());
 		REQUIRE(reader != nullptr);
 		const std::string typed_message = R"({"points":[{"t":"Analog","i":4,"v":1.5}],"seq":7})";
-		REQUIRE(c_odc->translation_feed_payload(reader, "", nullptr, 0, reinterpret_cast<const uint8_t*>(typed_message.data()), typed_message.size(), nullptr, nullptr) == C_TRANSLATION_OK);
+		REQUIRE(c_odc->translation_deserialise(reader, "", nullptr, 0, reinterpret_cast<const uint8_t*>(typed_message.data()), typed_message.size(), nullptr, nullptr) == C_TranslationResult_Ok);
 		REQUIRE(typed.Wait(typed.Events, 1));
 		REQUIRE(typed.Events[0].size() == 1);
 		CHECK(typed.Events[0][0].Index == 4);
@@ -1104,13 +1083,14 @@ TEST_CASE("C_API - translation of batches, dynamic values and variants")
 	//errors: a bad dynamic value
 	C_DynamicValue bad = dyn;
 	bad.type = 99;
-	CHECK(c_odc->translation_feed(engine, &evt, "", &bad, 1, nullptr, nullptr) != 0);
-	CHECK(c_odc->translation_feed(engine, &evt, "", nullptr, 1, nullptr, nullptr) != 0);
+	CHECK(c_odc->translation_serialise(engine, &evt, "", &bad, 1, nullptr, nullptr) != 0);
+	CHECK(c_odc->translation_serialise(engine, &evt, "", nullptr, 1, nullptr, nullptr) != 0);
 
 	c_odc->translation_destroy(engine);
 	TestTearDown();
 }
 
+#ifdef ODC_LUA_CODECS
 TEST_CASE("C_API - the status of a published event goes back to the codec that waits for it")
 {
 	TestSetup();
@@ -1119,20 +1099,16 @@ TEST_CASE("C_API - the status of a published event goes back to the codec that w
 	REQUIRE(self != nullptr);
 	auto port = std::make_shared<odc::C_Port>("MockC", "TranslationPort4", "conf.json", Json::Value(Json::objectValue), self);
 
-	//(a Lua codec comes from the LuaWrappers library, if there is one)
+	LoadTranslationPlugin("LuaCodecs");
 	const char* conf = R"({
 		"DefaultChannel": "chan", "KeyClashDetection": "DYNAMIC", "DefaultPayloadCodec": "lua",
 		"Codecs": { "lua": {"Type": "Lua", "Code": "function deserialise(payload, key) odc.emit_events{items = {{event = {EventType = odc.EventType.Analog, Index = 1, Payload = 1.5}, on_status = function(status) odc.emit_message{payload = 'status ' .. status} end}}} end function serialise(context) end"} }
 	})";
 	TranslationResults results;
 	auto callbacks = MakeCallbacks(results);
-	auto engine = c_odc->translation_create(conf, C_TRANSLATION_BOTH, &callbacks);
-	if(!engine)
-	{
-		WARN("No Lua codec: " << c_odc->translation_last_error());
-		return;
-	}
-	REQUIRE(c_odc->translation_feed_payload(engine, "chan", nullptr, 0, reinterpret_cast<const uint8_t*>("x"), 1, nullptr, nullptr) == C_TRANSLATION_OK);
+	auto engine = c_odc->translation_create(conf, C_TranslationDirection_Both, &callbacks);
+	REQUIRE(engine != nullptr);
+	REQUIRE(c_odc->translation_deserialise(engine, "chan", nullptr, 0, reinterpret_cast<const uint8_t*>("x"), 1, nullptr, nullptr) == C_TranslationResult_Ok);
 	REQUIRE(results.Wait(results.StatusCallbacks, 1));
 	C_StatusCallback* cb;
 	{
@@ -1148,6 +1124,8 @@ TEST_CASE("C_API - the status of a published event goes back to the codec that w
 	c_odc->translation_destroy(engine);
 }
 
+#endif
+
 TEST_CASE("C_API - translation callbacks stop when the engine is destroyed")
 {
 	TestSetup();
@@ -1158,16 +1136,15 @@ TEST_CASE("C_API - translation callbacks stop when the engine is destroyed")
 
 	TranslationResults results;
 	auto callbacks = MakeCallbacks(results);
-	auto engine = c_odc->translation_create("{}", C_TRANSLATION_FORWARD, &callbacks);
+	auto engine = c_odc->translation_create("{}", C_TranslationDirection_Forward, &callbacks);
 	REQUIRE(engine != nullptr);
-	C_EventInfo evt;
-	memset(&evt, 0, sizeof(evt));
+	C_EventInfo evt = C_EVENT_INFO_INIT;
 	evt.event_type = C_EventType_Analog;
 	evt.quality = C_QualityFlags_ONLINE;
 	evt.source_port = "src";
 	//plenty in flight when it's destroyed
 	for(int i = 0; i < 500; ++i)
-		REQUIRE(c_odc->translation_feed(engine, &evt, "", nullptr, 0, nullptr, nullptr) == 0);
+		REQUIRE(c_odc->translation_serialise(engine, &evt, "", nullptr, 0, nullptr, nullptr) == 0);
 	c_odc->translation_destroy(engine);
 	size_t at_destroy;
 	{
@@ -1180,107 +1157,5 @@ TEST_CASE("C_API - translation callbacks stop when the engine is destroyed")
 		std::scoped_lock lck(results.Mutex);
 		CHECK(results.Messages.size() == at_destroy);
 	}
-	TestTearDown();
-}
-
-namespace
-{
-struct TimesState { double Factor; };
-void* TimesCompile(void* user, const char* options_json, char* error, size_t error_size)
-{
-	++*static_cast<int*>(user);
-	const std::string options(options_json);
-	if(options.find("\"Factor\"") == std::string::npos)
-	{
-		snprintf(error, error_size, "Times needs a Factor");
-		return nullptr;
-	}
-	return new TimesState{std::stod(options.substr(options.find(':', options.find("\"Factor\"")) + 1))};
-}
-void TimesFree(void* state) { delete static_cast<TimesState*>(state); }
-int TimesWrite(void* state, const C_Value* in, const C_ConversionResult* result)
-{
-	if(in->type != C_VALUE_DOUBLE)
-	{
-		result->set_error(result->ctx, "not a double");
-		return 2;
-	}
-	C_Value out{};
-	out.type = C_VALUE_DOUBLE;
-	out.value.real = in->value.real * static_cast<TimesState*>(state)->Factor;
-	if(out.value.real > 1000)
-	{
-		result->set_error(result->ctx, "too big");
-		return 1;
-	}
-	result->set_value(result->ctx, &out);
-	return 0;
-}
-int TimesRead(void* state, const C_Value* in, const C_ConversionResult* result)
-{
-	C_Value out{};
-	out.type = C_VALUE_DOUBLE;
-	out.value.real = in->value.real / static_cast<TimesState*>(state)->Factor;
-	result->set_value(result->ctx, &out);
-	return 0;
-}
-}
-
-TEST_CASE("C_API - a conversion from C")
-{
-	TestSetup();
-	ThreadPool pool(2); //the translators post their work
-	auto self = GetCurrentModule();
-	REQUIRE(self != nullptr);
-	auto port = std::make_shared<odc::C_Port>("MockC", "ConversionPort", "conf.json", Json::Value(Json::objectValue), self);
-	REQUIRE(c_odc->register_conversion != nullptr);
-
-	//(static: the registration is global, and outlives the test)
-	static int compiled = 0;
-	compiled = 0;
-	C_ConversionType type{};
-	type.struct_size = sizeof(type);
-	type.user = &compiled;
-	type.compile = TimesCompile;
-	type.free_state = TimesFree;
-	type.write = TimesWrite;
-	type.read = TimesRead;
-	REQUIRE(c_odc->register_conversion("CTimes", &type) == 0);
-	CHECK(c_odc->register_conversion("CTimes", &type) == -1); //the name is taken
-	CHECK(std::string(c_odc->translation_last_error()).find("CTimes") != std::string::npos);
-	CHECK(c_odc->register_conversion("Number", &type) == -1); //so is a built-in's
-
-	const char* conf = R"({
-		"Codecs": {"c": {"Type": "JSON", "Item": {"v": {"$Field": "<PAYLOAD>", "$As": "CTimes", "Factor": 10}}}},
-		"DefaultPayloadCodec": "c", "KeyClashDetection": "DYNAMIC"
-	})";
-	TranslationResults results;
-	auto callbacks = MakeCallbacks(results);
-	auto engine = c_odc->translation_create(conf, C_TRANSLATION_BOTH, &callbacks);
-	INFO(c_odc->translation_last_error());
-	REQUIRE(engine != nullptr);
-	CHECK(compiled >= 1);
-
-	C_EventInfo evt;
-	memset(&evt, 0, sizeof(evt));
-	evt.event_type = C_EventType_Analog;
-	evt.index = 1;
-	evt.quality = C_QualityFlags_ONLINE;
-	evt.source_port = "src";
-	evt.payload.analog_val = 2.5;
-	REQUIRE(c_odc->translation_feed(engine, &evt, "", nullptr, 0, nullptr, nullptr) == 0);
-	REQUIRE(results.Wait(results.Messages, 1));
-	CHECK(results.Messages[0].Value == R"({"v":25.0})");
-
-	//a range error is an error for that event
-	evt.payload.analog_val = 500;
-	CHECK(c_odc->translation_feed(engine, &evt, "", nullptr, 0, nullptr, nullptr) == 0);
-	REQUIRE(results.Wait(results.Errors, 1));
-	CHECK(results.Errors[0].find("too big") != std::string::npos);
-	c_odc->translation_destroy(engine);
-
-	//a conversion that won't compile is a config error
-	CHECK(c_odc->translation_create(R"({"Codecs": {"c": {"Type": "JSON", "Item": {"v": {"$Field": "<PAYLOAD>", "$As": "CTimes"}}}}, "DefaultPayloadCodec": "c"})", C_TRANSLATION_FORWARD, &callbacks) == nullptr);
-	CHECK(std::string(c_odc->translation_last_error()).find("Factor") != std::string::npos);
 	TestTearDown();
 }

@@ -26,7 +26,7 @@
  *  LuaTranslation.cpp
  */
 
-#include <Lua/Translation.h>
+#include "LuaCodecs.h"
 #include <Lua/Wrappers.h>
 #include <Lua/DynamicSymbols.h>
 #include "TranslationWrappers.h"
@@ -45,7 +45,7 @@
 namespace
 {
 
-//What a script defines (see Translation.h): the functions are named after the methods of ISerialiser and IDeserialiser.
+//What a script defines (see LuaCodecs.h): the functions are named after the methods of ISerialiser and IDeserialiser.
 //	A codec that has both is one object, so it has one Lua state: it's given the events that a consumer is fed, as well as the messages.
 class LuaTranslator: public odc::ISerialiser, public odc::IDeserialiser, public std::enable_shared_from_this<LuaTranslator>
 {
@@ -713,8 +713,11 @@ private:
 
 }
 
-extern "C" void RegisterLuaTranslation()
+void RegisterLuaCodec()
 {
+	//(a second LuaCodecs plugin, for more conversions, has nothing to add)
+	if(odc::TranslationFactory::IsRegistered("Lua"))
+		return;
 	odc::TranslationFactory::Register("Lua",
 		[](const Json::Value& def, const odc::CodecEnv& env)->std::shared_ptr<odc::ISerialiser>
 		{

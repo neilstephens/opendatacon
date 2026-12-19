@@ -19,6 +19,7 @@
  #
 add_subdirectory(ODC_tests)
 add_subdirectory(C_API_tests)
+add_subdirectory(CTestModule)
 add_subdirectory(Reload_tests)
 if(TRANSLATION_BENCH)
 	add_subdirectory(Translation_bench)

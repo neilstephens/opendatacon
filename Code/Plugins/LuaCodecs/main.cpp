@@ -1,6 +1,6 @@
 /*	opendatacon
  *
- *	Copyright (c) 2014:
+ *	Copyright (c) 2026:
  *
  *		DCrip3fJguWgVCLrZFfA7sIGgvx1Ou3fHfCxnrz4svAi
  *		yxeOtDhDCXf1Z4ApgXvX5ahqQmzRfJ2DoX8S05SqHA==
@@ -16,18 +16,21 @@
  *	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  *	See the License for the specific language governing permissions and
  *	limitations under the License.
+ *
+ *	Author: Neil Stephens
  */
 
-#include "LuaLogSink.h"
-#include <json/json.h>
+#include "LuaCodecs.h"
+#include <opendatacon/ConfigParser.h>
+#include <stdexcept>
 
-extern "C" LuaLogSink* new_LuaLogSink(const std::string& Name, const std::string& LuaFile, const Json::Value& Config)
+extern "C" void init_LuaCodecsTranslation(const std::string& Name, const std::string& File, const Json::Value& Overrides)
 {
-	return new LuaLogSink(Name,LuaFile,Config);
-}
-
-extern "C" void delete_LuaLogSink(LuaLogSink* pLuaLogSink)
-{
-	delete pLuaLogSink;
-	return;
+	FlatConfig conf(File,Overrides);
+	const auto& scripts = conf.Config["ConversionScripts"];
+	if(!scripts.isNull() && !scripts.isArray())
+		throw std::runtime_error("ConversionScripts has to be a list of Lua scripts");
+	RegisterLuaCodec();
+	for(const auto& script : scripts)
+		LoadConversionScript(script.asString());
 }

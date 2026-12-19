@@ -17,21 +17,20 @@
  *	See the License for the specific language governing permissions and
  *	limitations under the License.
  */
-/*
- * C_Translation.h
- *
- *  Author: Neil Stephens
- */
-#ifndef C_TRANSLATION_H
-#define C_TRANSLATION_H
 
+#include "LuaLogSink.h"
+#include <opendatacon/ConfigParser.h>
 #include <json/json.h>
 
-namespace odc
+extern "C" spdlog::sinks::sink* new_LuaLoggingSink(const std::string& Name, const std::string& File, const Json::Value& Overrides)
 {
-//Loads what the main config's "TranslationLibraries" lists: libraries (by name, as for a port's Library) and Lua scripts (a name ending in .lua)
-//that register conversions (and codec types). Throws std::runtime_error if one can't be loaded. They stay loaded.
-void LoadTranslationLibraries(const Json::Value& list);
+	FlatConfig conf(File,Overrides);
+	if(!conf.Config.isMember("LuaFile"))
+		throw std::runtime_error("LuaLogging needs a 'LuaFile'");
+	return new LuaLogSink(Name,conf.Config["LuaFile"].asString(),conf.Config);
 }
 
-#endif
+extern "C" void delete_LuaLoggingSink(spdlog::sinks::sink* pSink)
+{
+	delete pSink;
+}

@@ -31,7 +31,7 @@
 #include <future>
 #include <opendatacon/DataPort.h>
 #include <opendatacon/odc_c_api.h>
-#include "CAPI/C_ModuleVersions.h"
+#include "CAPI/C_Instance.h"
 #include <opendatacon/LogHelpers.h>
 #include <opendatacon/Platform.h>
 #include <opendatacon/MergeJsonConf.h>
@@ -42,11 +42,7 @@
 namespace odc
 {
 
-class C_Port;
-
-extern std::unordered_map<void*, C_Port*> C_Port_instances;
-
-class C_Port: public DataPort
+class C_Port: public DataPort, public C_Instance
 {
 public:
 	// aLoggerName: name of the spdlog logger to use for messages from the library
@@ -66,9 +62,6 @@ public:
 
 	void ProcessElements(const Json::Value& JSONRoot) override;
 
-	void Log(uint8_t level, const std::string& msg);
-	bool ShouldLog(uint8_t level) const;
-
 	void Event(std::shared_ptr<const EventInfo> event, const std::string& SenderName,
 		SharedStatusCallback_t pStatusCallback) override
 	{ pSyncStrand->post([=,this,h{handler_tracker}](){Event_(event,SenderName,pStatusCallback);}); }
@@ -81,14 +74,6 @@ public:
 	{ PublishEvent(event); }
 
 	bool PublicInDemand() const { return InDemand(); }
-
-	// Accessors for C helper functions
-	std::shared_ptr<odc::strand_t> GetStrand() const { return pSyncStrand; }
-	std::shared_ptr<void> GetHandlerTracker() const { return handler_tracker; }
-	void* GetCInst() const { return c_inst; }
-	const std::string& GetConfigStr() const { return configJSONstr; }
-	const std::string& GetType() const { return Type; }
-	void AddModuleVersion(Json::Value& modules) const { ModuleVersion.AddTo(modules); }
 
 	const Json::Value GetStatistics() const override
 	{
@@ -106,9 +91,6 @@ public:
 	}
 
 private:
-	mutable std::shared_ptr<void> handler_tracker = std::make_shared<char>();
-	mutable std::shared_ptr<odc::strand_t> pSyncStrand = pIOS->make_strand();
-
 	template<typename F>
 	Json::Value GetValue(F&& getter) const
 	{
@@ -132,12 +114,7 @@ private:
 	const Json::Value GetCurrentState_() const;
 	const Json::Value GetStatus_() const;
 
-	std::string Type;
-	LogHelpers ModuleLog; //logger for messages from the C library (odc_Log)
-	CAPIModuleVersion ModuleVersion;
 	Json::Value configJSON;
-	std::string configJSONstr;
-	void* c_inst;
 
 	// required function pointers — types derived from odc_c_api.h
 	decltype(&odc_port_create) p_create;

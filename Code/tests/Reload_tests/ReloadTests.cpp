@@ -27,14 +27,17 @@
  */
 
 #include "../../opendatacon/DataConcentrator.h"
+#include <opendatacon/Translation.h>
 #include <opendatacon/spdlog.h>
 #include <catch.hpp>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <sstream>
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -52,6 +55,13 @@ public:
 	static std::shared_ptr<DataConnector> GetDataconConnector(std::shared_ptr<DataConcentrator> DC, const std::string& Name)
 	{
 		return std::static_pointer_cast<DataConnector>(DC->DataConnectors.at(Name));
+	}
+	static std::set<std::string> GetLogSinkNames(std::shared_ptr<DataConcentrator> DC)
+	{
+		std::set<std::string> names;
+		for(const auto& [name,sink] : DC->LogSinks)
+			names.insert(name);
+		return names;
 	}
 	static std::weak_ptr<DataPort> GetDataconPortWeak(std::shared_ptr<DataConcentrator> DC, const std::string& Name)
 	{
@@ -554,3 +564,133 @@ TEST_CASE(SUITE("Inherits loops"))
 		std::remove(filename.c_str());
 	std::remove("reload_loop_test.log");
 }
+
+//Plugins that aren't UIs: what a library is, is decided by what it exports
+TEST_CASE(SUITE("Plugins - log sinks, translation and a library that is none of those"))
+{
+	const auto main_conf = [](const std::string& plugins, const std::string& more = "")
+				     {
+					     return R"001(
+{
+	"LogName" : "reload_plugins_test.log",
+	"LogFileSizekB" : 1000,
+	"NumLogFiles" : 1,
+	"LogLevel" : "debug",
+	"ConsoleLevel" : "warning",
+)001"+more+R"001(
+	"Plugins" : [
+)001"+plugins+R"001(
+	],
+	"Ports" : [ { "Name" : "Port", "Type" : "Null", "ConfFilename" : "", "ConfOverrides" : {} } ],
+	"Connectors" : []
+}
+)001";
+				     };
+	const std::string tcp_sink = R"001({ "Name" : "tcplog", "Type" : "TCPLogging", "ConfFilename" : "",
+		"ConfOverrides" : { "IP" : "127.0.0.1", "Port" : "21097", "TCPClientServer" : "SERVER", "LogLevel" : "info" } })001";
+	//(libODC is a library, but it's not a plugin of any kind)
+	const std::string not_a_plugin = R"001({ "Name" : "notaplugin", "Type" : "ODC", "ConfFilename" : "" })001";
+	const std::string syslog_sink = R"001({ "Name" : "syslog2", "Type" : "SyslogLogging", "ConfFilename" : "", "ConfOverrides" : { "Host" : "127.0.0.1" } })001";
+
+	//the old log config is an error, and doesn't make a sink
+	WriteTestFile("reload_plugins_1.conf", main_conf(tcp_sink+",\n"+syslog_sink+",\n"+not_a_plugin, R"001("TCPLog" : { "IP" : "127.0.0.1", "Port" : "21098", "TCPClientServer" : "SERVER" },)001"));
+	WriteTestFile("reload_plugins_2.conf", main_conf(syslog_sink));
+	WaitForFiles();
+
+	auto datacon = StartupDatacon("reload_plugins_1.conf");
+	auto& TheDataConcentrator = datacon.TheDataConcentrator;
+	auto sinks = TestHook::GetLogSinkNames(TheDataConcentrator);
+	CHECK(sinks.count("tcplog") == 1);
+	CHECK(sinks.count("syslog2") == 1);
+	CHECK(sinks.count("tcp") == 0);
+	CHECK(sinks.count("notaplugin") == 0);
+
+	//a removed plugin's sink goes, and the other stays
+	CHECK(TheDataConcentrator->ReloadConfig("reload_plugins_2.conf",0));
+	sinks = TestHook::GetLogSinkNames(TheDataConcentrator);
+	CHECK(sinks.count("tcplog") == 0);
+	CHECK(sinks.count("syslog2") == 1);
+
+	ShutdownDatacon(datacon);
+	for(const auto& filename : {"reload_plugins_1.conf", "reload_plugins_2.conf", "reload_plugins_test.log"})
+		std::remove(filename);
+}
+
+//A C API library (the CTestModule, which records its calls to a file) loaded as a connector's transform
+TEST_CASE(SUITE("A C API library is a connector's transform"))
+{
+	std::remove("reload_c_record.txt");
+	WriteTestFile("reload_c.conf", R"001(
+{
+	"LogName" : "reload_c_test.log",
+	"LogFileSizekB" : 1000,
+	"NumLogFiles" : 1,
+	"LogLevel" : "debug",
+	"ConsoleLevel" : "warning",
+	"Plugins" : [],
+	"Ports" :
+	[
+		{ "Name" : "PortA", "Type" : "Null", "ConfFilename" : "", "ConfOverrides" : {} },
+		{ "Name" : "PortB", "Type" : "Null", "ConfFilename" : "", "ConfOverrides" : {} }
+	],
+	"Connectors" :
+	[
+		{ "Name" : "Conn", "ConfFilename" : "", "ConfOverrides" :
+			{
+				"Connections" : [{ "Name" : "Link", "Port1" : "PortA", "Port2" : "PortB" }],
+				"Transforms" : [{ "Type" : "CTestTransform", "Library" : "CTestModule", "Sender" : "PortA", "Parameters" : { "Record" : "reload_c_record.txt" } }]
+			}
+		}
+	]
+}
+)001");
+	WaitForFiles();
+
+	const auto read_record = []
+					 {
+						 std::ifstream fin("reload_c_record.txt");
+						 std::stringstream ss;
+						 ss << fin.rdbuf();
+						 return ss.str();
+					 };
+	auto datacon = StartupDatacon("reload_c.conf");
+	//the host calls from enable() are made once the timer (which is a host call too) fires
+	CHECK(WaitFor([&]{return read_record().find("transform_timer 0") != std::string::npos;}));
+	ShutdownDatacon(datacon);
+
+	const auto record = read_record();
+	INFO(record);
+	//the create call gets (type, name), the host's config and timers work, and what's created is destroyed
+	CHECK(record.find("transform_create CTestTransform ") != std::string::npos);
+	CHECK(record.find("transform_enable config\n") != std::string::npos);
+	CHECK(record.find("transform_disable\n") != std::string::npos);
+	CHECK(record.find("transform_destroy\n") != std::string::npos);
+
+	for(const auto& filename : {"reload_c.conf", "reload_c_test.log", "reload_c_record.txt"})
+		std::remove(filename);
+}
+
+#ifdef ODC_LUA_CODECS
+TEST_CASE(SUITE("Plugins - a translation plugin adds codec types before the ports are made"))
+{
+	WriteTestFile("reload_codecs.conf", R"001(
+{
+	"LogName" : "reload_codecs_test.log",
+	"LogFileSizekB" : 1000,
+	"NumLogFiles" : 1,
+	"LogLevel" : "debug",
+	"ConsoleLevel" : "warning",
+	"Plugins" : [ { "Name" : "Lua", "Type" : "LuaCodecs", "ConfFilename" : "" } ],
+	"Ports" : [ { "Name" : "Producer", "Type" : "Null", "ConfFilename" : "", "ConfOverrides" : {} } ],
+	"Connectors" : []
+}
+)001");
+	WaitForFiles();
+	CHECK_FALSE(odc::TranslationFactory::IsRegistered("Lua"));
+	auto datacon = StartupDatacon("reload_codecs.conf");
+	CHECK(odc::TranslationFactory::IsRegistered("Lua"));
+	ShutdownDatacon(datacon);
+	std::remove("reload_codecs.conf");
+	std::remove("reload_codecs_test.log");
+}
+#endif

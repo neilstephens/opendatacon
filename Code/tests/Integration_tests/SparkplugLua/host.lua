@@ -28,7 +28,7 @@
 --   NBIRTH: the node is online, and seq starts again. DBIRTH, DDATA: seq has to follow on; the events are published. A gap, or a message when the node isn't
 --   known to be online (this host has restarted), is an NCMD asking for a rebirth. NDEATH: if its bdSeq is the last NBIRTH's the node is offline, and its
 --   points have COMM_LOST until it is back; an NDEATH of any other bdSeq is old news.
--- Which message events are from comes back as the cookie of feed_payload().
+-- Which message events are from comes back as the cookie of deserialise().
 local C = dofile(odc.GetPath.ScriptDir().."/sparkplug_common.lua")
 local cfg = odc.Config
 
@@ -47,7 +47,7 @@ local function request_rebirth(why)
 	if node.rebirth_pending then return end
 	node.rebirth_pending = true
 	C.Report("host_rebirth_request", why)
-	local ok, err = engine:feed(C.NodeEvent(), "", { rebirth = true }, "ncmd", "ncmd")
+	local ok, err = engine:serialise(C.NodeEvent(), "", { rebirth = true }, "ncmd", "ncmd")
 	if not ok then C.Report("host_error", err) end
 end
 
@@ -115,7 +115,7 @@ local function on_data(_, data)
 			local kind = f.topic:match("^spBv1%.0/[^/]+/([A-Z]+)/")
 			local variant = VARIANTS[kind]
 			if variant then
-				local ok, err = engine:feed_payload("", f.topic, f.payload, variant, variant)
+				local ok, err = engine:deserialise("", f.topic, f.payload, variant, variant)
 				if not ok then C.Report("host_error", tostring(err)) end
 			end
 		end

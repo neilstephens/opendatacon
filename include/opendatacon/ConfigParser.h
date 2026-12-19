@@ -65,4 +65,22 @@ private:
 	DllImport static std::unordered_map<std::string,std::shared_ptr<Json::Value>> JSONFileCache;
 };
 
+//The config of a plugin that has no structure of its own: the members of the file, and then of the overrides
+class FlatConfig: public ConfigParser
+{
+public:
+	FlatConfig(const std::string& aConfFilename, const Json::Value& aConfOverrides): ConfigParser(aConfFilename,aConfOverrides)
+	{
+		ProcessFile();
+	}
+	Json::Value Config = Json::Value(Json::objectValue);
+private:
+	void ProcessElements(const Json::Value& JSONRoot) override
+	{
+		if(JSONRoot.isObject())
+			for(const auto& name : JSONRoot.getMemberNames())
+				Config[name] = JSONRoot[name];
+	}
+};
+
 #endif /* CONFIGPARSER_H_ */
