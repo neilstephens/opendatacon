@@ -40,7 +40,7 @@
  *
  *    serialise_key(context) -> string
  *        The key for a point (it's needed now: it can't be held back). Without KeyClashDetection DYNAMIC it can only depend on the point's identity.
- *        It's called from any thread, so a key script has no odc.msTimerCallback, odc.msCoroutineLoop or odc.Translation (they call back on the strand).
+ *        It's called from any thread, so a key script has no odc.msTimerCallback or odc.msCoroutineLoop (they call back on the strand).
  *
  *    deserialise(payload, key, variant [, done])
  *        A message to events. key is { bytes, hint }: the message's key (a string, or absent) and, if the key identifies the point,

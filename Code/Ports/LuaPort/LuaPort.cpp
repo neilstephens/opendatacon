@@ -41,6 +41,9 @@ LuaPort::LuaPort(const std::string& aName, const std::string& aConfFilename, con
 
 LuaPort::~LuaPort()
 {
+	//no more calls into the script
+	if(pTranslation)
+		pTranslation->Close();
 	//Wait for outstanding handlers
 	std::weak_ptr<void> tracker = handler_tracker;
 	handler_tracker.reset();
@@ -53,16 +56,44 @@ LuaPort::~LuaPort()
 //only called on Lua sync strand
 void LuaPort::Enable_()
 {
+	//(an enable waits for the disable that's in progress)
+	if(disabling)
+	{
+		enable_pending = true;
+		return;
+	}
 	CallLuaGlobalVoidVoidFunc("Enable");
 }
 //only called on Lua sync strand
 void LuaPort::Disable_(const std::shared_ptr<void>& tracker)
 {
+	enable_pending = false;
+	if(disabling)
+		return;
+	if(!pTranslation)
+	{
+		FinishDisable_(tracker);
+		return;
+	}
+	//what's been given to the engine is serialised, and its outputs are made, before the script is told
+	disabling = true;
+	pTranslation->Drain([this,tracker](bool)
+		{
+			pLuaSyncStrand->post([this,tracker]() { FinishDisable_(tracker); });
+		});
+}
+
+//only called on Lua sync strand
+void LuaPort::FinishDisable_(const std::shared_ptr<void>& tracker)
+{
+	disabling = false;
 	CallLuaGlobalVoidVoidFunc("Disable");
 	//Force garbage collection. Lingering shared_ptr finalizers can block shutdown etc
 	//post() just in case anything is queued on the strand
 	//(the tracker comes from the handler that is running: the member may have been reset by the destructor already, and the destructor must wait for this one)
 	this->pLuaSyncStrand->post([this,h{tracker}](){lua_gc(LuaState,LUA_GCCOLLECT);});
+	if(std::exchange(enable_pending,false))
+		CallLuaGlobalVoidVoidFunc("Enable");
 }
 
 //Build is called while there's only one active thread, so we don't need to sync access to LuaState here
@@ -91,6 +122,7 @@ void LuaPort::Build()
 	ExportWrappersToLua(LuaState,pLuaSyncStrand,handler_tracker,Name,"LuaPort",net.allowed);
 	ExportLuaPublishEvent();
 	ExportLuaInDemand();
+	ExportPortTranslation(LuaState,&pTranslation,Name,"LuaPort");
 
 	//load the lua code
 	auto ret = luaL_dofile(LuaState, pConf->LuaFile.c_str());
@@ -107,12 +139,77 @@ void LuaPort::Build()
 			throw std::runtime_error(Name+": Lua code doesn't have '"+func_name+"' function.");
 	}
 
+	BuildTranslation();
 	CallLuaGlobalVoidVoidFunc("Build");
+}
+
+bool LuaPort::LuaHasGlobal(const char* FnName)
+{
+	lua_getglobal(LuaState,FnName);
+	const bool has = lua_isfunction(LuaState,-1);
+	lua_pop(LuaState,1);
+	return has;
+}
+
+//The engine is made if the config has translation members, and the globals that the script defines say which way. (So the channels are known in Build().)
+void LuaPort::BuildTranslation()
+{
+	PortTranslation::Outputs outputs;
+	if(LuaHasGlobal("Serialised"))
+		outputs.Messages = [this](TranslationEngine::Message&& msg)
+					 {
+						 CallLuaGlobal("Serialised",[&](lua_State* L) { return PushTranslationMessage(L,msg); });
+					 }
+	;
+	if(LuaHasGlobal("Deserialised"))
+		outputs.Events = [this](EventsOut&& events)
+				     {
+					     CallLuaGlobal("Deserialised",[&](lua_State* L) { return PushTranslationEvents(L,events); });
+				     }
+	;
+	outputs.Errors = [this](const std::string& err)
+			     {
+				     Log.Error("{}: Translation: {}",Name,err);
+				     CallLuaGlobal("TranslationError",[&](lua_State* L) { lua_pushlstring(L,err.data(),err.size()); return 1; });
+			     };
+	try
+	{
+		pTranslation = PortTranslation::Create(JSONConf,std::move(outputs),pLuaSyncStrand,tracker_weak);
+	}
+	catch(const std::exception& e)
+	{
+		throw std::runtime_error(Name+": Failed to build the translation: "+e.what());
+	}
+}
+
+//Must only be called from the the LuaState sync strand
+template<typename F>
+bool LuaPort::CallLuaGlobal(const char* FnName, F&& push)
+{
+	const int top = lua_gettop(LuaState);
+	lua_getglobal(LuaState,FnName);
+	if(!lua_isfunction(LuaState,-1))
+	{
+		lua_settop(LuaState,top);
+		return false;
+	}
+	const int argc = push(LuaState);
+	if(lua_pcall(LuaState,argc,0,0) != LUA_OK)
+	{
+		Log.Error("{}: Lua {}() call error: {}",Name,FnName,lua_isstring(LuaState,-1) ? lua_tostring(LuaState,-1) : "(error object is not a string)");
+	}
+	lua_settop(LuaState,top);
+	return true;
 }
 
 //only called on Lua sync strand
 void LuaPort::Event_(std::shared_ptr<const EventInfo> event, const std::string& SenderName, SharedStatusCallback_t pStatusCallback)
 {
+	if(disabling)
+	{
+		(*pStatusCallback)(CommandStatus::UNDEFINED);
+		return;
+	}
 	if(Log.ShouldLog(spdlog::level::trace))
 		Log.Trace("{}: {} event from {}", Name, ToString(event->GetEventType()), SenderName);
 

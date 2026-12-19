@@ -21,8 +21,8 @@
 --
 --  Author: Neil Stephens
 
--- A Sparkplug B edge node, as the MQTT port's Sparkplug mode would be, but over a TCP connection to the bridge. All it uses of ODC are odc.Translation
--- (the builtin Sparkplug B codecs: the node's messages and the device's) and the events of the port. Configuration: Bridge (the TCP port).
+-- A Sparkplug B edge node, as the MQTT port's Sparkplug mode would be, but over a TCP connection to the bridge. All it uses of ODC are the port's translation
+-- (the builtin Sparkplug B codecs: the node's messages and the device's) and the events of the port. Configuration: Bridge (the TCP port), and the translation.
 --
 -- The session: connect (with the will: NDEATH with this session's bdSeq), subscribe to the host's STATE and to its own NCMD, and wait for the host to be
 -- online before the birth (NBIRTH with seq 0, then a DBIRTH for each point, then DDATA as events come, seq counting up and wrapping at 256).
@@ -35,7 +35,7 @@ local seq = 0
 local online = false -- we have published our birth, and the host is there
 local host_state = nil -- "ONLINE", "OFFLINE" or nil, from the STATE messages
 local stopping = false
-local engine, sock, reader
+local sock, reader
 local values = {} -- the last event of each point
 local birthed = {} -- the points that the birth had
 
@@ -44,7 +44,7 @@ local function send(kind, topic, payload)
 end
 
 local function serialise(event, variant, dynamic, cookie)
-	local ok, err = engine:serialise(event, "", dynamic, variant, cookie)
+	local ok, err = odc.Serialise(event, "", dynamic, variant, cookie)
 	if not ok then
 		odc.log.error("Edge: serialise "..variant..": "..tostring(err))
 		C.Report("edge_error", err)
@@ -84,24 +84,33 @@ local function on_state(payload)
 	end
 end
 
-local function on_message(_, m)
+-- A message that the engine made
+function Serialised(m)
 	if m.cookie == "will" then
 		send("C", m.key, m.value)
 		send("S", C.StateTopic)
 		send("S", C.Topic("NCMD"))
+	elseif m.cookie == "bye" then
+		-- the last thing to say: now close
+		send("P", m.key, m.value)
+		send("D", "", "")
+		sock:close()
+		sock = nil
+		C.Report("edge_stopped", "bdSeq="..bdSeq)
 	else
 		send("P", m.key, m.value)
 	end
 end
 
-local function on_events(_, _, dynamic, cookie)
+-- The events of a message that was deserialised
+function Deserialised(_, dynamic, cookie)
 	if cookie == "ncmd" and dynamic.rebirth == true then
 		C.Report("edge_rebirth_request")
 		if online then birth() end
 	end
 end
 
-local function on_error(_, err)
+function TranslationError(err)
 	odc.log.error("Edge: "..tostring(err))
 	C.Report("edge_error", err)
 end
@@ -121,7 +130,7 @@ local function on_data(_, data)
 			if f.topic == C.StateTopic then
 				on_state(f.payload)
 			elseif f.topic == C.Topic("NCMD") then
-				engine:deserialise("", f.topic, f.payload, "ncmd", "ncmd")
+				odc.Deserialise("", f.topic, f.payload, "ncmd", "ncmd")
 			end
 		end
 	end
@@ -137,30 +146,20 @@ function Build() end
 
 function Enable()
 	stopping = false
-	engine = assert(odc.Translation{ config = C.EngineConfig(), on_message = on_message, on_events = on_events, on_error = on_error })
 	sock = odc.TCPSocket{ host = "127.0.0.1", port = cfg.Bridge, auto_reopen = true, retry_ms = 100,
 		on_open = on_open, on_data = on_data, on_close = on_close }
 	assert(sock:open())
 end
 
--- Say goodbye (the broker discards the will of a clean disconnect), and when that's been sent, close
+-- Say goodbye (the broker discards the will of a clean disconnect): Serialised() closes when the message is made
 function Disable()
-	if not engine then return end
+	if not sock then return end
 	stopping = true
-	local e, s = engine, sock
-	if online and s:is_open() then
+	if online and sock:is_open() then
 		serialise(C.NodeEvent(), "death", { bdSeq = bdSeq }, "bye")
-		e:drain(function()
-			s:write(C.Frame("D", "", ""))
-			s:close()
-			e:close()
-			engine, sock = nil, nil
-			C.Report("edge_stopped", "bdSeq="..bdSeq)
-		end)
 	else
-		s:close()
-		e:close()
-		engine, sock = nil, nil
+		sock:close()
+		sock = nil
 		C.Report("edge_stopped", "bdSeq="..bdSeq)
 	end
 	online = false

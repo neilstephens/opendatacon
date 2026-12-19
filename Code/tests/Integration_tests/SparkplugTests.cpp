@@ -25,12 +25,12 @@
 
 /*
  *  Sparkplug B between an edge node and a host application, with the builtin Sparkplug B codecs: the whole life cycle through real ports.
- *  Both ends are LuaPorts that use odc.Translation, and a third one (bridge.lua) stands in for the MQTT broker, over TCP: it has the subscriptions, the retained
+ *  Both ends are LuaPorts that have translation config, and a third one (bridge.lua) stands in for the MQTT broker, over TCP: it has the subscriptions, the retained
  *  STATE message and the will that the session logic depends on. It's a stand-in for an MQTT port with a Sparkplug mode: when there is one, the two ends of this
  *  test are the ports to swap (the scripts in SparkplugLua are the session logic that such a port has to have).
  *
  *  What it shows: births, data (with the seq wrapping), a lost message and the rebirth that it causes, a clean stop and a lost connection (the will) of the node,
- *  an old will, and a host that restarts; and that the Disable() of a port gets its translation drained before it closes.
+ *  an old will, and a host that restarts; and that a port's translation is drained before its Disable().
  */
 #ifdef ODC_SPARKPLUG_LUA_DIR
 
@@ -55,6 +55,30 @@ Json::Value LuaPort(const std::string& name, const std::string& script, const st
 	return port;
 }
 
+//The translation config of the builtin Sparkplug B codecs, for the points of sparkplug_common.lua. Dynamic key clash detection so that a message is read by its alias (or name), not by its topic.
+Json::Value SparkplugTranslation()
+{
+	Json::Value conf;
+	Json::Reader().parse(R"json({
+		"KeyClashDetection" : "DYNAMIC",
+		"DefaultPayloadCodec" : "builtin:sparkplug_b",
+		"DefaultKeyCodec" : { "Codec" : "builtin:sparkplug_b-topic", "Params" : { "Group" : "Plant1", "Node" : "odc-01" } },
+		"PointTranslationMap" : {
+			"Analog" : [ { "Index" : 0, "Device" : "RTU7", "Name" : "Pump/Speed", "Alias" : "10", "DataType" : "Double", "DataTypeId" : "10" } ],
+			"Binary" : [ { "Index" : 0, "Device" : "RTU7", "Name" : "Pump/Running", "Alias" : "11", "DataType" : "Boolean", "DataTypeId" : "11" } ],
+			"Counter" : [ { "Index" : 0, "Device" : "RTU7", "Name" : "Pump/Starts", "Alias" : "12", "DataType" : "Int32", "DataTypeId" : "3" } ]
+		}
+	})json", conf);
+	return conf;
+}
+
+Json::Value WithTranslation(Json::Value port)
+{
+	for(const auto& member : SparkplugTranslation().getMemberNames())
+		port["ConfOverrides"][member] = SparkplugTranslation()[member];
+	return port;
+}
+
 Json::Value SparkplugConf()
 {
 	return MainConf(
@@ -63,12 +87,12 @@ Json::Value SparkplugConf()
 			LuaPort("Bridge", "bridge.lua", {
 				{"EdgePort", EdgePort}, {"HostPort", HostPort}
 			}),
-			LuaPort("Edge", "edge.lua", {
+			WithTranslation(LuaPort("Edge", "edge.lua", {
 				{"Bridge", EdgePort}
-			}),
-			LuaPort("Host", "host.lua", {
+			})),
+			WithTranslation(LuaPort("Host", "host.lua", {
 				{"Bridge", HostPort}
-			})
+			}))
 		},
 		{
 			Connector("Source", {Connection("EdgeSource", "Edge")}),

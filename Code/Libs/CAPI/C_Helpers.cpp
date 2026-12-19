@@ -391,9 +391,11 @@ extern "C" void odc_PublishEvent(void* inst, const struct C_EventInfo* cevt,
 	{
 		// Wrap the C function pointer + handle into a SharedStatusCallback_t
 		auto sharedCb = std::make_shared<odc::SharedStatusCallback_t::element_type>(
-			[callback, handle](odc::CommandStatus s)
+			[callback, handle, strand = port->GetStrand(), weak_tracker = std::weak_ptr<void>(port->GetHandlerTracker())](odc::CommandStatus s)
 			{
-				callback(static_cast<uint8_t>(s), handle);
+				//like everything else that's called into the library: in order, on the port's strand (and not once the port is going)
+				if(auto tracker = weak_tracker.lock())
+					strand->post([callback, handle, s, tracker]() { callback(static_cast<uint8_t>(s), handle); });
 			});
 		port->PublicPublishEvent(event, sharedCb);
 	}
@@ -831,31 +833,13 @@ bool CAPIVersionCompatible(const std::string& lib_version)
 /* ------------------------------------------------------------------ */
 /*  Translation                                                       */
 /* ------------------------------------------------------------------ */
-namespace
-{
-//What the callbacks share with the engine: a callback isn't called once the engine is being destroyed
-struct TranslationCallbackState
-{
-	std::shared_mutex Mutex;
-	bool Closed = false;
-	C_TranslationCallbacks Callbacks{};
-};
-}
-
-struct C_TranslationEngine
-{
-	std::shared_ptr<TranslationCallbackState> pState;
-	std::unique_ptr<odc::TranslationEngine> pEngine;
-	std::vector<std::string> Channels;
-};
-
 static std::string& TranslationLastError()
 {
 	thread_local std::string last_error;
 	return last_error;
 }
 
-static C_DynamicValue DynamicToC(const std::pair<std::string,odc::Value>& d, std::vector<std::string>& strings)
+C_DynamicValue DynamicToC(const std::pair<std::string,odc::Value>& d, std::vector<std::string>& strings)
 {
 	C_DynamicValue out{};
 	out.name = d.first.c_str();
@@ -897,120 +881,24 @@ static C_DynamicValue DynamicToC(const std::pair<std::string,odc::Value>& d, std
 	return out;
 }
 
-extern "C" C_TranslationEngine* odc_TranslationCreate(const char* config_json, uint8_t direction, const struct C_TranslationCallbacks* callbacks)
+//The port's engine. Sets the last error and returns null if there isn't one.
+static odc::PortTranslation* TranslationOf(void* inst)
 {
-	try
-	{
-		if(!config_json)
-			throw std::invalid_argument("config_json is null");
-		if(direction < C_TranslationDirection_Forward || direction > C_TranslationDirection_Both)
-			throw std::invalid_argument("Invalid translation direction");
-		if(!callbacks)
-			throw std::invalid_argument("callbacks is null");
-
-		Json::Value root;
-		Json::CharReaderBuilder builder;
-		std::string errs;
-		std::istringstream ss(config_json);
-		if(!Json::parseFromStream(builder, ss, &root, &errs) || !root.isObject())
-			throw std::invalid_argument("config_json isn't a JSON object: "+errs);
-
-		auto pHandle = std::make_unique<C_TranslationEngine>();
-		pHandle->pState = std::make_shared<TranslationCallbackState>();
-		pHandle->pState->Callbacks = *callbacks;
-		pHandle->pEngine = odc::TranslationEngine::CreateFromConfig(root, static_cast<odc::TranslationEngine::Direction>(direction));
-		for(const auto& ch : pHandle->pEngine->Channels())
-			pHandle->Channels.push_back(ch);
-
-		//the callbacks hold the state, not the engine, so they're safe while it's being destroyed
-		std::weak_ptr<TranslationCallbackState> weak_state = pHandle->pState;
-		pHandle->pEngine->SetOutputs(
-			[weak_state](odc::TranslationEngine::Message&& msg)
-			{
-				auto state = weak_state.lock();
-				if(!state)
-					return;
-				std::shared_lock lock(state->Mutex);
-				if(state->Closed || !state->Callbacks.message)
-					return;
-				C_TranslationMessage out{};
-				out.channel = msg.Channel.c_str();
-				out.key = msg.Key.data();
-				out.key_size = msg.Key.size();
-				out.value = msg.Value.data();
-				out.value_size = msg.Value.size();
-				out.variant = msg.Variant.c_str();
-				out.cookie = msg.Cookie.get();
-				state->Callbacks.message(state->Callbacks.user, &out);
-			},
-			[weak_state](odc::EventsOut&& events)
-			{
-				auto state = weak_state.lock();
-				if(!state)
-					return;
-				std::shared_lock lock(state->Mutex);
-				if(state->Closed || !state->Callbacks.events)
-					return;
-				std::vector<C_EventInfo> cevents(events.Items.size());
-				for(size_t i = 0; i < events.Items.size(); ++i)
-					EventToC(*events.Items[i].Event, cevents[i]);
-				std::vector<std::string> strings;
-				strings.reserve(events.Envelope.size());
-				std::vector<C_DynamicValue> dynamic;
-				for(const auto& d : events.Envelope)
-					dynamic.push_back(DynamicToC(d, strings));
-				C_TranslationEvents out{};
-				std::vector<C_StatusCallback*> status_callbacks;
-				if(std::any_of(events.Items.begin(), events.Items.end(), [](const auto& i){ return bool(i.OnStatus); }))
-				{
-					for(const auto& item : events.Items)
-						status_callbacks.push_back(item.OnStatus ? new C_StatusCallback(std::make_shared<std::function<void (odc::CommandStatus)>>(item.OnStatus)) : nullptr);
-					out.status_callbacks = status_callbacks.data();
-				}
-				out.cookie = events.Cookie.get();
-				out.event_count = cevents.size();
-				out.events = cevents.data();
-				out.dynamic_count = dynamic.size();
-				out.dynamic = dynamic.data();
-				state->Callbacks.events(state->Callbacks.user, &out);
-			},
-			[weak_state](const std::string& err)
-			{
-				auto state = weak_state.lock();
-				if(!state)
-					return;
-				std::shared_lock lock(state->Mutex);
-				if(!state->Closed && state->Callbacks.error)
-					state->Callbacks.error(state->Callbacks.user, err.c_str());
-			});
-		return pHandle.release();
-	}
-	catch(const std::exception& e)
-	{
-		TranslationLastError() = e.what();
-		return nullptr;
-	}
+	auto port = odc::C_Instance::Find<odc::C_Port>(inst);
+	auto pTranslation = port ? port->Translation() : nullptr;
+	if(!pTranslation)
+		TranslationLastError() = "The port has no translation";
+	return pTranslation;
 }
 
-extern "C" void odc_TranslationDestroy(C_TranslationEngine* engine)
+extern "C" int odc_TranslationIsMapped(void* inst, const struct C_EventInfo* event, const char* sender_name)
 {
-	if(!engine)
-		return;
-	//wait for a callback that's running, and stop any more
-	{
-		std::unique_lock lock(engine->pState->Mutex);
-		engine->pState->Closed = true;
-	}
-	delete engine;
-}
-
-extern "C" int odc_TranslationIsMapped(C_TranslationEngine* engine, const struct C_EventInfo* event, const char* sender_name)
-{
-	if(!engine || !event)
+	auto pTranslation = TranslationOf(inst);
+	if(!pTranslation || !event)
 		return 0;
 	try
 	{
-		return engine->pEngine->IsMapped(EventFromC(event), sender_name ? sender_name : "") ? 1 : 0;
+		return pTranslation->IsMapped(EventFromC(event), sender_name ? sender_name : "") ? 1 : 0;
 	}
 	catch(const std::exception& e)
 	{
@@ -1019,10 +907,13 @@ extern "C" int odc_TranslationIsMapped(C_TranslationEngine* engine, const struct
 	}
 }
 
-extern "C" int odc_TranslationSerialise(C_TranslationEngine* engine, const struct C_EventInfo* event, const char* sender_name,
+extern "C" int odc_TranslationSerialise(void* inst, const struct C_EventInfo* event, const char* sender_name,
 	const struct C_DynamicValue* dynamic, size_t dynamic_count, const char* variant, void* cookie)
 {
-	if(!engine || !event || (!dynamic && dynamic_count))
+	auto pTranslation = TranslationOf(inst);
+	if(!pTranslation)
+		return 1;
+	if(!event || (!dynamic && dynamic_count))
 	{
 		TranslationLastError() = "Null argument";
 		return 1;
@@ -1047,7 +938,7 @@ extern "C" int odc_TranslationSerialise(C_TranslationEngine* engine, const struc
 		}
 		//the cookie isn't ours to free
 		std::shared_ptr<void> pCookie(cookie, [](void*){});
-		engine->pEngine->Feed(EventFromC(event), sender_name ? sender_name : "", dyn, variant ? variant : "", cookie ? pCookie : nullptr);
+		pTranslation->Feed(EventFromC(event), sender_name ? sender_name : "", dyn, variant ? variant : "", cookie ? pCookie : nullptr);
 		return 0;
 	}
 	catch(const std::exception& e)
@@ -1057,10 +948,13 @@ extern "C" int odc_TranslationSerialise(C_TranslationEngine* engine, const struc
 	}
 }
 
-extern "C" int odc_TranslationDeserialise(C_TranslationEngine* engine, const char* channel,
+extern "C" int odc_TranslationDeserialise(void* inst, const char* channel,
 	const uint8_t* key, size_t key_size, const uint8_t* value, size_t value_size, const char* variant, void* cookie)
 {
-	if(!engine || (!value && value_size) || (!key && key_size))
+	auto pTranslation = TranslationOf(inst);
+	if(!pTranslation)
+		return C_TranslationResult_NoMatch;
+	if((!value && value_size) || (!key && key_size))
 	{
 		TranslationLastError() = "Null argument";
 		return C_TranslationResult_NoMatch;
@@ -1069,7 +963,7 @@ extern "C" int odc_TranslationDeserialise(C_TranslationEngine* engine, const cha
 	{
 		//the cookie isn't ours to free
 		std::shared_ptr<void> pCookie(cookie, [](void*){});
-		if(!engine->pEngine->FeedPayload(channel ? channel : "", key, key_size, value, value_size, variant ? variant : "", cookie ? pCookie : nullptr))
+		if(!pTranslation->FeedPayload(channel ? channel : "", key, key_size, value, value_size, variant ? variant : "", cookie ? pCookie : nullptr))
 		{
 			TranslationLastError() = "No deserialiser for the channel and key";
 			return C_TranslationResult_NoMatch;
@@ -1083,55 +977,24 @@ extern "C" int odc_TranslationDeserialise(C_TranslationEngine* engine, const cha
 	}
 }
 
-extern "C" void odc_TranslationFlush(C_TranslationEngine* engine)
+extern "C" void odc_TranslationFlush(void* inst)
 {
-	if(!engine)
-		return;
-	try
-	{
-		engine->pEngine->Flush();
-	}
-	catch(const std::exception& e)
-	{
-		TranslationLastError() = e.what();
-	}
+	if(auto pTranslation = TranslationOf(inst))
+		pTranslation->Flush();
 }
 
-extern "C" void odc_TranslationDrain(C_TranslationEngine* engine, void (*done)(void*), void* user)
+extern "C" size_t odc_TranslationChannelCount(void* inst)
 {
-	if(!engine || !done)
-		return;
-	//like the callbacks: not called once the engine is being destroyed
-	//(done is called with the lock held, so that it can't be called after translation_destroy(): so it can't destroy the engine itself)
-	std::weak_ptr<TranslationCallbackState> weak_state = engine->pState;
-	try
-	{
-		engine->pEngine->Drain([weak_state, done, user](bool)
-			{
-				auto state = weak_state.lock();
-				if(!state)
-					return;
-				std::shared_lock lock(state->Mutex);
-				if(!state->Closed)
-					done(user);
-			});
-	}
-	catch(const std::exception& e)
-	{
-		TranslationLastError() = e.what();
-	}
+	auto pTranslation = TranslationOf(inst);
+	return pTranslation ? pTranslation->Channels().size() : 0;
 }
 
-extern "C" size_t odc_TranslationChannelCount(C_TranslationEngine* engine)
+extern "C" const char* odc_TranslationChannel(void* inst, size_t index)
 {
-	return engine ? engine->Channels.size() : 0;
-}
-
-extern "C" const char* odc_TranslationChannel(C_TranslationEngine* engine, size_t index)
-{
-	if(!engine || index >= engine->Channels.size())
+	auto pTranslation = TranslationOf(inst);
+	if(!pTranslation || index >= pTranslation->Channels().size())
 		return nullptr;
-	return engine->Channels[index].c_str();
+	return std::next(pTranslation->Channels().begin(), index)->c_str();
 }
 
 extern "C" const char* odc_TranslationLastError(void)
@@ -1176,13 +1039,10 @@ C_ODC_HostAPI g_host_api = {
 	odc_ConnectStateToString,
 	odc_QualityFlagsToString,
 	//translation
-	odc_TranslationCreate,
-	odc_TranslationDestroy,
 	odc_TranslationIsMapped,
 	odc_TranslationSerialise,
 	odc_TranslationDeserialise,
 	odc_TranslationFlush,
-	odc_TranslationDrain,
 	odc_TranslationChannelCount,
 	odc_TranslationChannel,
 	odc_TranslationLastError

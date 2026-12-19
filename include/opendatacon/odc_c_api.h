@@ -48,7 +48,8 @@ extern "C" {
  *      - Transform event callback pattern changed to match port event status callbacks
  *      - More consistent C_<Enum>_<Value> names.
  *      - The datetime functions take C_DateTimeOptions instead of a format string.
- *      - The translation functions have callbacks, to match the core (de)serialiser changes
+ *      - A port can translate: the host builds the engine from the port's config, and the port gets the results in
+ *        odc_port_serialised() and odc_port_deserialised(). Every call into a port or transform runs on its strand.
  *
  */
 #define ODC_C_API_VERSION "2.0"
@@ -301,24 +302,14 @@ typedef int64_t (*C_RepeatingCallbackFunc_t)(void* handle);
 
 /* ------------------------------------------------------------------- */
 /*  Translation: (de)serialisation of events to/from keyed messages    */
-/*  (the results go to callbacks)                                      */
+/*  (a port's results go to its odc_port_serialised() and              */
+/*  odc_port_deserialised())                                           */
 /* ------------------------------------------------------------------- */
-
-/* Opaque translation engine. Created by translation_create(). */
-typedef struct C_TranslationEngine C_TranslationEngine;
-
-/* Which direction(s) an engine is built for (translation_create direction argument) */
-enum C_TranslationDirection
-{
-	C_TranslationDirection_Forward = 1, /* events -> messages (producing) */
-	C_TranslationDirection_Reverse = 2, /* messages -> events (consuming) */
-	C_TranslationDirection_Both    = 3
-};
 
 /* translation_deserialise() results */
 enum C_TranslationResult
 {
-	C_TranslationResult_Ok      = 0, /* the events (or an error) go to the callbacks */
+	C_TranslationResult_Ok      = 0, /* the events (or an error) go to odc_port_deserialised() (or odc_port_translation_error()) */
 	C_TranslationResult_NoMatch = 1  /* no deserialiser for the channel/key */
 };
 
@@ -346,7 +337,7 @@ struct C_DynamicValue
 	} value;
 };
 
-/* A message that a serialiser made. Everything in it is only good for the call to the callback. */
+/* A message that a serialiser made. Everything in it is only good for the call to odc_port_serialised(). */
 struct C_TranslationMessage
 {
 	const char* channel; /* eg. topic. NUL terminated */
@@ -359,7 +350,7 @@ struct C_TranslationMessage
 	void* cookie;
 };
 
-/* The events from a message. Only good for the call to the callback. */
+/* The events from a message. Only good for the call to odc_port_deserialised(). */
 struct C_TranslationEvents
 {
 	/* the cookie that was given to translation_deserialise() for the message these are from (NULL if they came later, from a script, say) */
@@ -374,18 +365,6 @@ struct C_TranslationEvents
 	   status callbacks, one for each event (NULL for an event whose result isn't wanted). Like the cb of odc_port_event(): a non-NULL one MUST be
 	   invoked exactly once via invoke_status_callback(), any time, from any thread. The array is only good for the call: copy the pointers. */
 	C_StatusCallback* const* status_callbacks;
-};
-
-/* Where the results of an engine go. They can be called at any time, from any thread, and at the same time:
-   a script can emit when a timer fires. translation_destroy() makes sure that none is called after it returns
-   (so don't call it from a callback). Any of the callbacks can be NULL if the engine's direction doesn't need it. */
-struct C_TranslationCallbacks
-{
-	void* user;
-	void (*message)(void* user, const struct C_TranslationMessage* message);
-	void (*events)(void* user, const struct C_TranslationEvents* events);
-	/* an input failed: its message couldn't be read, or its event couldn't be written */
-	void (*error)(void* user, const char* error);
 };
 
 enum C_DateTimeFormatStyle
@@ -513,57 +492,41 @@ struct C_ODC_HostAPI
 	int (*quality_flags_to_string)(uint16_t flags, char* buf, size_t buflen);
 
 	/* ---- Translation ----
-	   An engine maps events to/from messages with a channel, key and value. It holds the
-	   point map, and builds the codecs (Template, JSON, CBOR, Protobuf, and Lua when the LuaCodecs plugin is loaded).
-	   The results go to the callbacks that the engine is created with. */
+	   A port whose config has a "PointTranslationMap" or "DefaultPayloadCodec" has an engine. Its
+	   options are the KafkaPort's (KeyClashDetection, OctetStringFormat, DateTimeOptions, PointTranslationSource, etc.), and a point map entry can have a "Channel". The host builds it before odc_port_build(), and drains and destroys it. It holds the point map and the codecs (Template, JSON,
+	   CBOR, Protobuf, and Lua when the LuaCodecs plugin is loaded). The direction comes from the exports that the port has:
+	   odc_port_serialised() for events to messages, odc_port_deserialised() for messages to events, or both.
+	   It's an error for a port to have an engine but neither. The functions are keyed by the port's inst, and fail if the port has no engine. */
 
-	/* Create an engine. config_json is a JSON object with the same translation options and
-	   "PointTranslationMap" as the KafkaPort (Codecs, DefaultPayloadCodec, DefaultKeyCodec,
-	   KeyClashDetection, OctetStringFormat, DateTimeOptions, PointTranslationSource, etc.), plus "DefaultChannel".
-	   A point map entry's channel is its "Channel" member.
-	   direction: a C_TranslationDirection.
-	   Returns NULL on error: see translation_last_error(). */
-	C_TranslationEngine* (*translation_create)(const char* config_json, uint8_t direction, const struct C_TranslationCallbacks* callbacks);
-
-	/* Destroy an engine created by translation_create(). No callback is called after it returns. */
-	void (*translation_destroy)(C_TranslationEngine* engine);
-
-	/* Returns non-zero if the event's point is in the engine's point map (forward engines). */
-	int (*translation_is_mapped)(C_TranslationEngine* engine,
+	/* Returns non-zero if the event's point is in the port's point map. */
+	int (*translation_is_mapped)(void* inst,
 		const struct C_EventInfo* event, const char* sender_name);
 
-	/* Serialise an event to a forward engine. 0..n messages go to the message callback, now or later.
+	/* Serialise an event. 0..n messages go to odc_port_serialised(), now or later.
 	   dynamic: values for <DYN:> placeholders (can be NULL). variant: which layout (NULL or "" for the base).
 	   cookie comes back in the messages from this event. Returns 0 if the event was taken, otherwise
 	   non-zero: see translation_last_error() */
-	int (*translation_serialise)(C_TranslationEngine* engine,
+	int (*translation_serialise)(void* inst,
 		const struct C_EventInfo* event, const char* sender_name,
 		const struct C_DynamicValue* dynamic, size_t dynamic_count,
 		const char* variant, void* cookie);
 
-	/* Deserialise a message with a reverse engine. The events go to the events callback (an error to the error callback),
-	   now or later. If the message holds more than one event, a key's point is ignored.
+	/* Deserialise a message. The events go to odc_port_deserialised() (an error to odc_port_translation_error()), now or later.
+	   If the message holds more than one event, a key's point is ignored.
 	   Returns a C_TranslationResult. */
-	int (*translation_deserialise)(C_TranslationEngine* engine,
+	int (*translation_deserialise)(void* inst,
 		const char* channel,
 		const uint8_t* key, size_t key_size,
 		const uint8_t* value, size_t value_size,
 		const char* variant, void* cookie);
 
 	/* Ask the codecs that hold events back to emit them */
-	void (*translation_flush)(C_TranslationEngine* engine);
+	void (*translation_flush)(void* inst);
 
-	/* Flush, then call done(user) once everything fed has been processed and its callbacks made. Stop feeding first: done waits for nothing to be pending, so
-	   input that keeps coming can postpone it indefinitely. done can be called from any thread, even
-	   before this returns. A port does this in Disable(), and destroys the engine once done has been called: translation_destroy() drops what hasn't
-	   been processed. Like the other callbacks, done can't call translation_destroy() itself: have it tell your own thread (a timer, say) to do it.
-	   Nothing is called after translation_destroy() returns, done included. */
-	void (*translation_drain)(C_TranslationEngine* engine, void (*done)(void* user), void* user);
-
-	/* The channels (eg. topics to subscribe to) the engine knows about: the default and any per-point.
+	/* The channels (eg. topics to subscribe to) the port's engine knows about: the default and any per-point.
 	   The strings are owned by the engine. */
-	size_t (*translation_channel_count)(C_TranslationEngine* engine);
-	const char* (*translation_channel)(C_TranslationEngine* engine, size_t index);
+	size_t (*translation_channel_count)(void* inst);
+	const char* (*translation_channel)(void* inst, size_t index);
 
 	/* A description of the error of the last translation call on the calling thread that failed (empty if it didn't). Never NULL. */
 	const char* (*translation_last_error)(void);
@@ -598,6 +561,19 @@ void odc_port_event(void* inst,
 	const struct C_EventInfo* event,
 	const char* sender,
 	C_StatusCallback* cb);
+
+/* A port with an engine MUST have odc_port_serialised() if it sends events as messages, and odc_port_deserialised() if it
+   reads messages as events. They're called on the port's strand, as are all calls into the port (so never inside the call that caused them). */
+
+/* A message that the engine made: send it. */
+void odc_port_serialised(void* inst, const struct C_TranslationMessage* message);
+
+/* The events of a message that was deserialised (or that a codec emitted): publish them with publish_event(). If events->status_callbacks isn't NULL,
+   pass each one's to the publish callback (or invoke it with the status). */
+void odc_port_deserialised(void* inst, const struct C_TranslationEvents* events);
+
+/* Optional. The engine failed to serialise an event or read a message. The host has logged it. */
+void odc_port_translation_error(void* inst, const char* error);
 
 /* Optional: JSON strings (allocated by the library with malloc or strdup), that the host releases with odc_port_free_string() */
 const char* odc_port_stats_json(void* inst);

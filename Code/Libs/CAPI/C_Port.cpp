@@ -64,7 +64,8 @@ C_Port::C_Port(const std::string& aType, const std::string& aName,
 	p_build(nullptr), p_enable(nullptr), p_disable(nullptr),
 	p_event(nullptr),
 	p_stats_json(nullptr), p_state_json(nullptr),
-	p_status_json(nullptr), p_free_str(nullptr)
+	p_status_json(nullptr), p_free_str(nullptr),
+	p_serialised(nullptr), p_deserialised(nullptr), p_translation_error(nullptr)
 {
 	// Resolve required symbols — types derived from odc_c_api.h via decltype
 	p_create  = reinterpret_cast<decltype(p_create)>(LoadSymbol(lib_handle, "odc_port_create"));
@@ -79,6 +80,9 @@ C_Port::C_Port(const std::string& aType, const std::string& aName,
 	p_state_json  = reinterpret_cast<decltype(p_state_json)>(LoadSymbol(lib_handle, "odc_port_state_json"));
 	p_status_json = reinterpret_cast<decltype(p_status_json)>(LoadSymbol(lib_handle, "odc_port_status_json"));
 	p_free_str    = reinterpret_cast<decltype(p_free_str)>(LoadSymbol(lib_handle, "odc_port_free_string"));
+	p_serialised  = reinterpret_cast<decltype(p_serialised)>(LoadSymbol(lib_handle, "odc_port_serialised"));
+	p_deserialised = reinterpret_cast<decltype(p_deserialised)>(LoadSymbol(lib_handle, "odc_port_deserialised"));
+	p_translation_error = reinterpret_cast<decltype(p_translation_error)>(LoadSymbol(lib_handle, "odc_port_translation_error"));
 
 	if(!p_create || !p_destroy || !p_build || !p_enable || !p_disable || !p_event)
 	{
@@ -94,25 +98,113 @@ C_Port::C_Port(const std::string& aType, const std::string& aName,
 
 C_Port::~C_Port()
 {
+	//no more calls into the library
+	if(pTranslation)
+		pTranslation->Close();
 	Destroy();
 }
 
 void C_Port::Enable_()
 {
+	//(an enable waits for the disable that's in progress)
+	if(disabling)
+	{
+		enable_pending = true;
+		return;
+	}
 	if(p_enable)
 		p_enable(GetCInst());
 }
 
 void C_Port::Disable_()
 {
-	if(p_disable)
+	enable_pending = false;
+	if(disabling)
+		return;
+	if(!pTranslation)
+	{
 		p_disable(GetCInst());
+		return;
+	}
+	//what's been given to the engine is serialised, and its outputs are made, before the library is told
+	disabling = true;
+	pTranslation->Drain([this,h{handler_tracker}](bool)
+		{
+			pSyncStrand->post([this,h]()
+				{
+					disabling = false;
+					p_disable(GetCInst());
+					if(std::exchange(enable_pending,false))
+						p_enable(GetCInst());
+				});
+		});
 }
 
 void C_Port::Build()
 {
+	PortTranslation::Outputs outputs;
+	if(p_serialised)
+		outputs.Messages = [this](TranslationEngine::Message&& msg) { Serialised_(std::move(msg)); }
+	;
+	if(p_deserialised)
+		outputs.Events = [this](EventsOut&& events) { Deserialised_(std::move(events)); }
+	;
+	outputs.Errors = [this](const std::string& err)
+			     {
+				     Log(C_LogLevel_Error, "Translation: "+err);
+				     if(p_translation_error)
+					     p_translation_error(GetCInst(), err.c_str());
+			     };
+	//the channels are known when the library builds
+	try
+	{
+		pTranslation = PortTranslation::Create(configJSON, std::move(outputs), GetStrand(), GetHandlerTracker());
+	}
+	catch(const std::exception& e)
+	{
+		Log(C_LogLevel_Error, std::string("Failed to build the translation: ")+e.what());
+		throw;
+	}
 	if(p_build)
 		p_build(GetCInst());
+}
+
+void C_Port::Serialised_(TranslationEngine::Message&& msg)
+{
+	C_TranslationMessage out{};
+	out.channel = msg.Channel.c_str();
+	out.key = msg.Key.data();
+	out.key_size = msg.Key.size();
+	out.value = msg.Value.data();
+	out.value_size = msg.Value.size();
+	out.variant = msg.Variant.c_str();
+	out.cookie = msg.Cookie.get();
+	p_serialised(GetCInst(), &out);
+}
+
+void C_Port::Deserialised_(EventsOut&& events)
+{
+	std::vector<C_EventInfo> cevents(events.Items.size());
+	for(size_t i = 0; i < events.Items.size(); ++i)
+		EventToC(*events.Items[i].Event, cevents[i]);
+	std::vector<std::string> strings;
+	strings.reserve(events.Envelope.size());
+	std::vector<C_DynamicValue> dynamic;
+	for(const auto& d : events.Envelope)
+		dynamic.push_back(DynamicToC(d, strings));
+	//the library owns the status callbacks it's given
+	std::vector<C_StatusCallback*> status_callbacks;
+	if(std::any_of(events.Items.begin(), events.Items.end(), [](const auto& i) { return bool(i.OnStatus); }))
+		for(const auto& item : events.Items)
+			status_callbacks.push_back(item.OnStatus ? new C_StatusCallback(std::make_shared<std::function<void (CommandStatus)>>(item.OnStatus)) : nullptr);
+	C_TranslationEvents out{};
+	out.cookie = events.Cookie.get();
+	out.event_count = cevents.size();
+	out.events = cevents.data();
+	out.dynamic_count = dynamic.size();
+	out.dynamic = dynamic.data();
+	out.status_callbacks = status_callbacks.empty() ? nullptr : status_callbacks.data();
+	p_deserialised(GetCInst(), &out);
 }
 
 void C_Port::ProcessElements(const Json::Value& JSONRoot)
@@ -137,7 +229,7 @@ void C_Port::ProcessElements(const Json::Value& JSONRoot)
 void C_Port::Event_(std::shared_ptr<const EventInfo> event, const std::string& SenderName,
 	SharedStatusCallback_t pStatusCallback)
 {
-	if(!p_event)
+	if(!p_event || disabling)
 	{
 		if(pStatusCallback)
 			(*pStatusCallback)(CommandStatus::UNDEFINED);

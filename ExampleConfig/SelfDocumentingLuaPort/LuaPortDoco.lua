@@ -249,37 +249,33 @@ function do_example_stuff()
 end
 
 -- Event translation (see Code/Libs/ODC/TranslationConfig.md for the config, and Code/Libs/LuaWrappers/README.md)
+-- A message that the engine made from an event (odc.Serialise()). A port that has these (and the config) gets an engine.
+function Serialised(msg)
+  odc.log.info("Translation message on "..msg.channel..": "..msg.value);
+  -- and back again; the cookie comes back with the events
+  local ok, err = odc.Deserialise(msg.channel, msg.key, msg.value, nil, "my cookie");
+  if not ok then odc.log.error("Deserialise: "..tostring(err)) end
+end
+
+-- The events that were read from a message (odc.Deserialise()): publish them with odc.PublishEvent(), if you want
+function Deserialised(events, dynamic, cookie)
+  odc.log.info("Translation events: "..#events.." ("..tostring(cookie)..")");
+end
+
+-- Optional: an input failed. (It's logged anyway.)
+function TranslationError(err)
+  odc.log.error("Translation: "..err)
+end
+
 function translation_example()
   local AnEvent = { EventType = odc.EventType.Analog, Index = 3, Payload = 230.5 };
   -- one-off formatting of an event with a template, or a CBOR layout (given as JSON text)
   odc.log.info("FillTemplate: "..odc.FillTemplate("<EVENTTYPE> <INDEX> = <PAYLOAD>", AnEvent));
   odc.log.info("CBOREncode: "..odc.String2Hex(odc.CBOREncode('["<INDEX>", "<PAYLOAD>"]', AnEvent)));
 
-  -- a whole translation engine, like a KafkaPort's: the config is a table (or JSON text) with the same options
-  -- results come to the callbacks later (never from inside the call), on this script's strand
-  local Engine = odc.Translation{
-    config = {
-      Codecs = { csv = { Type = "Template", Template = "<EVENTTYPE>,<INDEX>,<PAYLOAD>" } },
-      DefaultPayloadCodec = "csv",
-      DefaultChannel = "readings",
-      -- no point map, and no key: DYNAMIC lets a message be read by what's in it
-      KeyClashDetection = "DYNAMIC"
-    },
-    on_message = function(t, msg)
-      odc.log.info("Translation message on "..msg.channel..": "..msg.value);
-      -- and back again; the cookie comes back with the events
-      local ok, err = t:deserialise(msg.channel, msg.key, msg.value, nil, "my cookie");
-      if not ok then odc.log.error("deserialise: "..tostring(err)) end
-    end,
-    on_events = function(t, events, dynamic, cookie)
-      odc.log.info("Translation events: "..#events.." ("..tostring(cookie)..")");
-      -- what was fed has been processed: close it. (A port drains its engines in Disable(), and closes them when that's done:
-      -- nothing is closed for the script.)
-      t:drain(function(t) t:close() end);
-    end,
-    on_error = function(t, err) odc.log.error("Translation: "..err) end
-  };
-  Engine:serialise(AnEvent);
+  -- the port's translation engine, like a KafkaPort's: it's made from the port's config (see "Codecs" and "DefaultChannel" in opendatacon.conf),
+  -- and results come to Serialised() and Deserialised() later (never from inside the call), on this script's strand
+  assert(odc.Serialise(AnEvent));
 
   -- the lua-protobuf modules: pb (descriptors, encode, decode), pb.io, pb.conv, pb.slice, pb.buffer and protoc (parses .proto text)
   local pb, protoc = require "pb", require "protoc";

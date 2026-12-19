@@ -40,16 +40,16 @@
     * Ports finish translating and sending what they have before they're disabled
   * Lua
     * **Breaking: the functions of a Lua codec have new names, and give their results to the output.** `serialise(context, done)`, `serialise_batch(items, envelope, variant, done)`, `serialise_key(context)` and `deserialise(payload, key, variant, done)`, with `odc.emit_message{...}` and `odc.emit_events{...}`. See the guide's Lua section, with a conversion example
-    * An event that a Lua codec publishes can have an `on_status` function, called with the result (of a command, say); a script that has both `deserialise` and `serialise` is one codec, and a KafkaConsumer gives it the events that it's given (so a script can wait for an outstation's feedback). The C API and `odc.Translation` give a status callback for each event, as for a published event. `ExampleConfig/Kafka-DOE-DNP3` does the whole IEEE 1815.2 sequence that way
+    * An event that a Lua codec publishes can have an `on_status` function, called with the result (of a command, say); a script that has both `deserialise` and `serialise` is one codec, and a KafkaConsumer gives it the events that it's given (so a script can wait for an outstation's feedback). The C API and a LuaPort give a status callback for each event, as for a published event. `ExampleConfig/Kafka-DOE-DNP3` does the whole IEEE 1815.2 sequence that way
     * A Lua codec reads its codec `Params` from `odc.params`, so one script referenced with different `Params` is separate instances, each with its own state
-    * `odc.Translation`: the translation engine for any Lua script (so a LuaPort can speak any protocol the codecs describe)
+    * A LuaPort can translate (so it can speak any protocol the codecs describe): if its config has `Codecs`, `DefaultChannel`, `PointTranslationMap` and so on it has an engine, and the script defines `Serialised()` and `Deserialised()` for the results, and calls `odc.Serialise()` and `odc.Deserialise()`. It's drained before `Disable()`
     * The lua-protobuf modules (`pb`, `pb.io`, `protoc`, ...) are available to every script by `require`
     * A LuaPort reports `Enabled()` correctly
   * C API 2.0. **Breaking: 1.x libraries don't load.**
     * A module is a port or a transform: `odc_port_*` and `odc_transform_*`. **C plugins (`odc_plugin_*`, user interfaces) are removed**: they could only log. Every `create` is `(type, name, config_json)` with the resolved config, and returns a unique instance (not `NULL`)
     * Logging, config and timers work for transforms too (they could only log). A transform passes an event with a callback handle that it invokes exactly once, as a port responds with a status callback (so it can pass an event later)
     * Enumerators are `C_<Enum>_<Value>` (eg. `C_LogLevel_Info`), an enumerated value has the type of its C++ enum
-    * Access to the new translation API
+    * A port can translate, the way a LuaPort does: the host builds the engine from the port's config, and the port gets `odc_port_serialised()` and `odc_port_deserialised()` (and `translation_serialise()` and the like to feed it). Every call into a port or transform is made on its strand
     * Datetime functions take `C_DateTimeOptions`.
     * A C API port reports `Enabled()` correctly
   * A port's `ConfOverrides` can have an `Inherits` list

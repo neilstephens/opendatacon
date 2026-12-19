@@ -30,7 +30,7 @@
 #include <kafka/Properties.h>
 #include <opendatacon/IOTypes.h>
 #include <opendatacon/DataPortConf.h>
-#include <opendatacon/TranslationEngine.h>
+#include <opendatacon/PortTranslation.h>
 #include <string>
 #include <cstddef>
 
@@ -63,7 +63,7 @@ public:
 	//	then accessed by multiple threads in Event, so it needs to be const
 	std::unique_ptr<const odc::PointTranslationMap> pPointMap = nullptr;
 	//Built from Translation and pPointMap at Build time. Feeding it is thread safe.
-	std::unique_ptr<odc::TranslationEngine> pEngine = nullptr;
+	std::unique_ptr<odc::PortTranslation> pEngine = nullptr;
 
 	//Producer
 	bool BlockUnknownPoints = false;

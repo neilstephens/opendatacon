@@ -108,6 +108,9 @@ public:
 	//	(whose entries may have a "Channel"). It's what the C and Lua APIs use.
 	//	Throws TranslationError on configuration errors
 	static std::unique_ptr<TranslationEngine> CreateFromConfig(const Json::Value& root, Direction direction);
+	//Whether a JSON object defines translation: it has a PointTranslationMap or DefaultPayloadCodec (points can only have codecs by one of them)
+	//	(The other members of CreateFromConfig() are options, and a port can have them without translating.)
+	static bool HasConfig(const Json::Value& root);
 	~TranslationEngine();
 
 	struct Message

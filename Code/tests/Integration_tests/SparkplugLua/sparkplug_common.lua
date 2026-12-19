@@ -21,7 +21,7 @@
 --
 --  Author: Neil Stephens
 
--- What the stand-in edge node, host and broker share: the points, the engine config, and the wire format between them and the bridge.
+-- What the stand-in edge node, host and broker share: the points, and the wire format between them and the bridge.
 -- A frame is a kind byte, a topic and a payload, the topic and payload with a 4 byte length. Kinds: C (connect, with the will's topic and payload),
 -- S (subscribe to a topic: an exact one, or a prefix ending in #), P (publish), D (a clean disconnect, which discards the will).
 local M = {}
@@ -38,21 +38,6 @@ M.Points = {
 
 function M.Topic(kind)
 	return "spBv1.0/"..M.Group.."/"..kind.."/"..M.Node
-end
-
--- The translation config of the builtin Sparkplug B codecs. Dynamic key clash detection so that a message is read by its alias (or name), not by its topic.
-function M.EngineConfig()
-	local ptm = {}
-	for _, p in ipairs(M.Points) do
-		ptm[p.Type] = ptm[p.Type] or {}
-		table.insert(ptm[p.Type], { Index = p.Index, Device = M.Device, Name = p.Name, Alias = p.Alias, DataType = p.DataType, DataTypeId = p.DataTypeId })
-	end
-	return {
-		KeyClashDetection = "DYNAMIC",
-		DefaultPayloadCodec = "builtin:sparkplug_b",
-		DefaultKeyCodec = { Codec = "builtin:sparkplug_b-topic", Params = { Group = M.Group, Node = M.Node } },
-		PointTranslationMap = ptm,
-	}
 end
 
 function M.PointKey(e)

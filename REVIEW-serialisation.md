@@ -181,9 +181,9 @@ Left:
   - the C API section described standalone `odc_*` helpers that don't exist; now it describes the `C_ODC_HostAPI` table, including translation;
   - non-topological modules (UIs, translation, log sinks) load from `Plugins`, by their entry points (replaces `TranslationLibraries` and libODC loading LuaWrappers);
   - the datetime defaults sentence corrected;
-  - the C API section follows the 2.0 re-think (`odc_<kind>_<verb>`, uniform `create(type, name, config_json)`, a transform pass callback handle, C plugins removed, `C_<Enum>_<Value>`).
+  - the C API section follows the 2.0 re-think (`odc_<kind>_<verb>`, uniform `create(type, name, config_json)`, a transform pass callback handle, C plugins removed, port-owned translation (`PortTranslation`, also in the LuaPort and KafkaPorts; `odc.Translation` is gone), `C_<Enum>_<Value>`).
 - **Lua:**
-  - `LuaPortDoco.lua` has a translation section (`FillTemplate`, `CBOREncode`, `odc.Translation`, `pb`/`protoc`), checked by running it;
+  - `LuaPortDoco.lua` has a translation section (`FillTemplate`, `CBOREncode`, the port's translation, `pb`/`protoc`), checked by running it;
   - the LuaWrappers README and `Translation.h` corrected.
 - **Examples:**
   - every example config that uses translation loads with no errors other than the missing broker: `Sim-Kafka-JSON`, the three `Kafka-Route-By-Id`, `Kafka-Template-PointFields`, `EverythingInOne` and `SelfDocumentingLuaPort`;

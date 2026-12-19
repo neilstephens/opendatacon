@@ -21,8 +21,8 @@
 --
 --  Author: Neil Stephens
 
--- A Sparkplug B host application, as the MQTT port's Sparkplug mode would be, but over a TCP connection to the bridge. All it uses of ODC are odc.Translation
--- (the builtin Sparkplug B codecs, read with the variant of the topic) and the events of the port. Configuration: Bridge (the TCP port).
+-- A Sparkplug B host application, as the MQTT port's Sparkplug mode would be, but over a TCP connection to the bridge. All it uses of ODC are the port's translation
+-- (the builtin Sparkplug B codecs, read with the variant of the topic) and the events of the port. Configuration: Bridge (the TCP port), and the translation.
 --
 -- The session: connect (with the will: STATE OFFLINE), subscribe to the group's messages, and say STATE ONLINE (retained). Then:
 --   NBIRTH: the node is online, and seq starts again. DBIRTH, DDATA: seq has to follow on; the events are published. A gap, or a message when the node isn't
@@ -37,7 +37,7 @@ local VARIANTS = { NBIRTH = "nbirth", NDEATH = "death", DBIRTH = "birth", DDATA 
 local node -- what is known of the node: state ("unknown", "online", "offline"), bdSeq, seq, rebirth_pending
 local values = {} -- the last event of each point
 local stopping = false
-local engine, sock, reader
+local sock, reader
 
 local function send(kind, topic, payload)
 	if sock and sock:is_open() then sock:write(C.Frame(kind, topic, payload)) end
@@ -47,7 +47,7 @@ local function request_rebirth(why)
 	if node.rebirth_pending then return end
 	node.rebirth_pending = true
 	C.Report("host_rebirth_request", why)
-	local ok, err = engine:serialise(C.NodeEvent(), "", { rebirth = true }, "ncmd", "ncmd")
+	local ok, err = odc.Serialise(C.NodeEvent(), "", { rebirth = true }, "ncmd", "ncmd")
 	if not ok then C.Report("host_error", err) end
 end
 
@@ -65,7 +65,8 @@ local function mark_stale()
 	end
 end
 
-local function on_events(_, events, dynamic, kind)
+-- The events of a message that was deserialised
+function Deserialised(events, dynamic, kind)
 	if kind == "nbirth" then
 		node.state, node.bdSeq, node.seq, node.rebirth_pending = "online", dynamic.bdSeq, dynamic.seq, false
 		C.Report("host_nbirth", "bdSeq="..dynamic.bdSeq..",seq="..dynamic.seq)
@@ -91,11 +92,12 @@ local function on_events(_, events, dynamic, kind)
 	end
 end
 
-local function on_message(_, m)
+-- A message that the engine made
+function Serialised(m)
 	send("P", m.key, m.value)
 end
 
-local function on_error(_, err)
+function TranslationError(err)
 	odc.log.error("Host: "..tostring(err))
 	C.Report("host_error", err)
 end
@@ -115,7 +117,7 @@ local function on_data(_, data)
 			local kind = f.topic:match("^spBv1%.0/[^/]+/([A-Z]+)/")
 			local variant = VARIANTS[kind]
 			if variant then
-				local ok, err = engine:deserialise("", f.topic, f.payload, variant, variant)
+				local ok, err = odc.Deserialise("", f.topic, f.payload, variant, variant)
 				if not ok then C.Report("host_error", tostring(err)) end
 			end
 		end
@@ -127,24 +129,19 @@ function Build() end
 function Enable()
 	stopping = false
 	node = { state = "unknown", rebirth_pending = false }
-	engine = assert(odc.Translation{ config = C.EngineConfig(), on_message = on_message, on_events = on_events, on_error = on_error })
 	sock = odc.TCPSocket{ host = "127.0.0.1", port = cfg.Bridge, auto_reopen = true, retry_ms = 100, on_open = on_open, on_data = on_data }
 	assert(sock:open())
 end
 
--- Say STATE OFFLINE (the broker discards the will of a clean disconnect) and close, when what's been fed is done
+-- Say STATE OFFLINE (the broker discards the will of a clean disconnect) and close. (What was fed is done: the port drains its translation first.)
 function Disable()
-	if not engine then return end
+	if not sock then return end
 	stopping = true
-	local e, s = engine, sock
-	e:drain(function()
-		s:write(C.Frame("P", C.StateTopic, "OFFLINE"))
-		s:write(C.Frame("D", "", ""))
-		s:close()
-		e:close()
-		engine, sock = nil, nil
-		C.Report("host_stopped")
-	end)
+	sock:write(C.Frame("P", C.StateTopic, "OFFLINE"))
+	sock:write(C.Frame("D", "", ""))
+	sock:close()
+	sock = nil
+	C.Report("host_stopped")
 end
 
 function Event(e, sender, cb)

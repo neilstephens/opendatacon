@@ -70,6 +70,12 @@ inline Json::Value GetConfigJSON()
 {
 	Json::Value json_conf;
 	json_conf["LuaFile"] = "LuaPortDoco.lua";
+	//the translation of the example config
+	json_conf["Codecs"]["csv"]["Type"] = "Template";
+	json_conf["Codecs"]["csv"]["Template"] = "<EVENTTYPE>,<INDEX>,<PAYLOAD>";
+	json_conf["DefaultPayloadCodec"] = "csv";
+	json_conf["DefaultChannel"] = "readings";
+	json_conf["KeyClashDetection"] = "DYNAMIC";
 	return json_conf;
 }
 

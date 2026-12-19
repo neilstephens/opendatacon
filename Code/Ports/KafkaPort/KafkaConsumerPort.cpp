@@ -26,7 +26,7 @@
 
 #include "KafkaConsumerPort.h"
 #include "KafkaPort.h"
-#include <opendatacon/TranslationEngine.h>
+#include <opendatacon/PortTranslation.h>
 #include "kafka/Types.h"
 #include <opendatacon/asio.h>
 #include <opendatacon/spdlog.h>
@@ -40,10 +40,23 @@ void KafkaConsumerPort::Build()
 	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
 
 	//resolve keys and build the deserialisers
+	//events (from any codec, at any time) are published as they come
+	auto weak_self = weak_from_this();
+	PortTranslation::Outputs outputs;
+	outputs.Events = [weak_self,this](EventsOut&& events)
+			     {
+				     if(auto self = weak_self.lock())
+					     PublishEvents(std::move(events));
+			     };
+	outputs.Errors = [weak_self,this](const std::string& err)
+			     {
+				     if(auto self = weak_self.lock())
+					     Log.Error("{}: Failed to translate a kafka record to events: {}", Name, err);
+			     };
 	try
 	{
 		static const PointTranslationMap empty_ptm;
-		pConf->pEngine = TranslationEngine::Create(pConf->Translation, pConf->pPointMap ? *pConf->pPointMap : empty_ptm, TranslationEngine::Direction::Reverse);
+		pConf->pEngine = PortTranslation::Create(pConf->Translation, pConf->pPointMap ? *pConf->pPointMap : empty_ptm, std::move(outputs));
 	}
 	catch(const std::exception& e)
 	{
@@ -66,20 +79,6 @@ void KafkaConsumerPort::Build()
 		Log.Error("{}: Consumer ports cannot share a KafkaClient.", Name);
 		pConf->ShareKafkaClient = false;
 	}
-
-	//events (from any codec, at any time) are published as they come
-	auto weak_self = weak_from_this();
-	pConf->pEngine->SetOutputs(nullptr,
-		[weak_self,this](EventsOut&& events)
-		{
-			if(auto self = weak_self.lock())
-				PublishEvents(std::move(events));
-		},
-		[weak_self,this](const std::string& err)
-		{
-			if(auto self = weak_self.lock())
-				Log.Error("{}: Failed to translate a kafka record to events: {}", Name, err);
-		});
 
 	//find all the topics we need to subscribe to
 	mTopics = pConf->pEngine->Channels();

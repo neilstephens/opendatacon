@@ -28,7 +28,7 @@
 #include "KafkaPort.h"
 #include "KafkaPortConf.h"
 #include "opendatacon/util.h"
-#include <opendatacon/TranslationEngine.h>
+#include <opendatacon/PortTranslation.h>
 #include <kafka/Types.h>
 #include <opendatacon/IOTypes.h>
 #include <opendatacon/asio.h>
@@ -43,30 +43,29 @@ void KafkaProducerPort::Build()
 	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
 
 	//resolve keys and build the serialisers
+	//(a translator, a Lua script say, can emit at any time)
+	auto weak_self = weak_from_this();
+	PortTranslation::Outputs outputs;
+	outputs.Messages = [weak_self,this](TranslationEngine::Message&& msg)
+				 {
+					 if(auto self = weak_self.lock())
+						 Send(std::move(msg));
+				 };
+	outputs.Errors = [weak_self,this](const std::string& err)
+			     {
+				     if(auto self = weak_self.lock())
+					     Log.Error("{}: Failed to serialise an event: {}", Name, err);
+			     };
 	try
 	{
 		static const PointTranslationMap empty_ptm;
-		pConf->pEngine = TranslationEngine::Create(pConf->Translation, pConf->pPointMap ? *pConf->pPointMap : empty_ptm, TranslationEngine::Direction::Forward);
+		pConf->pEngine = PortTranslation::Create(pConf->Translation, pConf->pPointMap ? *pConf->pPointMap : empty_ptm, std::move(outputs));
 	}
 	catch(const std::exception& e)
 	{
 		Log.Error("{}: Failed to build the event translation: {}", Name, e.what());
 		throw;
 	}
-	//a translator (a Lua script, say) can emit at any time
-	auto weak_self = weak_from_this();
-	pConf->pEngine->SetOutputs(
-		[weak_self,this](TranslationEngine::Message&& msg)
-		{
-			if(auto self = weak_self.lock())
-				Send(std::move(msg));
-		},
-		nullptr,
-		[weak_self,this](const std::string& err)
-		{
-			if(auto self = weak_self.lock())
-				Log.Error("{}: Failed to serialise an event: {}", Name, err);
-		});
 
 	std::unordered_map<std::string,std::vector<std::shared_ptr<const EventInfo>>> init_events;
 	if(pConf->pPointMap)

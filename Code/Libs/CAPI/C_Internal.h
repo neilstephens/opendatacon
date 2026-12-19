@@ -65,6 +65,9 @@ void SerializePayload(const odc::EventInfo& src, union C_Payload* dst);
 /* EventInfo -> C_EventInfo: borrows from src */
 void EventToC(const odc::EventInfo& src, struct C_EventInfo& dst);
 
+/* A dynamic value -> C_DynamicValue: borrows from src, and strings holds the text of the ones that aren't text */
+struct C_DynamicValue DynamicToC(const std::pair<std::string,odc::Value>& src, std::vector<std::string>& strings);
+
 /* C_EventInfo -> EventInfo (copies everything) */
 std::shared_ptr<odc::EventInfo> EventFromC(const struct C_EventInfo* cevt);
 

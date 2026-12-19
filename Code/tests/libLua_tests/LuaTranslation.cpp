@@ -332,7 +332,6 @@ TEST_CASE(SUITE("A key script has no timers: it's called from any thread, not on
 	const std::string payload = "function serialise(context) odc.emit_message{payload = 'x'} end";
 	CHECK_THROWS_WITH(AsyncEngine(LuaSettings(payload, "odc.msTimerCallback(10, function() end) function serialise_key() return 'k' end"), TranslationEngine::Direction::Forward),
 		Catch::Contains("msTimerCallback"));
-	CHECK_THROWS_WITH(AsyncEngine(LuaSettings(payload, "local t = odc.Translation{} function serialise_key() return 'k' end"), TranslationEngine::Direction::Forward) , Catch::Contains("Failed to load Lua code") );
 	//(a payload script has them)
 	CHECK_NOTHROW(AsyncEngine(LuaSettings("odc.msTimerCallback(10, function() end) function serialise(context) odc.emit_message{payload = 'x'} end"), TranslationEngine::Direction::Forward));
 }

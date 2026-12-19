@@ -761,6 +761,12 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 
 TranslationEngine::TranslationEngine(std::shared_ptr<Impl> impl): pImpl(std::move(impl)) {}
 
+bool TranslationEngine::HasConfig(const Json::Value& root)
+{
+	//(not the options that a port can have for its own use too, like OctetStringFormat and DateTimeOptions)
+	return root.isObject() && (root.isMember("PointTranslationMap") || root.isMember("DefaultPayloadCodec"));
+}
+
 std::unique_ptr<TranslationEngine> TranslationEngine::CreateFromConfig(const Json::Value& root, Direction direction)
 {
 	if(!root.isObject())

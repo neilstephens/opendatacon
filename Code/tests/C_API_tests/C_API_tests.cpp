@@ -35,7 +35,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <future>
+#include <algorithm>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <vector>
 
@@ -838,12 +840,21 @@ TEST_CASE("C_API - version compatibility")
 }
 
 // ---------------------------------------------------------------------------
-//  Translation through the host API vtable
+//  Translation: the port's engine, and the host functions that use it
 // ---------------------------------------------------------------------------
+
+extern "C"
+{
+extern void (*mock_serialised_hook)(void* inst, const C_TranslationMessage* message);
+extern void (*mock_deserialised_hook)(void* inst, const C_TranslationEvents* events);
+extern void (*mock_translation_error_hook)(void* inst, const char* error);
+extern void (*mock_disable_hook)(void* inst);
+extern void (*mock_enable_hook)(void* inst);
+}
 
 namespace
 {
-//What the translation callbacks collect
+//What the translation exports of the mock port collect, and whether they were called on the port's strand
 struct TranslationResults
 {
 	std::mutex Mutex;
@@ -856,6 +867,9 @@ struct TranslationResults
 	std::vector<void*> EventCookies;
 	std::vector<std::vector<C_StatusCallback*>> StatusCallbacks;
 	std::vector<std::string> Errors;
+	std::optional<size_t> MessagesWhenDisabled;
+	int OffStrand = 0;
+	std::shared_ptr<odc::strand_t> Strand;
 
 	template <typename V>
 	bool Wait(const V& v, size_t n)
@@ -863,46 +877,105 @@ struct TranslationResults
 		std::unique_lock lck(Mutex);
 		return Cv.wait_for(lck, std::chrono::seconds(5), [&]{ return v.size() >= n; });
 	}
+	size_t MessageCount()
+	{
+		std::scoped_lock lck(Mutex);
+		return Messages.size();
+	}
 };
 
-C_TranslationCallbacks MakeCallbacks(TranslationResults& r)
+//(the hooks are plain function pointers)
+TranslationResults* g_results = nullptr;
+
+//Sets the hooks for the life of the object
+struct TranslationHooks
 {
-	C_TranslationCallbacks cb{};
-	cb.user = &r;
-	cb.message = [](void* user, const C_TranslationMessage* m)
-			 {
-				 auto& r = *static_cast<TranslationResults*>(user);
-				 std::scoped_lock lck(r.Mutex);
-				 r.Messages.push_back({m->channel, std::string(reinterpret_cast<const char*>(m->key), m->key_size),
-						           std::string(reinterpret_cast<const char*>(m->value), m->value_size), m->variant, m->cookie});
-				 r.Cv.notify_all();
-			 };
-	cb.events = [](void* user, const C_TranslationEvents* e)
-			{
-				auto& r = *static_cast<TranslationResults*>(user);
-				std::scoped_lock lck(r.Mutex);
-				std::vector<TranslationResults::Evt> events;
-				for(size_t i = 0; i < e->event_count; ++i)
-					events.push_back({e->events[i].event_type, e->events[i].index, e->events[i].payload.analog_val, e->events[i].source_port});
-				r.Events.push_back(events);
-				std::vector<std::pair<std::string,int64_t>> dyn;
-				for(size_t i = 0; i < e->dynamic_count; ++i)
-					dyn.emplace_back(e->dynamic[i].name, e->dynamic[i].value.integer);
-				r.Dynamic.push_back(dyn);
-				r.EventCookies.push_back(e->cookie);
-				r.StatusCallbacks.emplace_back();
-				if(e->status_callbacks)
-					r.StatusCallbacks.back().assign(e->status_callbacks, e->status_callbacks + e->event_count);
-				r.Cv.notify_all();
-			};
-	cb.error = [](void* user, const char* err)
-		     {
-			     auto& r = *static_cast<TranslationResults*>(user);
-			     std::scoped_lock lck(r.Mutex);
-			     r.Errors.push_back(err);
-			     r.Cv.notify_all();
-		     };
-	return cb;
+	TranslationHooks(TranslationResults& r, std::shared_ptr<odc::strand_t> strand)
+	{
+		r.Strand = std::move(strand);
+		g_results = &r;
+		mock_serialised_hook = [](void*, const C_TranslationMessage* m)
+					     {
+						     auto& r = *g_results;
+						     std::scoped_lock lck(r.Mutex);
+						     if(!r.Strand->running_in_this_thread())
+							     ++r.OffStrand;
+						     r.Messages.push_back({m->channel, std::string(reinterpret_cast<const char*>(m->key), m->key_size),
+								               std::string(reinterpret_cast<const char*>(m->value), m->value_size), m->variant, m->cookie});
+						     r.Cv.notify_all();
+					     };
+		mock_deserialised_hook = [](void*, const C_TranslationEvents* e)
+						 {
+							 auto& r = *g_results;
+							 std::scoped_lock lck(r.Mutex);
+							 if(!r.Strand->running_in_this_thread())
+								 ++r.OffStrand;
+							 std::vector<TranslationResults::Evt> events;
+							 for(size_t i = 0; i < e->event_count; ++i)
+								 events.push_back({e->events[i].event_type, e->events[i].index, e->events[i].payload.analog_val, e->events[i].source_port});
+							 r.Events.push_back(events);
+							 std::vector<std::pair<std::string,int64_t>> dyn;
+							 for(size_t i = 0; i < e->dynamic_count; ++i)
+								 dyn.emplace_back(e->dynamic[i].name, e->dynamic[i].value.integer);
+							 r.Dynamic.push_back(dyn);
+							 r.EventCookies.push_back(e->cookie);
+							 r.StatusCallbacks.emplace_back();
+							 if(e->status_callbacks)
+								 r.StatusCallbacks.back().assign(e->status_callbacks, e->status_callbacks + e->event_count);
+							 r.Cv.notify_all();
+						 };
+		mock_translation_error_hook = [](void*, const char* err)
+							{
+								auto& r = *g_results;
+								std::scoped_lock lck(r.Mutex);
+								if(!r.Strand->running_in_this_thread())
+									++r.OffStrand;
+								r.Errors.push_back(err);
+								r.Cv.notify_all();
+							};
+		mock_disable_hook = [](void*)
+					  {
+						  auto& r = *g_results;
+						  std::scoped_lock lck(r.Mutex);
+						  r.MessagesWhenDisabled = r.Messages.size();
+						  r.Cv.notify_all();
+					  };
+	}
+	~TranslationHooks()
+	{
+		mock_serialised_hook = nullptr;
+		mock_deserialised_hook = nullptr;
+		mock_translation_error_hook = nullptr;
+		mock_disable_hook = nullptr;
+		g_results = nullptr;
+	}
+};
+
+Json::Value ParseConf(const std::string& json)
+{
+	Json::Value root;
+	Json::CharReaderBuilder builder;
+	std::string errs;
+	std::istringstream ss(json);
+	REQUIRE(Json::parseFromStream(builder, ss, &root, &errs));
+	return root;
+}
+
+C_EventInfo AnalogEvent(size_t index, double value)
+{
+	C_EventInfo evt = C_EVENT_INFO_INIT;
+	evt.event_type = C_EventType_Analog;
+	evt.index = index;
+	evt.timestamp = 1000;
+	evt.quality = C_QualityFlags_ONLINE;
+	evt.source_port = "src";
+	evt.payload.analog_val = value;
+	return evt;
+}
+
+const uint8_t* Bytes(const std::string& s)
+{
+	return reinterpret_cast<const uint8_t*>(s.data());
 }
 }
 
@@ -913,12 +986,7 @@ TEST_CASE("C_API - translation")
 
 	auto self = GetCurrentModule();
 	REQUIRE(self != nullptr);
-	auto overrides = Json::Value(Json::objectValue);
-	auto port = std::make_shared<odc::C_Port>("MockC", "TranslationPort", "conf.json", overrides, self);
-	REQUIRE(c_odc != nullptr);
-	REQUIRE(c_odc->translation_create != nullptr);
-
-	const char* conf = R"({
+	auto port = std::make_shared<odc::C_Port>("MockC", "TranslationPort", "conf.json", ParseConf(R"({
 		"DefaultChannel": "chan",
 		"Codecs": {
 			"value": {"Type": "Template", "Template": "<PAYLOAD>"},
@@ -929,33 +997,26 @@ TEST_CASE("C_API - translation")
 		"PointTranslationMap": {
 			"Analog": [ {"Range": {"Start": 1, "Stop": 3}}, {"Index": 9, "Channel": "other"} ]
 		}
-	})";
+	})"), self);
+	REQUIRE(c_odc != nullptr);
 	TranslationResults results;
-	auto callbacks = MakeCallbacks(results);
-	auto engine = c_odc->translation_create(conf, C_TranslationDirection_Both, &callbacks);
-	INFO(c_odc->translation_last_error());
-	REQUIRE(engine != nullptr);
+	TranslationHooks hooks(results, port->GetStrand());
+	port->Build();
+	auto inst = port->GetCInst();
 
-	CHECK(c_odc->translation_channel_count(engine) == 2);
-	CHECK(std::string(c_odc->translation_channel(engine, 0)) == "chan");
-	CHECK(std::string(c_odc->translation_channel(engine, 1)) == "other");
-	CHECK(c_odc->translation_channel(engine, 2) == nullptr);
+	CHECK(c_odc->translation_channel_count(inst) == 2);
+	CHECK(std::string(c_odc->translation_channel(inst, 0)) == "chan");
+	CHECK(std::string(c_odc->translation_channel(inst, 1)) == "other");
+	CHECK(c_odc->translation_channel(inst, 2) == nullptr);
 
-	C_EventInfo evt = C_EVENT_INFO_INIT;
-	evt.event_type = C_EventType_Analog;
-	evt.index = 2;
-	evt.timestamp = 1000;
-	evt.quality = C_QualityFlags_ONLINE;
-	evt.source_port = "src";
-	evt.payload.analog_val = 12.5;
-
-	CHECK(c_odc->translation_is_mapped(engine, &evt, "") != 0);
+	auto evt = AnalogEvent(2, 12.5);
+	CHECK(c_odc->translation_is_mapped(inst, &evt, "") != 0);
 	evt.index = 5;
-	CHECK(c_odc->translation_is_mapped(engine, &evt, "") == 0);
+	CHECK(c_odc->translation_is_mapped(inst, &evt, "") == 0);
 	evt.index = 2;
 
 	int cookie = 0;
-	REQUIRE(c_odc->translation_serialise(engine, &evt, "sender", nullptr, 0, nullptr, &cookie) == 0);
+	REQUIRE(c_odc->translation_serialise(inst, &evt, "sender", nullptr, 0, nullptr, &cookie) == 0);
 	REQUIRE(results.Wait(results.Messages, 1));
 	auto msg = results.Messages[0];
 	CHECK(msg.Channel == "chan");
@@ -965,9 +1026,7 @@ TEST_CASE("C_API - translation")
 	CHECK(msg.Cookie == &cookie);
 
 	// and back again
-	auto key = reinterpret_cast<const uint8_t*>(msg.Key.data());
-	auto value = reinterpret_cast<const uint8_t*>(msg.Value.data());
-	REQUIRE(c_odc->translation_deserialise(engine, msg.Channel.c_str(), key, msg.Key.size(), value, msg.Value.size(), nullptr, &cookie) == C_TranslationResult_Ok);
+	REQUIRE(c_odc->translation_deserialise(inst, msg.Channel.c_str(), Bytes(msg.Key), msg.Key.size(), Bytes(msg.Value), msg.Value.size(), nullptr, &cookie) == C_TranslationResult_Ok);
 	REQUIRE(results.Wait(results.Events, 1));
 	CHECK(results.EventCookies[0] == &cookie);
 	REQUIRE(results.Events[0].size() == 1);
@@ -977,43 +1036,57 @@ TEST_CASE("C_API - translation")
 
 	// a key that isn't known
 	std::string unknown = "pt/Analog/77";
-	CHECK(c_odc->translation_deserialise(engine, "chan", reinterpret_cast<const uint8_t*>(unknown.data()), unknown.size(), value, msg.Value.size(), nullptr, nullptr) == C_TranslationResult_NoMatch);
-	// a known key, but a payload that can't be parsed: an error, to the callback
+	CHECK(c_odc->translation_deserialise(inst, "chan", Bytes(unknown), unknown.size(), Bytes(msg.Value), msg.Value.size(), nullptr, nullptr) == C_TranslationResult_NoMatch);
+	// a known key, but a payload that can't be parsed: an error, to the port
 	std::string garbage = "not a number";
-	CHECK(c_odc->translation_deserialise(engine, msg.Channel.c_str(), key, msg.Key.size(), reinterpret_cast<const uint8_t*>(garbage.data()), garbage.size(), nullptr, nullptr) == C_TranslationResult_Ok);
+	CHECK(c_odc->translation_deserialise(inst, msg.Channel.c_str(), Bytes(msg.Key), msg.Key.size(), Bytes(garbage), garbage.size(), nullptr, nullptr) == C_TranslationResult_Ok);
 	REQUIRE(results.Wait(results.Errors, 1));
 	CHECK(results.Events.size() == 1);
 
-	c_odc->translation_flush(engine);
+	c_odc->translation_flush(inst);
 
-	// drain: the messages of what was fed are out by the time it says so
+	// disable: the messages of what was fed are out before the library is told
+	port->Enable();
 	for(int i = 0; i < 3; ++i)
 	{
 		evt.index = 1;
-		REQUIRE(c_odc->translation_serialise(engine, &evt, "sender", nullptr, 0, nullptr, nullptr) == 0);
+		REQUIRE(c_odc->translation_serialise(inst, &evt, "sender", nullptr, 0, nullptr, nullptr) == 0);
 	}
-	std::promise<size_t> drained;
-	struct DrainState { TranslationResults* Results; std::promise<size_t>* Promise; } drain_state{&results, &drained};
-	c_odc->translation_drain(engine, [](void* user)
-		{
-			auto s = static_cast<DrainState*>(user);
-			std::scoped_lock lck(s->Results->Mutex);
-			s->Promise->set_value(s->Results->Messages.size());
-		}, &drain_state);
-	auto drained_future = drained.get_future();
-	REQUIRE(drained_future.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
-	CHECK(drained_future.get() == 4);
-	c_odc->translation_destroy(engine);
+	port->Disable();
+	{
+		std::unique_lock lck(results.Mutex);
+		REQUIRE(results.Cv.wait_for(lck, std::chrono::seconds(5), [&]{ return results.MessagesWhenDisabled.has_value(); }));
+		CHECK(*results.MessagesWhenDisabled == 4);
+	}
+	{
+		std::scoped_lock lck(results.Mutex);
+		CHECK(results.OffStrand == 0);
+	}
+	TestTearDown();
+}
 
-	// config errors
-	CHECK(c_odc->translation_create("not json", C_TranslationDirection_Both, &callbacks) == nullptr);
-	CHECK(std::string(c_odc->translation_last_error()).size() > 0);
-	CHECK(c_odc->translation_create(nullptr, C_TranslationDirection_Both, &callbacks) == nullptr);
-	CHECK(c_odc->translation_create("{}", 0, &callbacks) == nullptr);
-	CHECK(c_odc->translation_create("{}", C_TranslationDirection_Both, nullptr) == nullptr);
-	// non-static key
-	CHECK(c_odc->translation_create(R"({"DefaultKeyCodec": {"Type": "Template", "Template": "<TIMESTAMP>"}})", C_TranslationDirection_Forward, &callbacks) == nullptr);
-
+TEST_CASE("C_API - a port without translation config has no engine, and a bad config can't be built")
+{
+	TestSetup();
+	ThreadPool pool(2);
+	auto self = GetCurrentModule();
+	REQUIRE(self != nullptr);
+	{
+		auto port = std::make_shared<odc::C_Port>("MockC", "NoTranslationPort", "conf.json", Json::Value(Json::objectValue), self);
+		port->Build();
+		CHECK(port->Translation() == nullptr);
+		auto evt = AnalogEvent(1, 1.0);
+		CHECK(c_odc->translation_serialise(port->GetCInst(), &evt, "", nullptr, 0, nullptr, nullptr) != 0);
+		CHECK(std::string(c_odc->translation_last_error()).find("no translation") != std::string::npos);
+		CHECK(c_odc->translation_channel_count(port->GetCInst()) == 0);
+		CHECK(c_odc->translation_is_mapped(port->GetCInst(), &evt, "") == 0);
+		CHECK(c_odc->translation_is_mapped(nullptr, &evt, "") == 0);
+	}
+	{
+		//a key that isn't static
+		auto port = std::make_shared<odc::C_Port>("MockC", "BadTranslationPort", "conf.json", ParseConf(R"({"DefaultPayloadCodec": {"Type": "Template", "Template": "<PAYLOAD>"}, "DefaultKeyCodec": {"Type": "Template", "Template": "<TIMESTAMP>"}})"), self);
+		CHECK_THROWS(port->Build());
+	}
 	TestTearDown();
 }
 
@@ -1023,70 +1096,50 @@ TEST_CASE("C_API - translation of batches, dynamic values and variants")
 	ThreadPool pool(2); //the translators post their work
 	auto self = GetCurrentModule();
 	REQUIRE(self != nullptr);
-	auto port = std::make_shared<odc::C_Port>("MockC", "TranslationPort2", "conf.json", Json::Value(Json::objectValue), self);
-
-	const char* conf = R"({
+	//items that say their type, and DYNAMIC (with no point map, a message is read by what's in it)
+	auto port = std::make_shared<odc::C_Port>("MockC", "TranslationPort2", "conf.json", ParseConf(R"({
+		"KeyClashDetection": "DYNAMIC",
 		"Codecs": {
-			"batch": {"Type": "JSON", "Envelope": {"seq": "<DYN:seq>", "points": "<ITEMS>"}, "Item": {"i": "<INDEX>", "v": "<PAYLOAD>"},
+			"batch": {"Type": "JSON", "Envelope": {"seq": "<DYN:seq>", "points": "<ITEMS>"}, "Item": {"t": "<EVENTTYPE>", "i": "<INDEX>", "v": "<PAYLOAD>"},
 				"Variants": {"short": {"Item": {"i": "<INDEX>"}}}}
 		},
 		"DefaultPayloadCodec": "batch"
-	})";
+	})"), self);
 	TranslationResults results;
-	auto callbacks = MakeCallbacks(results);
-	auto engine = c_odc->translation_create(conf, C_TranslationDirection_Both, &callbacks);
-	INFO(c_odc->translation_last_error());
-	REQUIRE(engine != nullptr);
+	TranslationHooks hooks(results, port->GetStrand());
+	port->Build();
+	auto inst = port->GetCInst();
 
-	C_EventInfo evt = C_EVENT_INFO_INIT;
-	evt.event_type = C_EventType_Analog;
-	evt.index = 4;
-	evt.quality = C_QualityFlags_ONLINE;
-	evt.source_port = "src";
-	evt.payload.analog_val = 1.5;
+	auto evt = AnalogEvent(4, 1.5);
 	C_DynamicValue dyn{};
 	dyn.name = "seq";
 	dyn.type = C_DynamicValueType_Int;
 	dyn.value.integer = 42;
-	REQUIRE(c_odc->translation_serialise(engine, &evt, "", &dyn, 1, nullptr, nullptr) == 0);
-	REQUIRE(c_odc->translation_serialise(engine, &evt, "", &dyn, 1, "short", nullptr) == 0);
+	REQUIRE(c_odc->translation_serialise(inst, &evt, "", &dyn, 1, nullptr, nullptr) == 0);
+	REQUIRE(c_odc->translation_serialise(inst, &evt, "", &dyn, 1, "short", nullptr) == 0);
 	REQUIRE(results.Wait(results.Messages, 2));
-	CHECK(results.Messages[0].Value == R"({"points":[{"i":4,"v":1.5}],"seq":42})");
+	//(the two are made at the same time: either order)
+	std::sort(results.Messages.begin(), results.Messages.end(), [](const auto& a, const auto& b) { return a.Variant < b.Variant; });
+	CHECK(results.Messages[0].Value == R"({"points":[{"i":4,"t":"Analog","v":1.5}],"seq":42})");
 	CHECK(results.Messages[1].Value == R"({"points":[{"i":4}],"seq":42})");
 	CHECK(results.Messages[1].Variant == "short");
 
 	//the envelope's dynamic values come back with the events
-	const std::string message = R"({"points":[{"i":4,"v":1.5}],"seq":7})";
-	//(the items don't say their type, so there's no point to find: it's an error)
-	CHECK(c_odc->translation_deserialise(engine, "", nullptr, 0, reinterpret_cast<const uint8_t*>(message.data()), message.size(), nullptr, nullptr) == C_TranslationResult_NoMatch);
-	{
-		//items that say their type, and DYNAMIC (with no point map, a message is read by what's in it)
-		TranslationResults typed;
-		auto typed_callbacks = MakeCallbacks(typed);
-		auto reader = c_odc->translation_create(R"({"KeyClashDetection": "DYNAMIC", "Codecs": {"batch": {"Type": "JSON",
-			"Envelope": {"seq": "<DYN:seq>", "points": "<ITEMS>"}, "Item": {"t": "<EVENTTYPE>", "i": "<INDEX>", "v": "<PAYLOAD>"}}},
-			"DefaultPayloadCodec": "batch"})", C_TranslationDirection_Reverse, &typed_callbacks);
-		INFO(c_odc->translation_last_error());
-		REQUIRE(reader != nullptr);
-		const std::string typed_message = R"({"points":[{"t":"Analog","i":4,"v":1.5}],"seq":7})";
-		REQUIRE(c_odc->translation_deserialise(reader, "", nullptr, 0, reinterpret_cast<const uint8_t*>(typed_message.data()), typed_message.size(), nullptr, nullptr) == C_TranslationResult_Ok);
-		REQUIRE(typed.Wait(typed.Events, 1));
-		REQUIRE(typed.Events[0].size() == 1);
-		CHECK(typed.Events[0][0].Index == 4);
-		CHECK(typed.Events[0][0].Analog == 1.5);
-		REQUIRE(typed.Dynamic[0].size() == 1);
-		CHECK(typed.Dynamic[0][0].first == "seq");
-		CHECK(typed.Dynamic[0][0].second == 7);
-		c_odc->translation_destroy(reader);
-	}
+	const std::string typed_message = R"({"points":[{"t":"Analog","i":4,"v":1.5}],"seq":7})";
+	REQUIRE(c_odc->translation_deserialise(inst, "", nullptr, 0, Bytes(typed_message), typed_message.size(), nullptr, nullptr) == C_TranslationResult_Ok);
+	REQUIRE(results.Wait(results.Events, 1));
+	REQUIRE(results.Events[0].size() == 1);
+	CHECK(results.Events[0][0].Index == 4);
+	CHECK(results.Events[0][0].Analog == 1.5);
+	REQUIRE(results.Dynamic[0].size() == 1);
+	CHECK(results.Dynamic[0][0].first == "seq");
+	CHECK(results.Dynamic[0][0].second == 7);
 
 	//errors: a bad dynamic value
 	C_DynamicValue bad = dyn;
 	bad.type = 99;
-	CHECK(c_odc->translation_serialise(engine, &evt, "", &bad, 1, nullptr, nullptr) != 0);
-	CHECK(c_odc->translation_serialise(engine, &evt, "", nullptr, 1, nullptr, nullptr) != 0);
-
-	c_odc->translation_destroy(engine);
+	CHECK(c_odc->translation_serialise(inst, &evt, "", &bad, 1, nullptr, nullptr) != 0);
+	CHECK(c_odc->translation_serialise(inst, &evt, "", nullptr, 1, nullptr, nullptr) != 0);
 	TestTearDown();
 }
 
@@ -1097,18 +1150,17 @@ TEST_CASE("C_API - the status of a published event goes back to the codec that w
 	ThreadPool pool(2); //the translators post their work
 	auto self = GetCurrentModule();
 	REQUIRE(self != nullptr);
-	auto port = std::make_shared<odc::C_Port>("MockC", "TranslationPort4", "conf.json", Json::Value(Json::objectValue), self);
-
 	LoadTranslationPlugin("LuaCodecs");
-	const char* conf = R"({
+	auto port = std::make_shared<odc::C_Port>("MockC", "TranslationPort4", "conf.json", ParseConf(R"({
 		"DefaultChannel": "chan", "KeyClashDetection": "DYNAMIC", "DefaultPayloadCodec": "lua",
 		"Codecs": { "lua": {"Type": "Lua", "Code": "function deserialise(payload, key) odc.emit_events{items = {{event = {EventType = odc.EventType.Analog, Index = 1, Payload = 1.5}, on_status = function(status) odc.emit_message{payload = 'status ' .. status} end}}} end function serialise(context) end"} }
-	})";
+	})"), self);
 	TranslationResults results;
-	auto callbacks = MakeCallbacks(results);
-	auto engine = c_odc->translation_create(conf, C_TranslationDirection_Both, &callbacks);
-	REQUIRE(engine != nullptr);
-	REQUIRE(c_odc->translation_deserialise(engine, "chan", nullptr, 0, reinterpret_cast<const uint8_t*>("x"), 1, nullptr, nullptr) == C_TranslationResult_Ok);
+	TranslationHooks hooks(results, port->GetStrand());
+	port->Build();
+	auto inst = port->GetCInst();
+
+	REQUIRE(c_odc->translation_deserialise(inst, "chan", nullptr, 0, reinterpret_cast<const uint8_t*>("x"), 1, nullptr, nullptr) == C_TranslationResult_Ok);
 	REQUIRE(results.Wait(results.StatusCallbacks, 1));
 	C_StatusCallback* cb;
 	{
@@ -1121,41 +1173,85 @@ TEST_CASE("C_API - the status of a published event goes back to the codec that w
 	CHECK(cb == nullptr);
 	REQUIRE(results.Wait(results.Messages, 1));
 	CHECK(results.Messages[0].Value == "status 1");
-	c_odc->translation_destroy(engine);
+	TestTearDown();
 }
-
 #endif
 
-TEST_CASE("C_API - translation callbacks stop when the engine is destroyed")
+TEST_CASE("C_API - nothing is called in a port once it's destroyed")
 {
 	TestSetup();
 	ThreadPool pool(2); //the translators post their work
 	auto self = GetCurrentModule();
 	REQUIRE(self != nullptr);
-	auto port = std::make_shared<odc::C_Port>("MockC", "TranslationPort3", "conf.json", Json::Value(Json::objectValue), self);
-
 	TranslationResults results;
-	auto callbacks = MakeCallbacks(results);
-	auto engine = c_odc->translation_create("{}", C_TranslationDirection_Forward, &callbacks);
-	REQUIRE(engine != nullptr);
-	C_EventInfo evt = C_EVENT_INFO_INIT;
-	evt.event_type = C_EventType_Analog;
-	evt.quality = C_QualityFlags_ONLINE;
-	evt.source_port = "src";
-	//plenty in flight when it's destroyed
-	for(int i = 0; i < 500; ++i)
-		REQUIRE(c_odc->translation_serialise(engine, &evt, "", nullptr, 0, nullptr, nullptr) == 0);
-	c_odc->translation_destroy(engine);
-	size_t at_destroy;
 	{
-		std::scoped_lock lck(results.Mutex);
-		at_destroy = results.Messages.size();
+		auto port = std::make_shared<odc::C_Port>("MockC", "TranslationPort3", "conf.json", ParseConf(R"({"DefaultChannel": "chan", "DefaultPayloadCodec": {"Type": "Template", "Template": "<PAYLOAD>"}})"), self);
+		TranslationHooks hooks(results, port->GetStrand());
+		port->Build();
+		auto evt = AnalogEvent(1, 1.0);
+		//plenty in flight when it's destroyed
+		for(int i = 0; i < 500; ++i)
+			REQUIRE(c_odc->translation_serialise(port->GetCInst(), &evt, "", nullptr, 0, nullptr, nullptr) == 0);
 	}
+	const auto at_destroy = results.MessageCount();
 	//nothing more comes after
 	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	CHECK(results.MessageCount() == at_destroy);
+	TestTearDown();
+}
+
+TEST_CASE("C_API - an enable waits for the disable that's draining")
+{
+	TestSetup();
+	ThreadPool pool(2);
+	auto self = GetCurrentModule();
+	REQUIRE(self != nullptr);
+	auto port = std::make_shared<odc::C_Port>("MockC", "EnableDisablePort", "conf.json", ParseConf(R"({
+		"DefaultChannel": "chan", "DefaultPayloadCodec": {"Type": "Template", "Template": "<PAYLOAD>"}
+	})"), self);
+	auto WaitFor = [](const std::function<bool ()>& cond)
+			   {
+				   for(int i = 0; i < 1000 && !cond(); ++i)
+					   std::this_thread::sleep_for(std::chrono::milliseconds(5));
+				   return cond();
+			   };
+	static std::mutex mtx;
+	static std::vector<std::string> calls;
+	static std::atomic<size_t> messages_at_disable{0};
+	static std::atomic<size_t> messages{0};
+	calls.clear();
+	messages = 0;
+	port->Build();
+	mock_serialised_hook = [](void*, const C_TranslationMessage*) { ++messages; };
+	mock_enable_hook = [](void*) { std::scoped_lock lck(mtx); calls.push_back("enable"); };
+	mock_disable_hook = [](void*) { std::scoped_lock lck(mtx); messages_at_disable = messages.load(); calls.push_back("disable"); };
+
+	port->Enable();
+	auto evt = AnalogEvent(1, 1.0);
+	for(int i = 0; i < 20; ++i)
+		REQUIRE(c_odc->translation_serialise(port->GetCInst(), &evt, "", nullptr, 0, nullptr, nullptr) == 0);
+	//straight after each other: the enable is after the disable, which is after the messages
+	port->Disable();
+	port->Enable();
+	REQUIRE(WaitFor([&] { std::scoped_lock lck(mtx); return calls.size() == 3; }));
 	{
-		std::scoped_lock lck(results.Mutex);
-		CHECK(results.Messages.size() == at_destroy);
+		std::scoped_lock lck(mtx);
+		CHECK(calls == std::vector<std::string>{"enable", "disable", "enable"});
 	}
+	CHECK(messages_at_disable == 20);
+
+	//a disable that follows the enable cancels it
+	port->Disable();
+	port->Enable();
+	port->Disable();
+	REQUIRE(WaitFor([&] { std::scoped_lock lck(mtx); return calls.size() >= 4; }));
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	{
+		std::scoped_lock lck(mtx);
+		CHECK(calls == std::vector<std::string>{"enable", "disable", "enable", "disable"});
+	}
+	mock_serialised_hook = nullptr;
+	mock_enable_hook = nullptr;
+	mock_disable_hook = nullptr;
 	TestTearDown();
 }

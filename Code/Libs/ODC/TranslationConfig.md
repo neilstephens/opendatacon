@@ -1,8 +1,35 @@
 # Event translation configuration reference
 
 Translation turns events into messages (producing) and messages into events (consuming). It's configured the same way for every port that has it
-(KafkaPort, and the C API). A **codec** (`Template`, `JSON`, `CBOR`, `Protobuf` or `Lua`) writes and reads the message, and a **key codec** makes the key.
+(KafkaPort, LuaPort, and the C Port API). A **codec** (`Template`, `JSON`, `CBOR`, `Protobuf` or `Lua`) writes and reads the message, and a **key codec** makes the key.
 The design decisions (D1, D2, ...) that are mentioned are explained in [Plan.md](../../../Design/PayloadSerialisation/Plan.md).
+
+## Terminology
+
+The words that the rest of this document (and the code and the other APIs) use. They're in the order of the flow: an event goes in, a message comes out, and the other way round.
+
+| Term | Meaning |
+|---|---|
+| **Event** | What opendatacon passes between ports: an event type (`Analog`, `Binary`, a control, ...), an index, a payload, quality flags, a timestamp and the source port. |
+| **Point** | An event type and an index (and, if `PointTranslationSource` says so, the source or sender). Events of one point are the successive values of it. |
+| **Message** | What the other protocol carries: a **channel**, a **key** and a **value**. |
+| **Channel** | Where a message goes or comes from: a Kafka topic, an MQTT topic. A port has a default (`DefaultChannel`, or `DefaultTopic` for the KafkaPort) and a point can have its own. |
+| **Key** | The identifying part of a message (a Kafka key, an MQTT topic's tail). When reading, it can say which point the message is for (a **hint**). |
+| **Value**, **message payload** | The body of a message. Not to be confused with the **event payload**, the data in an event (`<PAYLOAD>`). |
+| **Direction** | **Forward** (producing, serialising): events to messages. **Reverse** (consuming, deserialising): messages to events. **Both**. An engine is built for a direction, and does nothing for the other. |
+| **Serialise**, **deserialise** | Make messages from events, and events from messages. `Feed` and `FeedPayload` in C++, `odc.Serialise()` and `odc.Deserialise()` in Lua, `translation_serialise` and `translation_deserialise` in the C API. |
+| **Codec** | What writes and reads one part of a message. A **payload codec** makes the value, and a **key codec** makes the key. A codec has a **type** (`Template`, `JSON`, `CBOR`, `Protobuf`, `Lua`, `Literal`, ...), and is made from a **definition** in the port's `Codecs`, which is referred to by name. With no `DefaultPayloadCodec` or `DefaultKeyCodec`, the built-in ones are used (the [default template](#the-default-template), and an empty key), and points that aren't in the PTM use the defaults too. |
+| **Layout** | The shape of the messages that a codec writes: one item, or an **envelope** with any number of **items** in it (batching). A codec can have named **variants** of its layout (`birth`, `data`, ...), which the port chooses for each message. |
+| **Field**, **placeholder** | A value that a codec puts in a message or takes from one (`<INDEX>`, `<PAYLOAD>`, `<POINT:name>`, ...), and how it's written in a layout. |
+| **Conversion** | How a field's value is turned into the text or number of a layout and back (`$As`): a date format, a `Map`, a scale. |
+| **Parameter** | A constant of a codec, fixed when it is created (`<PARAM:name>`): a site id. Static, so it can be in a key. |
+| **Dynamic value** | A value that the port gives with each message (`<DYN:name>`): a sequence number. It differs from message to message. |
+| **PTM** | The point translation map: which points are translated, with their channel, codecs and extra fields (`<POINT:name>`). It's also how a message is matched to a point when reading. |
+| **Engine** | What a port has to translate: built from the port's config (the PTM, the codecs and the options), it takes events and messages, and gives messages and events. It's a `TranslationEngine`, and a port has it as a `PortTranslation` (which also takes care of the strand and of stopping). |
+| **Input**, **output** | The engine is fed events and messages (inputs), and its results go to outputs: the messages, the events (and the dynamic values of their envelope), and errors. Results can come later, from any thread: a codec can hold events back, or a script can emit when a timer fires. A port that has an engine gets them as `Serialised()`/`Deserialised()` (Lua) or `odc_port_serialised()`/`odc_port_deserialised()` (C). |
+| **Cookie** | A value that's given with an input and comes back with the outputs that it caused, so a port can tell what they are for. |
+| **Flush**, **drain** | Flush asks the codecs that hold events back to emit them. Drain flushes, then waits until everything fed so far has been processed and its outputs made: what a port does when it's disabled. |
+| **Plugin** | A library that adds codec types and conversions to the engine, by name (the `LuaCodecs` plugin, for example). See [translation plugins](#translation-plugins). |
 
 ## TLDR: a 1.12 KafkaPort config on this version
 
@@ -54,6 +81,7 @@ The details, and the examples in this repository, are in [migrating from 1.12](#
 
 ## Contents
 
+* [Terminology](#terminology)
 * [What's different](#whats-different)
 * [Structure of the configuration](#structure-of-the-configuration)
 * [Fields and placeholders](#fields-and-placeholders)
@@ -70,7 +98,7 @@ The details, and the examples in this repository, are in [migrating from 1.12](#
 * [The point translation map](#the-point-translation-map-ptm)
 * [KafkaPort](#kafkaport)
 * [C API](#c-api)
-* [Translation libraries](#translation-libraries)
+* [Translation plugins](#translation-plugins)
 * [The default template](#the-default-template)
 * [Migrating from 1.12](#migrating-from-112)
 * [Status of the design decisions](#status-of-the-design-decisions)
@@ -644,13 +672,13 @@ The functions that a script defines are named after the methods of the C++ inter
 What a script gives to the output, any time, from any function or timer:
 
 * `odc.emit_message{ payload = , key = , variant = }`. Called from inside `serialise()` or `serialise_batch()`, the message is for the event that is being serialised (it goes where that event's point goes). Otherwise it goes to the default channel, with the `key` that the call gives (or the key codec's, if that's static).
-* `odc.emit_events{ envelope = { name = value, ... }, items = { { event = , dynamic = { ... }, on_status = function(status) end }, ... } }`. `envelope` and `dynamic` are the `<DYN:>` values of the message and of each event. A message that has no events, only an envelope, is `items = {}`. `on_status` is called with the status (an `odc.CommandStatus`) when the event has been published, by a port that publishes the events (the KafkaConsumer does; through the C API a `C_StatusCallback` for each event, and a status callback for each event in `odc.Translation`'s `on_events`), so that a script can wait for the result of a command. An event that is not valid is an error for that call.
+* `odc.emit_events{ envelope = { name = value, ... }, items = { { event = , dynamic = { ... }, on_status = function(status) end }, ... } }`. `envelope` and `dynamic` are the `<DYN:>` values of the message and of each event. A message that has no events, only an envelope, is `items = {}`. `on_status` is called with the status (an `odc.CommandStatus`) when the event has been published, by a port that publishes the events (the KafkaConsumer does; through the C API a `C_StatusCallback` for each event, and a status callback for each event in a LuaPort's `Deserialised()`), so that a script can wait for the result of a command. An event that is not valid is an error for that call.
 
 *Done.* A function that takes the `done` argument is the one that says when the input has been dealt with: `done(true)` or `done(false)` (`done()` is true), now or later, once. It is how a script waits for something before it's finished with a message: a Kafka record isn't finished (and `MaxRecordsInFlight` counts it) until then. A function that doesn't take it is done when it returns, and an error is `done(false)`. An error or a `done(false)` is a failed input. What a script never calls `done` for stays in flight: `Drain` doesn't wait for it (that's what `flush()` is for).
 
-*Both directions.* A script that defines `deserialise` and `serialise` (or `serialise_batch`) is one codec that does both, with one Lua state. A codec like that, used by a KafkaConsumer, is given the events that the port is given (a DNP3 master's responses to the commands, say), as well as the messages: `serialise()` gets them. Anything it emits as a message is dropped by the KafkaConsumer, because it doesn't produce; with the C API or `odc.Translation` it goes to `on_message`, on the default channel. (An event whose point has a serialiser of its own goes to that, not to the codec.) A codec that only deserialises isn't given events, and the consumer says it doesn't support them.
+*Both directions.* A script that defines `deserialise` and `serialise` (or `serialise_batch`) is one codec that does both, with one Lua state. A codec like that, used by a KafkaConsumer, is given the events that the port is given (a DNP3 master's responses to the commands, say), as well as the messages: `serialise()` gets them. Anything it emits as a message is dropped by the KafkaConsumer, because it doesn't produce; with the C API or a LuaPort it goes to `odc_port_serialised()` or `Serialised()`, on the default channel. (An event whose point has a serialiser of its own goes to that, not to the codec.) A codec that only deserialises isn't given events, and the consumer says it doesn't support them.
 
-*Timers and the strand.* A script runs on its own strand (like the other Lua objects), not under a lock, so it can use timers, and calls are in order. A **key** script is the exception: its `serialise_key()` is called now, from whatever thread needs the key, under a lock, so it has no `odc.msTimerCallback`, `odc.msCoroutineLoop` or `odc.Translation` (they would call back on the strand). A message or events that a script emits later aren't tied to the input that caused them.
+*Timers and the strand.* A script runs on its own strand (like the other Lua objects), not under a lock, so it can use timers, and calls are in order. A **key** script is the exception: its `serialise_key()` is called now, from whatever thread needs the key, under a lock, so it has no `odc.msTimerCallback` or `odc.msCoroutineLoop` (they would call back on the strand). A message or events that a script emits later aren't tied to the input that caused them.
 
 *Keys for messages from a script.* If a script emits a message without a key, the key codec is used only if its key can't depend on the message (it's [static](#fields-and-placeholders)); otherwise that's an error, logged for each message.
 
@@ -706,7 +734,7 @@ deserialiser->Feed(payload, key_context);
 * The order of the messages from one translator is kept. Between translators it isn't: two points with different codecs can have their messages in a different order from the events.
 * A consumer commits a record's offset once it has been fed to the translator (the port sets `enable.auto.commit` to `false` itself, so the client doesn't commit offsets as well), as the translator owns it from then on (a clean stop drains them). Back-pressure is the number of fed records that aren't finished: `MaxRecordsInFlight`.
 
-The `TranslationEngine` has the same shape, and adds the channel and key to a message. Its `Feed()` and `FeedPayload()` are `serialise()` and `deserialise()` in Lua (`odc.Translation`) and `translation_serialise` and `translation_deserialise` in the C API, which don't have the class to say what is fed. The C API gets matching functions that take **callbacks** (with a user pointer) for messages, events and errors, a way to feed values and a variant, a flush, and a destroy that guarantees that no callback runs after it returns. There are no blocking wrappers.
+The `TranslationEngine` has the same shape, and adds the channel and key to a message. Its `Feed()` and `FeedPayload()` are `odc.Serialise()` and `odc.Deserialise()` in a LuaPort and `translation_serialise` and `translation_deserialise` in the C API, which don't have the class to say what is fed. The port owns the engine (`PortTranslation`, which the KafkaPorts, `C_Port` and `LuaPort` all use): its outputs go to the port's `Serialised()` and `Deserialised()` (Lua), `odc_port_serialised()` and `odc_port_deserialised()` (C), on the port's strand. There are no blocking wrappers.
 
 The interfaces are sketched in [Plan.md](Plan.md#interface-sketch-draft-v3--async-output-model).
 
@@ -765,7 +793,7 @@ Sparkplug B is protobuf with a session on top (birth and death messages, sequenc
 
 The built-in preset hides everything but the points: a user only gives the `Name`, an optional `Alias` and the `DataType` of each one. A note on this example: the topic is a key here. The group and node are parameters (they're the same for every message, so they're static and a key can use them), and the device is a field of the point. A port is also free to build Sparkplug topics itself and use codecs for the message payloads only (D18 in [Plan.md](Plan.md)).
 
-The built-in codecs also have what the *node* says, as variants, so that a port needs nothing of its own for the messages: `nbirth` (NBIRTH, with `<DYN:seq>` and `<DYN:bdSeq>`), `death` (NDEATH, with `<DYN:bdSeq>`: what the will is) and `ncmd` (an NCMD asking for a rebirth: `<DYN:rebirth>` true). The topic codec has the same variants (`.../NBIRTH|NDEATH|NCMD/<node>`). They have no items, so they're made from the event of *any* point (it's ignored), and they're read with the variant (the topic says which it is): a message that has only an envelope has no events, only its `<DYN:>` values, which a port gets with `EventsOut::Envelope`. The test `Code/tests/Integration_tests/SparkplugTests.cpp` runs a node and a host, as two Lua ports that use `odc.Translation` over TCP to a stand-in for the broker, through the whole life cycle (see the scripts in `SparkplugLua`): the sessions of an MQTT port's Sparkplug mode, minus MQTT.
+The built-in codecs also have what the *node* says, as variants, so that a port needs nothing of its own for the messages: `nbirth` (NBIRTH, with `<DYN:seq>` and `<DYN:bdSeq>`), `death` (NDEATH, with `<DYN:bdSeq>`: what the will is) and `ncmd` (an NCMD asking for a rebirth: `<DYN:rebirth>` true). The topic codec has the same variants (`.../NBIRTH|NDEATH|NCMD/<node>`). They have no items, so they're made from the event of *any* point (it's ignored), and they're read with the variant (the topic says which it is): a message that has only an envelope has no events, only its `<DYN:>` values, which a port gets with `EventsOut::Envelope`. The test `Code/tests/Integration_tests/SparkplugTests.cpp` runs a node and a host, as two Lua ports that have translation config, over TCP to a stand-in for the broker, through the whole life cycle (see the scripts in `SparkplugLua`): the sessions of an MQTT port's Sparkplug mode, minus MQTT.
 
 ## Complete examples
 
@@ -1171,12 +1199,12 @@ The options that aren't translation options are:
 
 ## C API
 
-C API modules (see `include/opendatacon/odc_c_api.h`) can use a translation engine through `C_ODC_HostAPI`. The results come to callbacks, so there are no blocking calls:
+A C API port (see `include/opendatacon/odc_c_api.h`) has a translation engine if its config has a `PointTranslationMap` or `DefaultPayloadCodec` (to translate everything with the default template and no point map, set `"DefaultPayloadCodec" : "builtin:default-template"`), and the options above. The host builds it from the port's config (before `odc_port_build()`, so the channels are known), drains it on disable, and destroys it. The results come to exports that are called on the port's strand, so there are no blocking calls, and no thread rules:
 
-* `translation_create(config_json, direction, callbacks)` takes the JSON of the options above, and `PointTranslationMap` (a point's channel is `Channel`, and the default is `DefaultChannel`). Direction is `C_TranslationDirection_Forward`, `_Reverse` or `_Both`. It returns `NULL` for an error: see `translation_last_error()`.
-* The `C_TranslationCallbacks` have `message` (a channel, key, value, variant and the cookie of the event), `events` (the events of a message, and the `<DYN:>` values of its envelope) and `error`. They can be called at any time, from any thread. `translation_destroy()` guarantees that none is called after it returns.
-* `translation_serialise(engine, event, sender, dynamic_values, count, variant, cookie)` serialises an event. `translation_deserialise(engine, channel, key, key_size, value, value_size, variant, cookie)` deserialises a message (`C_TranslationResult_Ok` or `_NoMatch`); the cookie comes back with the events of that message. A message that has only an envelope (a Sparkplug death, read with its variant) gives no events, only its `<DYN:>` values. `translation_flush` releases what a codec held back. `translation_drain(engine, done, user)` calls `done` once everything fed so far has been processed and its callbacks made: do it in `Disable()`, and destroy the engine after `done` (`translation_destroy` drops what hasn't been processed, and nothing is called after it). `done`, like the other callbacks, can't destroy the engine itself: have it signal your own thread.
-* `translation_is_mapped`, `translation_channel_count` and `translation_channel` as before.
+* The exports say which way: `odc_port_serialised(inst, message)` (a channel, key, value, variant and the cookie of the event) for events to messages, and `odc_port_deserialised(inst, events)` (the events of a message, the `<DYN:>` values of its envelope, the cookie, and a status callback for each event if a codec waits for the result) for messages to events. A port that has an engine and neither is an error. `odc_port_translation_error(inst, error)` is optional (the host logs an input that failed anyway).
+* `translation_serialise(inst, event, sender, dynamic_values, count, variant, cookie)` serialises an event. `translation_deserialise(inst, channel, key, key_size, value, value_size, variant, cookie)` deserialises a message (`C_TranslationResult_Ok` or `_NoMatch`); the cookie comes back with the events of that message. A message that has only an envelope (a Sparkplug death, read with its variant) gives no events, only its `<DYN:>` values. `translation_flush` releases what a codec held back. The functions fail (see `translation_last_error()`) if the port has no engine, or none for that direction.
+* `translation_is_mapped`, `translation_channel_count` and `translation_channel` (the default channel and any per point ones).
+* On disable the host drains the engine (what was fed is serialised, and its messages are given to `odc_port_serialised()`), and then calls `odc_port_disable()`.
 
 The Lua codec is there if the `LuaCodecs` plugin is in the main config's `Plugins` (Protobuf is built in).
 
@@ -1200,7 +1228,7 @@ A library can be more than one kind of plugin (a UI, a translation plugin, a log
 
 ### The default template
 
-If `DefaultPayloadCodec` isn't set, the codec is `builtin:default-template`, with this template:
+If `DefaultPayloadCodec` isn't set, the codec is `builtin:default-template`, with this template. It can be named in a config too (`"DefaultPayloadCodec" : "builtin:default-template"`), which is how a C or Lua port that has no `PointTranslationMap` asks for it:
 
 ```
 {
@@ -1393,7 +1421,7 @@ The script is changed: it's both a deserialiser and a serialiser now, and it wai
 
 ### C API
 
-`translation_create(config_json, direction, callbacks)` takes the same JSON, so it takes the new options. The functions that serialise and deserialise (`translation_serialise`, `translation_deserialise`) give their results to the callbacks. A module that uses it has to change, and the C API version (2.0) says so.
+The engine is built from the port's config, so it takes the new options. The functions that serialise and deserialise (`translation_serialise`, `translation_deserialise`) give their results to `odc_port_serialised()` and `odc_port_deserialised()`. A module that uses it has to change, and the C API version (2.0) says so.
 
 ## Status of the design decisions
 

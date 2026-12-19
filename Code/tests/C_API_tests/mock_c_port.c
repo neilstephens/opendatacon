@@ -101,18 +101,48 @@ void odc_port_build(void* inst)
 		c_odc->log(inst, C_LogLevel_Info, "mock_c_port: build with config available");
 }
 
+void (*mock_enable_hook)(void* inst) = NULL;
+
 void odc_port_enable(void* inst)
 {
 	if(!inst)
 		return;
 	((struct mock_port_state*)inst)->enabled = 1;
+	if(mock_enable_hook)
+		mock_enable_hook(inst);
 }
+
+/* What the translation outputs and disable call, for a test to set */
+void (*mock_serialised_hook)(void* inst, const struct C_TranslationMessage* message) = NULL;
+void (*mock_deserialised_hook)(void* inst, const struct C_TranslationEvents* events) = NULL;
+void (*mock_translation_error_hook)(void* inst, const char* error) = NULL;
+void (*mock_disable_hook)(void* inst) = NULL;
 
 void odc_port_disable(void* inst)
 {
 	if(!inst)
 		return;
 	((struct mock_port_state*)inst)->enabled = 0;
+	if(mock_disable_hook)
+		mock_disable_hook(inst);
+}
+
+void odc_port_serialised(void* inst, const struct C_TranslationMessage* message)
+{
+	if(mock_serialised_hook)
+		mock_serialised_hook(inst, message);
+}
+
+void odc_port_deserialised(void* inst, const struct C_TranslationEvents* events)
+{
+	if(mock_deserialised_hook)
+		mock_deserialised_hook(inst, events);
+}
+
+void odc_port_translation_error(void* inst, const char* error)
+{
+	if(mock_translation_error_hook)
+		mock_translation_error_hook(inst, error);
 }
 
 void odc_port_event(void* inst, const struct C_EventInfo* event, const char* sender, C_StatusCallback* cb)

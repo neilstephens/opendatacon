@@ -35,6 +35,7 @@
 #include <opendatacon/LogHelpers.h>
 #include <opendatacon/Platform.h>
 #include <opendatacon/MergeJsonConf.h>
+#include <opendatacon/PortTranslation.h>
 #include <json/json.h>
 #include <string>
 #include <unordered_map>
@@ -75,6 +76,9 @@ public:
 
 	bool PublicInDemand() const { return InDemand(); }
 
+	//The port's engine (null if its config doesn't define translation), for the host functions
+	PortTranslation* Translation() const { return pTranslation.get(); }
+
 	const Json::Value GetStatistics() const override
 	{
 		return GetValue([this](){return GetStatistics_();});
@@ -110,11 +114,19 @@ private:
 	void Event_(std::shared_ptr<const EventInfo> event, const std::string& SenderName,
 		SharedStatusCallback_t pStatusCallback);
 
+	void Serialised_(TranslationEngine::Message&& msg);
+	void Deserialised_(EventsOut&& events);
+
 	const Json::Value GetStatistics_() const;
 	const Json::Value GetCurrentState_() const;
 	const Json::Value GetStatus_() const;
 
+	//strand only: the translation is draining before odc_port_disable(), and an enable that came meanwhile waits
+	bool disabling = false;
+	bool enable_pending = false;
+
 	Json::Value configJSON;
+	std::unique_ptr<PortTranslation> pTranslation;
 
 	// required function pointers — types derived from odc_c_api.h
 	decltype(&odc_port_create) p_create;
@@ -129,6 +141,9 @@ private:
 	decltype(&odc_port_state_json) p_state_json;
 	decltype(&odc_port_status_json) p_status_json;
 	decltype(&odc_port_free_string) p_free_str;
+	decltype(&odc_port_serialised) p_serialised;
+	decltype(&odc_port_deserialised) p_deserialised;
+	decltype(&odc_port_translation_error) p_translation_error;
 };
 
 } // namespace odc
