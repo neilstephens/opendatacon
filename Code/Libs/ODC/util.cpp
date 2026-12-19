@@ -24,6 +24,7 @@
  *      Author: Neil Stephens <dearknarl@gmail.com>
  */
 
+#include <cmath>
 #include <opendatacon/util.h>
 #include <opendatacon/Platform.h>
 #include <spdlog/fmt/fmt.h>
@@ -63,6 +64,9 @@ bool StringToDouble(const std::string& s, double& out, bool whole)
 	is.imbue(std::locale::classic());
 	double d;
 	if(!(is >> d) || (whole && !is.eof()))
+		return false;
+	//(the standard libraries disagree about whether an underflow to a subnormal is an error: it isn't a number that reads back)
+	if(std::fpclassify(d) == FP_SUBNORMAL)
 		return false;
 	out = d;
 	return true;
