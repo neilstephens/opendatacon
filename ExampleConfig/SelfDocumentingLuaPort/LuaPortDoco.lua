@@ -248,16 +248,16 @@ function do_example_stuff()
   translation_example();
 end
 
--- Event translation (see Code/Libs/ODC/TranslationConfig.md for the config, and Code/Libs/LuaWrappers/README.md)
+-- Event translation
 -- A message that the engine made from an event (odc.Serialise()). A port that has these (and the config) gets an engine.
 function Serialised(msg)
   odc.log.info("Translation message on "..msg.channel..": "..msg.value);
-  -- and back again; the cookie comes back with the events
+  -- and back; the cookie returns with the events
   local ok, err = odc.Deserialise(msg.channel, msg.key, msg.value, nil, "my cookie");
   if not ok then odc.log.error("Deserialise: "..tostring(err)) end
 end
 
--- The events that were read from a message (odc.Deserialise()): publish them with odc.PublishEvent(), if you want
+-- Events read from a message (odc.Deserialise()); publish them with odc.PublishEvent() if wanted
 function Deserialised(events, dynamic, cookie)
   odc.log.info("Translation events: "..#events.." ("..tostring(cookie)..")");
 end
@@ -273,7 +273,7 @@ function translation_example()
   odc.log.info("FillTemplate: "..odc.FillTemplate("<EVENTTYPE> <INDEX> = <PAYLOAD>", AnEvent));
   odc.log.info("CBOREncode: "..odc.String2Hex(odc.CBOREncode('["<INDEX>", "<PAYLOAD>"]', AnEvent)));
 
-  -- the port's translation engine, like a KafkaPort's: it's made from the port's config (see "Codecs" and "DefaultChannel" in opendatacon.conf),
+  -- the port's translation engine, made from the port's config ("Codecs", "DefaultChannel"),
   -- and results come to Serialised() and Deserialised() later (never from inside the call), on this script's strand
   assert(odc.Serialise(AnEvent));
 

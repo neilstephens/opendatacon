@@ -25,7 +25,7 @@
 
 #include "ProtobufModule.h"
 
-//pb.c (compiled as C, with pb.h in it, privately), and protoc.lua as bytes (made by CMake)
+//pb.c (compiled as C) and protoc.lua as bytes
 extern "C"
 {
 int luaopen_pb(lua_State* L);
@@ -40,7 +40,7 @@ extern const unsigned long protoc_lua_size;
 
 namespace
 {
-//require "protoc": runs the built in chunk with the module's name, and gives what it returns
+//require "protoc": runs the embedded chunk
 int LoadProtoc(lua_State* L)
 {
 	if(luaL_loadbufferx(L, reinterpret_cast<const char*>(protoc_lua), protoc_lua_size, "=protoc", "t") != LUA_OK)

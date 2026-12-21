@@ -24,8 +24,7 @@
  */
 
 /*
- *  The libODC translation engine (point map, codecs, (de)serialisation) of a LuaPort, for its script. The Lua equivalent of the translation
- *  functions of the C API: the port has an engine if its config has a PointTranslationMap or DefaultPayloadCodec, and the globals that the script defines say which way:
+ *  The translation engine (point map, codecs, (de)serialisation) of a LuaPort, for its script. The port has an engine if its config has a PointTranslationMap or DefaultPayloadCodec, and the globals that the script defines say which way:
  *
  *    function Serialised(msg) end          events to messages: msg has channel, key, value (strings), variant, cookie
  *    function Deserialised(events, dynamic, cookie, callbacks) end
@@ -51,13 +50,13 @@
 #include <memory>
 #include <string>
 
-//Register the functions in the global 'odc' table (which must exist). The engine is made by the port later (and the port outlives the Lua state).
+//Register the functions in the global 'odc' table (must exist). The port makes the engine later and outlives the Lua state
 void ExportPortTranslation(lua_State* const L, const std::unique_ptr<odc::PortTranslation>* ppTranslation, const std::string& Name, const std::string& LogName);
 
-//Push the arguments of Serialised(): returns how many
+//Push the Serialised() arguments; returns the count
 int PushTranslationMessage(lua_State* const L, const odc::TranslationEngine::Message& msg);
 
-//Push the arguments of Deserialised(): returns how many
+//Push the Deserialised() arguments; returns the count
 int PushTranslationEvents(lua_State* const L, const odc::EventsOut& events);
 
 #endif // PORTTRANSLATIONWRAPPERS_H

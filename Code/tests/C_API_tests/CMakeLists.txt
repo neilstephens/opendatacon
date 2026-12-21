@@ -28,7 +28,7 @@ add_dependencies(${PROJECT_NAME} legacy_c_api_test)
 target_compile_definitions(${PROJECT_NAME} PRIVATE LEGACY_C_API_LIBRARY="$<TARGET_FILE:legacy_c_api_test>")
 target_link_libraries(${PROJECT_NAME} ODC CAPI ${DL})
 odc_apply_common_pch(${PROJECT_NAME})
-#a Lua codec is loaded from its plugin (where it's built), as opendatacon does
+#a Lua codec is loaded from its plugin
 if(TARGET LuaCodecs)
 	add_dependencies(${PROJECT_NAME} LuaCodecs)
 	target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_LUA_CODECS)

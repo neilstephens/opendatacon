@@ -76,7 +76,7 @@ private:
 	void Disable_(const std::shared_ptr<void>& tracker);
 	void FinishDisable_(const std::shared_ptr<void>& tracker);
 
-	//Lua strand only: the translation is draining before Disable(), and an Enable() that came meanwhile waits
+	//Lua strand only: translation is draining before Disable(); a meanwhile Enable() waits
 	bool disabling = false;
 	bool enable_pending = false;
 	void Event_(std::shared_ptr<const EventInfo> event, const std::string& SenderName, SharedStatusCallback_t pStatusCallback);
@@ -84,13 +84,13 @@ private:
 	void ExportLuaPublishEvent();
 	void ExportLuaInDemand();
 	void CallLuaGlobalVoidVoidFunc(const std::string& FnName);
-	//Calls the script's global function if it has one, with the arguments that push pushes (returning how many)
+	//Calls the script's global function if present, with the arguments push pushes (returns the count)
 	template<typename F>
 	bool CallLuaGlobal(const char* FnName, F&& push);
 	bool LuaHasGlobal(const char* FnName);
 	void BuildTranslation();
 
-	//Has the engine, if the config has translation members. (The Lua functions are given a pointer to it.)
+	//The engine, if the config has translation members (the Lua functions get a pointer to it)
 	std::unique_ptr<PortTranslation> pTranslation;
 
 	lua_State* LuaState = luaL_newstate();

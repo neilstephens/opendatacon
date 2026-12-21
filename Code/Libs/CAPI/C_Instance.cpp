@@ -119,7 +119,7 @@ void C_Instance::Destroy()
 	auto inst = std::exchange(c_inst, nullptr);
 	if(p_destroy)
 		p_destroy(inst);
-	//(after: the library can use host calls while it's destroying the instance, and its pointer can only be made again once it's destroyed)
+	//unregister only after destroy: the library can make host calls during it, and can only reuse the pointer afterwards
 	auto& reg = GetRegistry();
 	std::scoped_lock lck(reg.Mutex);
 	reg.Instances.erase(inst);

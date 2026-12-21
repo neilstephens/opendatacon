@@ -106,7 +106,7 @@ ConvResult Identity(const Value& in, Value& out)
 	return {};
 }
 
-//Wraps the result of a ConvertValue(), whose warning (if any) is kept
+//Wraps a ConvertValue() result, keeping its warning
 std::shared_ptr<const ICompiledConversion> ToType(FieldType type, const ConversionSpec& spec, bool parse_text_on_read)
 {
 	auto cc = spec.Context;
@@ -147,7 +147,7 @@ bool JsonToValue(const Json::Value& j, Value& out)
 std::shared_ptr<const ICompiledConversion> CompileMap(const ConversionSpec& spec, std::string& error)
 {
 	using Table = std::map<std::string,Value>;
-	//a table is an object, or a list of [from, to] pairs (where the first of any repeated "from" counts)
+	//a table is an object, or a list of [from, to] pairs (the first repeated "from" wins)
 	using Pairs = std::vector<std::pair<std::string,Value>>;
 	auto read_pairs = [&](const char* member, Pairs& out, bool& is_list)->bool
 				{
@@ -213,7 +213,7 @@ std::shared_ptr<const ICompiledConversion> CompileMap(const ConversionSpec& spec
 	}
 	else
 	{
-		//when reading, the Map is turned around
+		//reading inverts the Map
 		for(const auto& [from, to] : write_pairs)
 		{
 			if(!read_table->emplace(MapKeyText(to), Value(from)).second && !map_is_list)
@@ -261,7 +261,7 @@ std::shared_ptr<const ICompiledConversion> CompileScale(const ConversionSpec& sp
 	const double factor = spec.Options["Factor"].asDouble();
 	auto cc = spec.Context;
 	auto pol = spec.Policy;
-	//(reading divides, rather than multiplying by 1/Factor, which rounds: 3 * (1/10) isn't 0.3)
+	//reading divides rather than multiplying by 1/Factor, which rounds (3 * (1/10) isn't 0.3)
 	auto scale = [=](bool divide)
 			 {
 				 return [=](const Value& in, Value& out)->ConvResult
@@ -389,7 +389,7 @@ std::shared_ptr<const ICompiledConversion> CompileNumber(const ConversionSpec& s
 	return std::make_shared<FunctionConversion>(
 		[=](const Value& in, Value& out)->ConvResult
 		{
-			//a number stays what it is; the rest becomes a number
+			//numbers are kept; anything else becomes a number
 			if(std::holds_alternative<int64_t>(in) || std::holds_alternative<uint64_t>(in) || std::holds_alternative<double>(in) || std::holds_alternative<float>(in) || IsAbsent(in))
 			{
 				out = in;
@@ -448,7 +448,7 @@ struct Registry
 
 Registry& GetRegistry()
 {
-	//Deliberately leaked: registered conversions can be code in (possibly dynamically loaded) modules.
+	//Deliberately leaked: conversions can come from dynamically loaded modules
 	static Registry& registry = *new Registry;
 	return registry;
 }

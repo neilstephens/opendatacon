@@ -24,8 +24,8 @@
  */
 
 /*
- *  The Lua modules of lua-protobuf (starwing, MIT): pb (descriptors, encode, decode), pb.io, pb.conv, pb.slice, pb.buffer and pb.unsafe, and protoc, which parses
- *  .proto text (it's protoc.lua, built in). ExportWrappersToLua() makes them available to scripts, by require: nothing is loaded until a script asks.
+ *  The Lua modules pb (descriptors, encode, decode), pb.io, pb.conv, pb.slice, pb.buffer, pb.unsafe, and protoc, which parses
+ *  .proto text. ExportWrappersToLua() makes them available to scripts by require: nothing is loaded until a script asks.
  *  A script's descriptors are its own (not the Protobuf codec's, which are shared between ports).
  */
 #ifndef PROTOBUFMODULE_H
@@ -33,7 +33,7 @@
 
 #include <Lua/CLua.h>
 
-//Adds the modules to package.preload (the package library has to be open)
+//Adds the modules to package.preload (package library must be open)
 void ExportProtobufModule(lua_State* const L);
 
 #endif // PROTOBUFMODULE_H

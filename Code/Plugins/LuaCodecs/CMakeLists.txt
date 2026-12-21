@@ -24,5 +24,5 @@ file(GLOB ${PROJECT_NAME}_SRC *.cpp *.h *.def)
 add_plugin_library(${PROJECT_NAME} ${${PROJECT_NAME}_SRC})
 target_link_libraries(${PROJECT_NAME} LuaWrappers)
 
-#the helpers of the Lua wrappers that aren't in their public headers
+#Lua wrapper helpers that aren't in the public headers
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/Code/Libs/LuaWrappers ${CMAKE_SOURCE_DIR}/Code/Libs/ODC)

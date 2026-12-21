@@ -56,7 +56,7 @@
  *
  *  A function that takes the done argument says when its input is dealt with: done(ok), now or later, once. A function without it is done when it
  *  returns (an error is done(false)). A script that has deserialise and serialise (or serialise_batch) is one codec for both: a consumer gives it the
- *  events that it's given, as well as the messages. The script runs on its own strand. Events are tables, as in the LuaPort.
+ *  events that it's given, as well as the messages. The script runs on its own strand. Events are tables.
  *  The odc table has FillTemplate() and CBOREncode(), and params: the codec's parameters (a table of name to value), which tell apart
  *  the instances of one script (a reference with other Params is another instance, with its own state), and are there when the script is loaded.
  *
@@ -68,10 +68,10 @@
 
 #include <string>
 
-//Adds the Lua codec type to the odc::TranslationFactory, if it isn't there
+//Adds the Lua codec type to the odc::TranslationFactory if absent
 void RegisterLuaCodec();
 
-//Adds the conversions that a script registers. Throws std::runtime_error if it can't.
+//Adds the conversions a script registers. Throws std::runtime_error on failure
 void LoadConversionScript(const std::string& path);
 
 #endif // LUACODECS_H

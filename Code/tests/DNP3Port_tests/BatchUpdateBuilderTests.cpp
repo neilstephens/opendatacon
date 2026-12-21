@@ -108,8 +108,7 @@
 #include <thread>
 #include <vector>
 
-// The DNP3Port plugin, loaded by other tests in this binary, has its own definitions of these
-// classes built against the real opendnp3. Include the mocked versions in an anonymous namespace
+// The loaded DNP3Port plugin defines these classes against real opendnp3; the mocks go in an anonymous namespace to avoid clashing
 namespace
 {
 #include "../Code/Ports/DNP3Port/BatchUpdateBuilder.h"

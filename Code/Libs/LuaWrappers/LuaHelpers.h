@@ -28,7 +28,7 @@
 
 #include <Lua/CLua.h>
 
-//Like lua_getfield(), but without metamethods: a script's __index can raise an error where nothing catches it, over the C++ frames.
+//Like lua_getfield() without metamethods: an __index error would be raised across C++ frames.
 //	Pushes the value, and returns its type. idx can be relative.
 inline int GetFieldRaw(lua_State* const L, int idx, const char* key)
 {
@@ -37,7 +37,7 @@ inline int GetFieldRaw(lua_State* const L, int idx, const char* key)
 	return lua_rawget(L,idx);
 }
 
-//Restores the size of the Lua stack when it goes out of scope
+//Restores the Lua stack size on scope exit
 struct StackGuard
 {
 	explicit StackGuard(lua_State* const L): L(L), top(lua_gettop(L)) {}
@@ -48,7 +48,7 @@ struct StackGuard
 	const int top;
 };
 
-//Like lua_pcall(), but a message that's an error has the traceback of the script in it. The function and its arguments are on the stack, as for lua_pcall().
+//Like lua_pcall(), but adds a traceback to the error message
 inline int PCallTraceback(lua_State* const L, int nargs, int nresults)
 {
 	const int handler = lua_gettop(L) - nargs;

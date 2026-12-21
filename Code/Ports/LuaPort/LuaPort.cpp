@@ -41,7 +41,6 @@ LuaPort::LuaPort(const std::string& aName, const std::string& aConfFilename, con
 
 LuaPort::~LuaPort()
 {
-	//no more calls into the script
 	if(pTranslation)
 		pTranslation->Close();
 	//Wait for outstanding handlers
@@ -56,7 +55,6 @@ LuaPort::~LuaPort()
 //only called on Lua sync strand
 void LuaPort::Enable_()
 {
-	//(an enable waits for the disable that's in progress)
 	if(disabling)
 	{
 		enable_pending = true;
@@ -75,7 +73,7 @@ void LuaPort::Disable_(const std::shared_ptr<void>& tracker)
 		FinishDisable_(tracker);
 		return;
 	}
-	//what's been given to the engine is serialised, and its outputs are made, before the script is told
+	//the engine finishes serialising and emitting before the script is told
 	disabling = true;
 	pTranslation->Drain([this,tracker](bool)
 		{
@@ -151,7 +149,7 @@ bool LuaPort::LuaHasGlobal(const char* FnName)
 	return has;
 }
 
-//The engine is made if the config has translation members, and the globals that the script defines say which way. (So the channels are known in Build().)
+//Makes the engine if the config has translation members; the script's globals say which direction (so channels are known in Build())
 void LuaPort::BuildTranslation()
 {
 	PortTranslation::Outputs outputs;

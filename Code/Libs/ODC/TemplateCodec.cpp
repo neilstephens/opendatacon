@@ -21,7 +21,6 @@
  * TemplateCodec.cpp
  *
  *  The Template codec: text with placeholders, written by substitution and read with a regular expression.
- *  Extracted from KafkaPort: TemplateDeserialiser.h (2024-12-08) and FillTemplate (2024-08-15)
  *      Author: Neil Stephens
  */
 
@@ -36,7 +35,7 @@ namespace
 
 using Pieces = std::vector<LayoutNode::Piece>;
 
-//The templates of a codec: the base, and each variant's
+//A codec's base template and each variant's
 struct TemplateSet
 {
 	CodecCommon Common;

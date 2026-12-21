@@ -76,7 +76,7 @@ public:
 
 	bool PublicInDemand() const { return InDemand(); }
 
-	//The port's engine (null if its config doesn't define translation), for the host functions
+	//The port's engine; null if its config doesn't define translation
 	PortTranslation* Translation() const { return pTranslation.get(); }
 
 	const Json::Value GetStatistics() const override
@@ -121,7 +121,7 @@ private:
 	const Json::Value GetCurrentState_() const;
 	const Json::Value GetStatus_() const;
 
-	//strand only: the translation is draining before odc_port_disable(), and an enable that came meanwhile waits
+	//strand only: translation is draining before odc_port_disable(); an enable arriving meanwhile waits
 	bool disabling = false;
 	bool enable_pending = false;
 

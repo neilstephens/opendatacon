@@ -32,7 +32,7 @@
 #include <opendnp3/outstation/UpdateBuilder.h>
 #include <memory>
 
-// Accumulates outstation updates and applies them as a batch (see AdaptiveBatcher)
+// Accumulates outstation updates and applies them as a batch
 class BatchUpdateBuilder: public AdaptiveBatcher
 {
 private:

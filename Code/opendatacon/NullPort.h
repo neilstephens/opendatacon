@@ -44,7 +44,7 @@ public:
 		DataPort(aName, aConfFilename, aConfOverrides),
 		pTimer(nullptr)
 	{
-		//Read the config (and the files that it inherits), like any other port, even though the contents are ignored.
+		//Read the config (and inherited files) like any other port, though the contents are ignored
 		try
 		{
 			ProcessFile();

@@ -19,9 +19,8 @@
  # 
 project(Reload_tests)
 
-# Tests of the real DataConcentrator reloading its config. It's compiled in here (as it is for the Integration_tests),
-# which is why these can't be in the ODC_tests: they have their own stand-in class called DataConcentrator.
-# They only use Null ports, so unlike the Integration_tests they don't need any port libraries or the console UI.
+# Tests of the real DataConcentrator reloading its config; it is compiled in here (ODC_tests has a stand-in of the same name).
+# Only Null ports are used, so no port libraries or console UI are needed.
 file(GLOB ${PROJECT_NAME}_SRC *.cpp *.h ../../opendatacon/DataConcentrator.cpp ../../opendatacon/DataConnector.cpp)
 
 add_test_executable(${PROJECT_NAME} ${${PROJECT_NAME}_SRC} $<TARGET_OBJECTS:VersionStrings>)

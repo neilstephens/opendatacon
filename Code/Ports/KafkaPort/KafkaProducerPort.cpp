@@ -43,7 +43,6 @@ void KafkaProducerPort::Build()
 	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
 
 	//resolve keys and build the serialisers
-	//(a translator, a Lua script say, can emit at any time)
 	auto weak_self = weak_from_this();
 	PortTranslation::Outputs outputs;
 	outputs.Messages = [weak_self,this](TranslationEngine::Message&& msg)
@@ -95,7 +94,7 @@ void KafkaProducerPort::PortUp()
 {
 	if(pKafkaProducer)
 	{
-		//it was going down, and still has its producer
+		//going down, still has its producer
 		if(ProducerClosing)
 		{
 			ProducerClosing = false;
@@ -123,9 +122,9 @@ void KafkaProducerPort::PortDown()
 {
 	if(!pKafkaProducer || ProducerClosing) return;
 	PublishEvent(ConnectState::DISCONNECTED);
-	//what the serialisers have been given is serialised and sent before the producer goes
+	//what the serialisers were given is sent before the producer goes
 	ProducerClosing = true;
-	//(an earlier drain that finishes after the port came up and went down again mustn't drop the producer)
+	//(an earlier drain finishing after a down/up/down cycle mustn't drop the producer)
 	const auto epoch = ++CloseEpoch;
 	auto pProducer = pKafkaProducer;
 	auto weak_self = weak_from_this();
@@ -255,7 +254,7 @@ void KafkaProducerPort::Event(std::shared_ptr<const EventInfo> event, const std:
 		return;
 	}
 
-	//the status callback is called once the event is translated and any messages are delivered
+	//the status callback runs once the event is translated and its messages delivered
 	auto pToken = std::make_shared<FeedToken>();
 	pToken->pStatusCallback = pStatusCallback;
 	pConf->pEngine->Feed(ultimate_event, SenderName, {}, "", pToken, [pToken](bool ok){ pToken->TranslationDone(ok); });
@@ -265,7 +264,7 @@ void KafkaProducerPort::Send(TranslationEngine::Message&& msg)
 {
 	auto pToken = std::static_pointer_cast<FeedToken>(msg.Cookie);
 	if(!pToken)
-		pToken = std::make_shared<FeedToken>(); //emitted by a translator, and not for an event
+		pToken = std::make_shared<FeedToken>(); //emitted by a translator, not for an event
 	if(!pToken->TraceSource.empty())
 	{
 		Log.Trace("{} -> {}: {} {}: {}", pToken->TraceSource, Name, msg.Channel, std::string(msg.Key.begin(),msg.Key.end()), std::string(msg.Value.begin(),msg.Value.end()));
@@ -285,7 +284,7 @@ void KafkaProducerPort::Send(const kafka::Topic& topic, const OctetStringBuffer&
 	KCP::ProducerRecord record(topic, kafka::Key(key_buffer.data(),key_buffer.size()), kafka::Value(val_buffer.data(), val_buffer.size()));
 
 	++pToken->Pending;
-	//(the producer can outlive the port, while it finishes sending: only log while the port's there)
+	//(the producer can outlive the port: only log while the port exists)
 	auto deliveryCb = [weak_self = weak_from_this(),this,key_buffer,val_buffer,pToken](const KCP::RecordMetadata& metadata, const kafka::Error& error)
 				{
 					auto self = weak_self.lock();

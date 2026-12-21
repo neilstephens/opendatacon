@@ -71,7 +71,7 @@ void PushJSON(lua_State* const L, const Json::Value& JSON, bool nullAsText)
 	}
 	if(JSON.isIntegral())
 	{
-		//(a number that doesn't fit in a Lua integer is a float, not a negative integer)
+		//a number too big for a Lua integer is a float
 		if(JSON.isUInt64() && !JSON.isInt64())
 			lua_pushnumber(L,JSON.asDouble());
 		else
@@ -92,8 +92,8 @@ void PushJSON(lua_State* const L, const Json::Value& JSON, bool nullAsText)
 	return;
 }
 
-//A Lua value as JSON: a table is an array if its keys are 1..n, else an object (so an empty table is an empty object).
-//	False, with the reason in why, if there's no JSON form (a function, a table of mixed keys, nested more than maxDepth deep ...)
+//Lua value to JSON: a table is an array if its keys are 1..n, else an object (so empty is an object).
+//	False, with the reason in why, if there's no JSON form (function, mixed keys, nesting over maxDepth ...)
 bool LuaToJson(lua_State* L, int idx, Json::Value& out, std::string& why, int maxDepth)
 {
 	idx = lua_absindex(L,idx);
@@ -124,7 +124,7 @@ bool LuaToJson(lua_State* L, int idx, Json::Value& out, std::string& why, int ma
 			why = std::string("a ")+luaL_typename(L,idx)+" has no JSON form";
 			return false;
 	}
-	//(each level of a table uses a few slots of the Lua stack)
+	//each table level uses Lua stack slots
 	if(maxDepth < 0 || !lua_checkstack(L,4))
 	{
 		why = "it is nested too deeply";

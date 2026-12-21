@@ -20,9 +20,8 @@
 /*
  * Layout.h
  *
- *  A layout is the shape of a message. It's compiled from the codec's JSON when the codec is made, then walked
- *  for each event (to write a message) or each message (to read events). The structured codecs (JSON, CBOR,
- *  Protobuf) share it: they only differ in how the data tree that a layout makes is encoded and decoded.
+ *  A layout is the shape of a message, compiled from the codec's JSON. The JSON, CBOR and Protobuf codecs
+ *  share it and differ only in how the data tree is encoded.
  *
  *  Author: Neil Stephens
  */
@@ -36,7 +35,7 @@
 namespace odc
 {
 
-//A message as a tree of values: what a layout makes, and what a decoded message is matched against
+//A message as a tree of values
 struct Data
 {
 	enum class Kind { Null, Scalar, Array, Map } Type = Kind::Null;
@@ -59,9 +58,6 @@ struct Data
 	const Data* Find(const Value& key) const;
 };
 
-/*********************************************************************/
-/*  Fields: a placeholder, and how it's converted                    */
-/*********************************************************************/
 
 struct IfAbsent
 {
@@ -75,19 +71,19 @@ struct IfAbsent
 struct FieldSpec
 {
 	FieldRef Ref;
-	//what's written in the layout, to find it in the codec's Fields, and in messages
+	//as written in the layout
 	std::string Key;
 	std::shared_ptr<const ICompiledConversion> Conversion;
-	//what Conversion was made from, to make it again if a layout changes the policy
+	//source of Conversion, rebuilt if a layout changes the policy
 	std::string ConversionName;
 	Json::Value ConversionOptions;
 	OnRangeError Policy = OnRangeError::Error;
 	IfAbsent Absent;
 };
 
-//Everything that every codec type has in its definition
-//A codec's parameters: the definition's defaults, then the reference's (`reference_params`, if it's an object), then the port's.
-//	A name that the port gives too is an error, as is a RequiredParams name that isn't given. The one place that merges them: a codec is made with the result (CodecEnv::Params).
+//Members common to all codec types
+//A codec's params: the definition's defaults, then reference_params, then the port's. A name given twice, or a missing RequiredParams name, is an error.
+//	The only place they're merged; the result is CodecEnv::Params.
 CodecParams ResolveCodecParams(const Json::Value& definition, const Json::Value& reference_params, const CodecParams& port_params, const std::string& origin);
 
 struct CodecCommon
@@ -102,15 +98,12 @@ struct CodecCommon
 
 	//Reads the common members, and checks the required parameters. Throws TranslationError.
 	static CodecCommon Parse(const Json::Value& definition, const CodecEnv& env);
-	//The spec of a placeholder: its entry in Fields, or the plain default
+	//Its entry in Fields, or the default
 	FieldSpec Spec(const FieldRef& ref) const;
-	//Compiles a field from a placeholder string or a {"$Field" : ...} object, using Fields for what it doesn't say
+	//From a placeholder string or {"$Field" : ...} object; Fields supplies what it omits
 	FieldSpec CompileField(const Json::Value& json) const;
 };
 
-/*********************************************************************/
-/*  Layout                                                           */
-/*********************************************************************/
 
 struct LayoutNode;
 using NodePtr = std::shared_ptr<const LayoutNode>;
@@ -138,7 +131,7 @@ struct LayoutNode
 	std::shared_ptr<const PlaceholderPattern> Pattern;
 };
 
-//The layouts of a codec: the base, and each variant's (a variant that doesn't have one uses the base's)
+//Base layout and per-variant layouts (a variant without one uses the base's)
 struct CodecLayouts
 {
 	struct Set
@@ -147,7 +140,7 @@ struct CodecLayouts
 		NodePtr Envelope;
 		//whether the envelope has <ITEMS> (one that doesn't is a message of its own)
 		bool EnvelopeHasItems = false;
-		//the point fields that this layout set uses (not those only used to switch), in order
+		//point fields used, excluding switch-only ones, in order
 		std::vector<std::string> PointFieldNames;
 	};
 	Set Base;
@@ -158,13 +151,13 @@ struct CodecLayouts
 	std::vector<FieldSpec> PointSpecs;
 	//all the point fields that the layouts use, in order
 	std::vector<std::string> PointFieldNames;
-	//one list for the base and each variant (without repeats) that has point fields: the default identities of a point
+	//default point identities: one deduplicated list per layout with point fields
 	std::vector<std::vector<std::string>> DefaultPointIdentities() const;
 	const Set& Get(const std::string& variant) const;
 	static CodecLayouts Compile(const Json::Value& definition, const CodecCommon& common, bool reading);
 };
 
-//Everything that writing needs to evaluate a layout
+//Context for evaluating a layout
 struct WriteEnv
 {
 	const SerialiseContext* Item = nullptr;
@@ -172,7 +165,7 @@ struct WriteEnv
 	const DynamicFields* EnvelopeDynamic = nullptr;
 	std::vector<Data>* Items = nullptr;
 	const CodecCommon* Common = nullptr;
-	//called for something that isn't an error but that the user should know
+	//for non-error warnings
 	std::function<void(const std::string&)> Warn;
 	msSinceEpoch_t Now = 0;
 };
@@ -180,9 +173,8 @@ struct WriteEnv
 //Evaluates a layout. Returns null Data for "no value". Throws TranslationError if the event can't be written.
 std::optional<Data> WriteLayout(const LayoutNode& node, WriteEnv& env);
 
-//The values captured from a message, by placeholder (eg. "<INDEX>", "<POINT:Name>")
-//	A default that's a point field, for a field that the message hasn't got, can only be found once the point is known:
-//	it's captured as DeferredDefaultPrefix + the field's placeholder, with the placeholder of the point field as the value.
+//Values captured from a message, by placeholder (eg. "<INDEX>")
+//	A default that's a point field is captured as DeferredDefaultPrefix + the field's placeholder (value: the point field's placeholder), as the point isn't known yet.
 using Captures = std::unordered_map<std::string,Value>;
 inline constexpr const char* DeferredDefaultPrefix = "\001default:";
 
@@ -192,26 +184,25 @@ struct ReadEnv
 	Captures* Out = nullptr;
 	//the items of an envelope are left for the caller
 	const Data** ItemsData = nullptr;
-	//a switch can only be decided once the point is known. If it isn't, the cases are skipped.
+	//a switch needs the point; without it the cases are skipped
 	const PointIdentity* Point = nullptr;
 	std::function<void(const std::string&)> Warn;
 };
 
-//Applies the conversion of a field to a value from a message and captures the result. Returns false (with the reason) if it fails.
+//Converts a message value per its field and captures it. False (with reason) on failure
 bool CaptureFieldValue(const FieldSpec& spec, const Value& raw, ReadEnv& env, std::string& why);
 
-//Splits text into literal pieces and the placeholders (and aliases) that it has
+//Splits text into literals and placeholders/aliases
 std::vector<LayoutNode::Piece> ScanPieces(const std::string& text, const CodecCommon& common);
 
-//Reads text made of literals and fields (what a Text layout and a Template are) with a regex, in which a field is the shortest text between the literals.
-//	escape: the literals are text. If not, they're regex (as a Template can have it).
-//	looseWhitespace: whitespace in a literal matches any whitespace, or none.
-//	A placeholder that's repeated is only captured the first time, and <SENDERNAME> isn't captured (it's not in a message).
+//Regex reader for text of literals and fields (Text layouts, Templates); a field matches the shortest text between literals.
+//	escape: literals are text, else regex. looseWhitespace: literal whitespace matches any whitespace or none.
+//	A repeated placeholder is captured once; <SENDERNAME> isn't captured.
 struct PlaceholderPattern
 {
 	//Throws TranslationError if the regex is bad
 	PlaceholderPattern(const std::vector<LayoutNode::Piece>& pieces, bool escape, bool looseWhitespace);
-	//The text of what each of Fields captured, in order. False if the text doesn't match.
+	//Captured text of each Field, in order. False if no match.
 	bool Match(const std::string& text, std::vector<std::string>& captured) const;
 
 	//the field that each capture is for
@@ -224,15 +215,14 @@ private:
 //Matches a layout against a message. Fills in the captures. Returns whether it matches.
 bool ReadLayout(const LayoutNode& node, const Data* data, ReadEnv& env, std::string& why);
 
-//Whether a layout has <ITEMS> in it
 
-//The first field in a layout that makes the output depend on more than the point (or empty if it's static for any one point)
+//First field that makes the output depend on more than the point, or empty
 std::string FirstNonStaticField(const LayoutNode& node, SourceLookupMethod lookup);
 
 //The <DYN:> values in captures
 DynamicFields DynamicOf(const Captures& captures);
 
-//The point's extra fields for a codec. Checks that the conversions of the fields that have them work for these values.
+//The point's extra fields; checks their conversions work for these values
 std::shared_ptr<const TypedPointFields> TypePointFieldsFor(const CodecCommon& common, const std::vector<FieldSpec>& point_specs, const ExtraPointFields& extra);
 
 //The value of a field for a switch (event side), then its case text
@@ -245,9 +235,6 @@ Value GetFieldValue(const FieldRef& ref, const WriteEnv& env, bool as_text);
 //	Throws TranslationError if the event can't be written.
 std::optional<Value> ApplyWrite(const FieldSpec& spec, Value value, const WriteEnv& env);
 
-/*********************************************************************/
-/*  Assembling events from what was read                             */
-/*********************************************************************/
 
 //Finds the point that a message is for (from the key, or the captured <POINT:> fields)
 //	and the pieces of identity that it has. Returns an error message if the message is bad.
@@ -281,9 +268,9 @@ public:
 	//Whether a codec of this type with no layout gets the default event layout (JSON and CBOR do)
 	virtual bool HasDefaultLayout() const { return false; }
 };
-//Called for each serialiser or deserialiser. Throws TranslationError if the definition is bad (a layout that the format can't write, say).
+//Called per serialiser/deserialiser; throws TranslationError if the definition is bad
 using WireFormatCreator = std::function<std::shared_ptr<const IWireFormat>(const Json::Value& definition, const CodecEnv& env)>;
-//Adds a codec type that has the layouts, fields and conversions of the JSON codec and a format of its own. (Protobuf is one.)
+//Adds a codec type sharing JSON's layouts, fields and conversions, with a format of its own (eg. Protobuf)
 void RegisterStructuredCodec(const std::string& type, WireFormatCreator creator);
 
 //The default event layout of the JSON and CBOR codecs (same members as the default template)

@@ -33,7 +33,6 @@ namespace
 {
 const char* const BindingMeta = "odc.PortTranslation";
 
-//What a serialise() cookie is: a nil, boolean, number or string, given back in the message
 struct LuaCookie
 {
 	odc::Value Val;
@@ -59,7 +58,7 @@ int PushError(lua_State* L, const std::string& err)
 	return 2;
 }
 
-//An optional string argument. False if it's something else. (It doesn't raise a Lua error: that would jump over the C++ objects that the caller has.)
+//Optional string argument. Returns false (rather than raising a Lua error across C++ frames) if it isn't one
 bool OptString(lua_State* L, int idx, std::string& out)
 {
 	out.clear();
@@ -73,7 +72,7 @@ bool OptString(lua_State* L, int idx, std::string& out)
 	return true;
 }
 
-//A cookie is a nil, boolean, number or string
+//A cookie is a nil, boolean, number or string; it's returned with the message
 bool CookieArg(lua_State* L, int idx, std::shared_ptr<void>& cookie)
 {
 	if(lua_isnoneornil(L,idx))
@@ -85,7 +84,7 @@ bool CookieArg(lua_State* L, int idx, std::shared_ptr<void>& cookie)
 	return true;
 }
 
-//The binding is the upvalue of the functions. Raises no Lua error. Returns null (with the error pushed) if the port has no engine.
+//The binding is the functions' upvalue. Returns null (error pushed) if the port has no engine; raises no Lua error
 odc::PortTranslation* Engine(lua_State* L, Binding*& binding, int& nret)
 {
 	binding = static_cast<Binding*>(lua_touserdata(L,lua_upvalueindex(1)));
@@ -319,7 +318,7 @@ int PushTranslationEvents(lua_State* const L, const odc::EventsOut& events)
 		lua_pushnil(L);
 	if(std::none_of(events.Items.begin(),events.Items.end(),[](const auto& i){ return bool(i.OnStatus); }))
 		return 3;
-	//callbacks[i]: function(status) for events[i], as for odc.PublishEvent()
+	//callbacks[i]: function(status) for events[i]
 	lua_createtable(L,static_cast<int>(events.Items.size()),0);
 	i = 0;
 	for(const auto& item : events.Items)

@@ -46,20 +46,20 @@
 namespace
 {
 
-//A script, and a Lua state for each thread that runs a conversion from it
+//A script, with a Lua state per thread that runs its conversions
 class ConversionScript: public std::enable_shared_from_this<ConversionScript>
 {
 public:
 	ConversionScript(std::string name, std::string content): Name(std::move(name)), Content(std::move(content)), Id(++NextId) {}
 	~ConversionScript()
 	{
-		//each thread closes its Lua state for this script when it next runs any script
+		//each thread closes its state for this script on its next script run
 		std::scoped_lock lck(DeadMutex);
 		DeadScripts.push_back(Id);
 		DeadScriptCount = DeadScripts.size();
 	}
 
-	//The keys of the compiled conversions that are gone, from the nth. Each thread takes their states out of its Lua state when it next uses this script.
+	//Keys of released compiled conversions; each thread drops their states on its next use of this script
 	void Forget(uint64_t key)
 	{
 		std::scoped_lock lck(DeadMutex);
@@ -75,7 +75,7 @@ public:
 	}
 	std::atomic<size_t> DeadKeyCount {0};
 
-	//Throws if the script is bad. Returns the names it registers.
+	//Throws if the script is bad. Returns the registered names
 	std::vector<std::string> Load()
 	{
 		auto& ts = ThreadState();
@@ -102,7 +102,7 @@ public:
 		}
 	};
 
-	//The Lua state for this thread, with the script loaded
+	//This thread's Lua state, script loaded
 	Thread& ThreadState()
 	{
 		thread_local std::unordered_map<uint64_t,std::unique_ptr<Thread>> states;
@@ -129,7 +129,7 @@ public:
 				{
 					luaL_checktype(L, 1, LUA_TTABLE);
 					lua_getfield(L, 1, "Name");
-					//(a string: a number would be converted when the names are listed, which breaks the traversal)
+					//(a string: converting a number in place breaks lua_next traversal)
 					if(lua_type(L, -1) != LUA_TSTRING)
 						return luaL_error(L, "register_conversion needs a Name, which is a string");
 					lua_getfield(L, 1, "Write");
@@ -173,7 +173,7 @@ public:
 	{}
 	~LuaCompiledConversion() override { Script->Forget(Key); }
 
-	//compiles on this thread, so a script or options error is found when the config loads
+	//compiles on this thread so script/options errors surface at config load
 	bool Check(std::string& error) const
 	{
 		lua_State* L = nullptr;
@@ -183,7 +183,6 @@ public:
 			L = Script->ThreadState().L;
 			top = lua_gettop(L);
 			State();
-			//(State() leaves the state on the stack)
 			lua_settop(L, top);
 			return true;
 		}
@@ -206,7 +205,7 @@ private:
 	uint64_t Key;
 	static inline std::atomic<uint64_t> NextKey {0};
 
-	//Leaves the conversion's table on the stack, and the state that Compile() made (loading it into this thread first if need be)
+	//Leaves the conversion's table and its Compile() state on the stack (loading the script into this thread first if needed)
 	lua_State* Push(const char* function) const
 	{
 		auto& ts = Script->ThreadState();
@@ -223,7 +222,7 @@ private:
 	{
 		auto& ts = Script->ThreadState();
 		auto L = ts.L;
-		//the states of conversions that are gone (from a reload) aren't kept
+		//states of released conversions aren't kept
 		if(Script->DeadKeyCount != ts.SweptKeys)
 			for(const auto key : Script->TakeDeadKeys(ts.SweptKeys))
 			{
@@ -247,7 +246,7 @@ private:
 		if(lua_isnil(L, -1))
 		{
 			lua_pop(L, 1);
-			//Compile(options): the state, or nil and the reason. A conversion without Compile has no state.
+			//Compile(options): the state, or nil and the reason. No Compile means no state
 			lua_getglobal(L, "__odc_conversions");
 			lua_getfield(L, -1, ConvName.c_str());
 			lua_remove(L, -2);
@@ -293,7 +292,7 @@ private:
 		int top = 0;
 		try
 		{
-			//(this loads the script, the first time on a thread, which can throw)
+			//(loads the script on first use per thread; can throw)
 			L = Script->ThreadState().L;
 			top = lua_gettop(L);
 			State();

@@ -497,14 +497,14 @@ Json::Value DataConcentrator::ListLogFilters()
 	return result;
 }
 
-//A reference to a loaded module, released with the last copy
+//A loaded module reference, released with the last copy
 using ModuleRef = std::shared_ptr<void>;
 static ModuleRef HoldModule(module_ptr lib)
 {
 	return ModuleRef(lib, [](void* m) { UnLoadModule(static_cast<module_ptr>(m)); });
 }
 
-//A log sink from a module that exports new_<Type>Sink() and delete_<Type>Sink() (null if it doesn't). The sink holds the module.
+//A log sink from a module exporting new_<Type>Sink() and delete_<Type>Sink() (null if absent). The sink holds the module
 static std::shared_ptr<spdlog::sinks::sink> MakeLogSink(const ModuleRef& lib, const std::string& type, const std::string& name, const std::string& file, const Json::Value& overrides)
 {
 	auto handle = static_cast<module_ptr>(lib.get());
@@ -515,7 +515,7 @@ static std::shared_ptr<spdlog::sinks::sink> MakeLogSink(const ModuleRef& lib, co
 	return std::shared_ptr<spdlog::sinks::sink>(make(name, file, overrides), [destroy, lib](spdlog::sinks::sink* p) { destroy(p); });
 }
 
-//The sink of a module named for the type of sink (add_logsink's TCP, SYSLOG and LUA)
+//Sink modules are named for the sink type (add_logsink's TCP, SYSLOG and LUA)
 static std::shared_ptr<spdlog::sinks::sink> LoadLogSink(const std::string& module, const std::string& name, const Json::Value& overrides)
 {
 	auto lib = LoadModule(GetLibFileName(module));
@@ -540,7 +540,7 @@ Json::Value DataConcentrator::AddLogSink(std::stringstream& ss, bool doReload)
 			std::stringstream level_params;
 			level_params << sinkname << " " << sinklevel;
 
-			//the sink is made by a module, with what's been read of the command as its config, and then takes an optional format
+			//the module makes the sink from the command's config; an optional format follows
 			auto add_sink = [&](const std::string& module, const Json::Value& conf, bool has_format) -> Json::Value
 					    {
 						    try
@@ -712,14 +712,13 @@ Json::Value DataConcentrator::DeleteLogSink(std::stringstream& ss)
 	}
 
 	ReloadLogSinks(LogSinks,log_flush_period);
-	removed.reset(); //(after the loggers are reloaded: it can have to wait for io)
+	removed.reset(); //after the loggers reload: destruction can wait for io
 	return IUIResponder::GenerateResult("Success");
 }
 
 std::pair<spdlog::level::level_enum,spdlog::level::level_enum> DataConcentrator::ConfigureLogSinks(const Json::Value& JSONRoot)
 {
 	//delete old ones in case this is a re-load
-	//(a removed sink is destroyed after the loggers are reloaded: it can have to wait for io, and not while the loggers are being dropped)
 	std::vector<spdlog::sink_ptr> removed;
 	for(const auto& sinkname : ConfigLogSinkNames)
 		if(auto it = LogSinks.find(sinkname); it != LogSinks.end())
@@ -883,7 +882,7 @@ void DataConcentrator::ProcessElements(const Json::Value& JSONRoot)
 	log->critical("Console level set to {}", spdlog::level::level_string_views[levels.second]);
 	log->info("Loading configuration... ");
 
-	//plugins are loaded before ports, because codec types and conversions are global and have to be there when a port is built
+	//plugins load before ports: codec types and conversions are global and must exist when ports are built
 	if(JSONRoot.isMember("Plugins"))
 		ProcessPlugins(JSONRoot["Plugins"]);
 
@@ -1146,10 +1145,10 @@ void DataConcentrator::ProcessPlugins(const Json::Value& Plugins)
 			log->error("{} : Dynamic library '{}' load failed skipping plugin...", PluginName, libfilename);
 			continue;
 		}
-		//each kind of plugin that stays loaded holds the library, so it's unloaded if there are none
+		//the library is unloaded unless a plugin kind that stays loaded holds it
 		const auto lib = HoldModule(pluginlib);
 
-		//what kinds of plugin does the library have? (it can be more than one)
+		//a library can provide more than one kind of plugin
 		size_t kinds = 0;
 		try
 		{
@@ -1171,7 +1170,7 @@ void DataConcentrator::ProcessPlugins(const Json::Value& Plugins)
 				kinds++;
 			}
 
-			//void init_<Type>Translation(Name, Filename, Overrides): it adds codec types and conversions, and stays loaded
+			//void init_<Type>Translation(Name, Filename, Overrides): adds codec types and conversions; stays loaded
 			auto init_translation = reinterpret_cast<void (*)(const std::string&, const std::string&, const Json::Value&)>(LoadSymbol(pluginlib, "init_"+type+"Translation"));
 			if(init_translation)
 			{
@@ -1466,7 +1465,7 @@ Json::Value DataConcentrator::FindChangedConfs(const std::string& collection_nam
 								pOld = std::make_shared<Json::Value>();
 							auto pNew = RecallOrCreate(new_filename);
 
-							//provisionally the same, so a loop that's in both configs ends the recursion
+							//provisionally the same, so a loop in both configs ends the recursion
 							file_cmp_cache[old_filename+"<=>"+new_filename] = true;
 							const auto different = withoutInherits(*pOld) != withoutInherits(*pNew) || inheritsAreDifferent(*pOld,*pNew);
 							file_cmp_cache[old_filename+"<=>"+new_filename] = !different;
@@ -1596,8 +1595,7 @@ bool DataConcentrator::ReloadConfig(const std::string &filename, const size_t di
 			log->info("Deleted UI: '{}'",del);
 	}
 
-	//log sink plugins that are deleted or changed go now, before the threads are parked: a sink can have to wait for io when it's destroyed
-	//	(a changed one is made again, with the other new plugins)
+	//deleted or changed log sink plugins go before the threads are parked: destruction can wait for io
 	{
 		std::vector<spdlog::sink_ptr> removed_sinks;
 		for(auto* names : {&deletedIUIs, &changedIUIs})
@@ -1854,7 +1852,7 @@ bool DataConcentrator::ReloadConfig(const std::string &filename, const size_t di
 		Log.Warn("Old config objects not deleted after {}ms - may be blocked. Trying again after asio un-parked",wait_count*5);
 
 	//create replacements and new
-	//plugins first: they can add what the ports need (codec types and conversions)
+	//plugins first: they add codec types and conversions that ports need
 	Log.Debug("Creating new and replacement Plugins.");
 	ProcessPlugins(changed_confs["Plugins"]);
 

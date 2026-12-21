@@ -34,9 +34,6 @@
 namespace odc
 {
 
-/*********************************************************************/
-/*  Point resolution                                                 */
-/*********************************************************************/
 
 std::string PointResolver::MakeKey(const std::vector<std::string>& values)
 {
@@ -80,13 +77,9 @@ std::shared_ptr<const TypedPointFields> ISerialiser::TypePointFields(const Extra
 	return typed;
 }
 
-/*********************************************************************/
-/*  Sync helpers                                                     */
-/*********************************************************************/
 
 void PostedWork::SetPublishSequenceGuarantee(bool guarantee)
 {
-	//(before the first input)
 	Ordered = guarantee;
 }
 
@@ -290,9 +283,6 @@ void SyncDeserialiser::FeedNow(const uint8_t* data, size_t size, const KeyContex
 		done(ok);
 }
 
-/*********************************************************************/
-/*  Built in codecs                                                  */
-/*********************************************************************/
 
 namespace
 {
@@ -353,10 +343,9 @@ const Json::Value* BuiltInCodec(const std::string& name)
 											  auto structured = DefaultEventLayoutDefinition();
 											  structured["Type"] = "JSON";
 											  m["builtin:default-json"] = structured;
-											  //Sparkplug B payloads. The points need a Name, and the type of their value: DataType (Int32, Float, Double, Boolean or String),
-											  //	DataTypeId (the Sparkplug number of that type) and an optional Alias. The variants are birth and data (for a device's points), and for the
-											  //	node: nbirth, death (what its will is) and ncmd (a rebirth request, with rebirth true). A message of the node variants is made from any point's event (the event is ignored),
-											  //	and is read with the variant (a message that has only an envelope has no events, but gives its <DYN:> values: seq and bdSeq).
+											  //Sparkplug B payloads. Points need a Name and their value's DataType (Int32, Float, Double, Boolean or String), DataTypeId (the Sparkplug type number) and optional Alias.
+											  //	Variants: birth and data (device points); nbirth, death (the will) and ncmd (rebirth request) for the node. Node variants are made from any point's event (ignored);
+											  //	when read, an envelope-only message has no events but gives its <DYN:> values (seq, bdSeq).
 											  m["builtin:sparkplug_b"] = ParseJson(R"({
 	"Type" : "Protobuf",
 	"DescriptorSet" : "builtin:sparkplug_b",
@@ -387,7 +376,7 @@ const Json::Value* BuiltInCodec(const std::string& name)
 	},
 	"PointIdentities" : [ ["Alias"], ["Name"] ]
 })");
-											  //The topics: spBv1.0/<group>/<DBIRTH|DDATA>/<node>/<device>, and for the node variants spBv1.0/<group>/<NBIRTH|NDEATH|NCMD>/<node>. Give the Group and Node as parameters.
+											  //Topics: spBv1.0/<group>/<DBIRTH|DDATA>/<node>/<device>, and spBv1.0/<group>/<NBIRTH|NDEATH|NCMD>/<node> for node variants. Takes Group and Node parameters.
 											  m["builtin:sparkplug_b-topic"] = ParseJson(R"({
 	"Type" : "Template",
 	"RequiredParams" : ["Group", "Node"],
@@ -406,9 +395,6 @@ const Json::Value* BuiltInCodec(const std::string& name)
 	return it == codecs.end() ? nullptr : &it->second;
 }
 
-/*********************************************************************/
-/*  Factory                                                          */
-/*********************************************************************/
 
 namespace
 {
@@ -420,8 +406,7 @@ struct Registry
 };
 Registry& GetRegistry()
 {
-	//Deliberately leaked. The creators are code that lives in (possibly dynamically loaded) modules,
-	//	which may be unloaded before static destruction.
+	//Deliberately leaked: creators can live in dynamically loaded modules that may unload before static destruction
 	static Registry& registry = *[]
 	{
 		auto reg = new Registry;

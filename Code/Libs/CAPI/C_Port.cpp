@@ -91,7 +91,6 @@ C_Port::C_Port(const std::string& aType, const std::string& aName,
 		throw std::runtime_error("C_Port missing required C API symbols");
 	}
 
-	//the library is given the config
 	ProcessFile();
 	Created(p_create(Type.c_str(), aName.c_str(), ConfigStr.c_str()), p_destroy);
 }
@@ -106,7 +105,7 @@ C_Port::~C_Port()
 
 void C_Port::Enable_()
 {
-	//(an enable waits for the disable that's in progress)
+	//an enable waits for the disable in progress
 	if(disabling)
 	{
 		enable_pending = true;
@@ -126,7 +125,7 @@ void C_Port::Disable_()
 		p_disable(GetCInst());
 		return;
 	}
-	//what's been given to the engine is serialised, and its outputs are made, before the library is told
+	//fed input is processed and its outputs made before the library is told
 	disabling = true;
 	pTranslation->Drain([this,h{handler_tracker}](bool)
 		{
@@ -155,7 +154,7 @@ void C_Port::Build()
 				     if(p_translation_error)
 					     p_translation_error(GetCInst(), err.c_str());
 			     };
-	//the channels are known when the library builds
+	//channels are known once the library has built
 	try
 	{
 		pTranslation = PortTranslation::Create(configJSON, std::move(outputs), GetStrand(), GetHandlerTracker());
@@ -192,7 +191,7 @@ void C_Port::Deserialised_(EventsOut&& events)
 	std::vector<C_DynamicValue> dynamic;
 	for(const auto& d : events.Envelope)
 		dynamic.push_back(DynamicToC(d, strings));
-	//the library owns the status callbacks it's given
+	//the library owns the callbacks it's given
 	std::vector<C_StatusCallback*> status_callbacks;
 	if(std::any_of(events.Items.begin(), events.Items.end(), [](const auto& i) { return bool(i.OnStatus); }))
 		for(const auto& item : events.Items)

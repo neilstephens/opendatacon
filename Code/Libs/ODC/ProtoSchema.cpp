@@ -52,10 +52,9 @@ std::vector<char> DescriptorBytes(const std::string& name)
 	return std::vector<char>(std::istreambuf_iterator<char>(f), {});
 }
 
-//(a pb_Name is its text, after a header)
 const char* Text(const pb_Name* n) { return reinterpret_cast<const char*>(n); }
 
-//the names in pb.h have a leading '.'
+//pb.h names have a leading '.'
 std::string FullName(const pb_Type* t)
 {
 	std::string name = Text(t->name);
@@ -112,12 +111,12 @@ Schema::Schema(const std::string& descriptor_set)
 {
 	const auto bytes = DescriptorBytes(descriptor_set);
 
-	//pb.h's state is only for reading the descriptors: what's kept is ours (and so is immutable, and free of pb.h)
+	//pb.h's state only serves reading the descriptors; what's kept is ours, immutable and free of pb.h
 	pb_State S;
 	pb_init(&S);
 	struct Guard { pb_State* S; ~Guard() { pb_free(S); } } guard{&S};
 	auto slice = pb_lslice(bytes.data(), bytes.size());
-	//(a set that stops part way through a tag loads what came before it: so all of it has to have been read)
+	//a set that stops part way through a tag loads what precedes it, so check all of it was read
 	if(pb_load(&S, &slice) != PB_OK || slice.p != slice.end)
 		throw TranslationError("'" + descriptor_set + "' isn't a descriptor set (make one with protoc --include_imports --descriptor_set_out)");
 
@@ -138,7 +137,7 @@ Schema::Schema(const std::string& descriptor_set)
 				e->Names.emplace(f->number, Text(f->name));
 				e->Numbers.emplace(Text(f->name), f->number);
 			}
-			//(pb_nextfield has one name for each number: the names table has the aliases too. Its entries are pb.h's pb_FieldEntry, which isn't in the header.)
+			//pb_nextfield has one name per number; the names table also has aliases
 			struct NameEntry
 			{
 				pb_Entry entry;
@@ -185,7 +184,7 @@ Schema::Schema(const std::string& descriptor_set)
 				auto it = enums.find(f->type);
 				field.Enumeration = it == enums.end() ? nullptr : it->second;
 			}
-			//pb.h's oneof index is from 1
+			//pb.h's oneof index is 1-based
 			field.Oneof = static_cast<int>(f->oneof_idx) - 1;
 			msg->Fields.push_back(std::move(field));
 		}
@@ -225,7 +224,6 @@ std::shared_ptr<const Schema> Schema::Get(const std::string& descriptor_set)
 	static std::mutex mutex;
 	static std::map<std::string,std::weak_ptr<const Schema>> cache;
 	std::scoped_lock lck(mutex);
-	//(the entries of schemas that nothing uses any more are dropped)
 	for(auto it = cache.begin(); it != cache.end();)
 		it = it->second.expired() ? cache.erase(it) : std::next(it);
 	if(auto found = cache[descriptor_set].lock())

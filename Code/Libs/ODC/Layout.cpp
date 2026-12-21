@@ -126,7 +126,7 @@ IfAbsent ParseIfAbsent(const Json::Value& j)
 	throw TranslationError("$IfAbsent has to be Omit, Null, Error or {\"Default\" : ...}");
 }
 
-//Builds a field from an options object. inherited is the codec's Fields entry for the same placeholder.
+//inherited is the codec's Fields entry for the same placeholder
 FieldSpec BuildSpec(const Json::Value& obj, const FieldRef& ref, const std::string& key, const FieldSpec* inherited, const CodecCommon& common)
 {
 	FieldSpec spec;
@@ -151,7 +151,7 @@ FieldSpec BuildSpec(const Json::Value& obj, const FieldRef& ref, const std::stri
 			if(m.empty() || m[0] != '$')
 				spec.ConversionOptions[m] = obj[m];
 	}
-	//(an inherited conversion is made again for a policy of its own)
+	//a policy of its own remakes an inherited conversion
 	if(obj.isMember("$As") || (obj.isMember("$OnRangeError") && spec.Conversion))
 	{
 		auto type = ConversionRegistry::Find(spec.ConversionName);
@@ -316,7 +316,6 @@ CodecCommon CodecCommon::Parse(const Json::Value& def, const CodecEnv& env)
 
 std::vector<LayoutNode::Piece> ScanPieces(const std::string& text, const CodecCommon& common)
 {
-	//split into literal text and placeholders
 	std::vector<LayoutNode::Piece> pieces;
 	std::string lit;
 	size_t pos = 0;
@@ -359,7 +358,7 @@ public:
 
 	bool HasSwitch = false;
 	bool EnvelopeScope = false;
-	//the point fields that have a conversion, so they can be checked for each point when the codec is built
+	//point fields with a conversion, checked per point when the codec is built
 	std::vector<FieldSpec> PointSpecs;
 	//all the point fields, in order
 	std::vector<std::string> PointFieldNames;
@@ -524,7 +523,6 @@ private:
 
 	void CheckCaseKey(const FieldSpec& on, const std::string& key)
 	{
-		//the values that an event type can have are known now
 		if(on.Ref.Kind != FieldKind::EventType)
 			return;
 		if(!EventTypeFromValue(Value(key)))
@@ -759,7 +757,6 @@ Value GetFieldValue(const FieldRef& ref, const WriteEnv& env, bool as_text)
 		}
 		case FieldKind::Dyn:
 		{
-			//an item has its own, and the envelope has the batch's
 			const DynamicFields* dyn = ctx ? &ctx->Dynamic : env.EnvelopeDynamic;
 			if(dyn)
 				for(const auto& [name, value] : *dyn)
@@ -863,7 +860,7 @@ std::shared_ptr<const TypedPointFields> TypePointFieldsFor(const CodecCommon& co
 	auto typed = std::make_shared<TypedPointFields>();
 	for(const auto& [name, text] : extra)
 		typed->emplace(name, text);
-	//check that each conversion works for the point's value, so a bad value stops the config loading
+	//a bad value stops the config loading
 	auto check = [&](const FieldSpec& spec)
 			 {
 				 auto it = typed->find(spec.Ref.Name);
@@ -1005,7 +1002,6 @@ std::optional<Data> WriteLayout(const LayoutNode& node, WriteEnv& env)
 /*  Reading                                                          */
 /*********************************************************************/
 
-//Applies the conversion of a field to a value from a message, and captures it
 bool CaptureFieldValue(const FieldSpec& spec, const Value& raw, ReadEnv& env, std::string& why)
 {
 	const auto& ref = spec.Ref;
@@ -1347,7 +1343,6 @@ std::shared_ptr<EventInfo> AssembleEvent(const Captures& item, const Captures* e
 	const auto& cc = common.Conversion;
 	const auto& point = resolution.Point;
 	const bool have_fallback = point.has_value();
-	//defaults that are point fields can be filled in now that the point is known
 	Captures filled;
 	const Captures* captures = &item;
 	for(const auto& [name, value] : item)
@@ -1496,7 +1491,7 @@ std::shared_ptr<EventInfo> AssembleEvent(const Captures& item, const Captures* e
 				}
 			if(any)
 			{
-				//what the message doesn't have comes from the point's field of that name, then a parameter
+				//else the point's field of that name, then a parameter
 				for(const auto& name : names)
 				{
 					if(parts.count(name))

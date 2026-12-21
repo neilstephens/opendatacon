@@ -65,7 +65,7 @@ private:
 	DllImport static std::unordered_map<std::string,std::shared_ptr<Json::Value>> JSONFileCache;
 };
 
-//The config of a plugin that has no structure of its own: the members of the file, and then of the overrides
+//Config for a plugin without its own structure: the file's members, then the overrides'
 class FlatConfig: public ConfigParser
 {
 public:

@@ -27,13 +27,11 @@
  * TranslationGoldenTests.cpp
  *
  *  Regression ("golden") tests that pin the byte-exact behaviour of the translation engine for the
- *  configurations that are in use, as documented in Code/Libs/ODC/TranslationConfig.md.
+ *  configurations.
  *
- *  They were first written (Phase 0) for the Template and CBOR translation before the redesign (see Plan.md), and ported to the codecs:
- *  the Template ones are byte for byte the same, except for the datetime (RFC 3339 in UTC by default) and the default CBOR,
- *  which is a new design. Expected values were worked out independently of the code under test
- *  (eg. the CBOR bytes and the datetime/base64 text were produced with Python), not copied from its output.
- *  Where a test pins behaviour that is a known limitation, a comment says so.
+ *  Expected values were worked out independently of the code under test
+ *  (eg. the CBOR bytes and the datetime/base64 text were produced independently), not copied from its output.
+ *  Where a test pins a known limitation, a comment says so.
  */
 
 #include "../TranslationTestHelpers.h"

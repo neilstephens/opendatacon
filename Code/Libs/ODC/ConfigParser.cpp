@@ -90,7 +90,7 @@ void ConfigParser::ProcessFile()
 	{
 		if(!ConfOverrides.isNull())
 		{
-			//Like a config file, the overrides can inherit from other files.
+			//overrides can inherit from other files, like a config file
 			if(ConfOverrides.isObject() && ConfOverrides.isMember("Inherits") && ConfOverrides["Inherits"].isArray())
 				for(Json::ArrayIndex n=0; n<ConfOverrides["Inherits"].size(); n++)
 				{

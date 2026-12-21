@@ -211,9 +211,6 @@ void CheckDefinition(const Json::Value& def, const Message& root)
 				check_set(def["Variants"][name], "Variants." + name + ".");
 }
 
-/*********************************************************************/
-/*  UTF-8                                                            */
-/*********************************************************************/
 
 bool ValidUtf8(const char* p, size_t n)
 {
@@ -281,7 +278,7 @@ public:
 	void Fixed64(uint64_t v) { Need(pb_addfixed64(&b, v)); }
 	void Raw(const uint8_t* p, size_t n) { Need(pb_addslice(&b, pb_lslice(reinterpret_cast<const char*>(p), n))); }
 	void Str(const char* p, size_t n) { Need(pb_addbytes(&b, pb_lslice(p, n))); }
-	//a length delimited part: the length goes in front of what f writes
+	//length-delimited: the length precedes what f writes
 	template<typename F>
 	void Delimited(F&& f)
 	{
@@ -301,8 +298,8 @@ private:
 	pb_Buffer b;
 };
 
-//Writes a value of a field (what's after the tag). Returns false, without writing, for a default value that a field without presence doesn't write.
-//	(When it's not a field of its own, as an element of a packed field, there's no default to leave out.)
+//Writes a field's value (after the tag). Returns false, writing nothing, for a default that a field without presence omits.
+//	Not applied to elements of a packed field.
 bool WriteScalar(Writer& w, const Field& field, const Value& v, const ConvContext& cc, bool own_field, bool implicit)
 {
 	const bool tagged = own_field;
@@ -456,7 +453,7 @@ void EncodeSubmessage(Writer& w, const Field& field, const Data& data, const Con
 	w.Delimited([&]{ EncodeMessage(w, *field.Msg, data, cc, depth + 1); });
 }
 
-//The fields that the members of data are, by their position in the message (so in the order of their numbers): a oneof's name has the member that's set
+//The members of data by field position (so in number order); a oneof's name holds its set member
 void Collect(const Message& msg, const Data& data, const ConvContext& cc, std::vector<const Data*>& out)
 {
 	for(const auto& [key, value] : data.Entries)
@@ -474,7 +471,7 @@ void Collect(const Message& msg, const Data& data, const ConvContext& cc, std::v
 		}
 		if(!field)
 			Fail("The message " + msg.FullName + " has no field '" + name + "'");
-		//one that's there twice is the last
+		//a duplicate: the last wins
 		out[msg.IndexOf(*field)] = &value;
 	}
 }
@@ -547,7 +544,7 @@ void EncodeMessage(Writer& w, const Message& msg, const Data& data, const ConvCo
 /*  The wire to Data                                                 */
 /*********************************************************************/
 
-//Why a message can't be read: Decode() gives it the name of the message
+//Decode() adds the message name
 struct WireError
 {
 	std::string Why;
@@ -557,8 +554,8 @@ struct WireError
 
 Data DecodeMessage(const Message& msg, pb_Slice s, int depth);
 
-//A oneof's member is in the Data twice (by its name, and under the oneof's), so messages nested in oneofs double at each level.
-//	The nodes that are copied are counted, so that a hostile message can't make that exponential.
+//A oneof's member is in the Data twice (by name and under the oneof's), so nesting doubles per level;
+//	copied nodes are counted to stop a hostile message making it exponential.
 const size_t MaxOneofCopies = 1000000;
 thread_local size_t OneofCopies = 0;
 
@@ -649,7 +646,7 @@ TimeValue DecodeTimestamp(pb_Slice s)
 		else if(!pb_skipvalue(&s, tag))
 			Bad("a Timestamp is cut short");
 	}
-	//(the times that an event can have: from 1970, and not so late that the milliseconds overflow)
+	//events range from 1970 and mustn't overflow milliseconds
 	if(seconds < 0 || seconds > std::numeric_limits<int64_t>::max() / 1000 - 1)
 		Bad("a Timestamp is out of range");
 	return TimeValue{static_cast<uint64_t>(seconds * 1000 + nanos / 1000000)};
@@ -670,7 +667,6 @@ Data DecodeValue(const Field& field, pb_Slice* s, int depth)
 	return field.Type == Kind::Message ? DecodeSubmessage(field, s, depth) : DecodeScalar(field, s);
 }
 
-//what a field without presence is when the message hasn't got it
 Data DefaultOf(const Field& field)
 {
 	switch(field.Type)
@@ -706,7 +702,7 @@ Data DecodeMessage(const Message& msg, pb_Slice s, int depth)
 		bool Seen = false;
 		Data One;
 		std::vector<Data> List;
-		//a singular message: all the times it came, one after the other. (Reading them like that merges them.)
+		//a singular message that arrives repeatedly is concatenated, which merges it
 		std::string Parts;
 	};
 	std::vector<Slot> slots(msg.Fields.size());
@@ -721,7 +717,7 @@ Data DecodeMessage(const Message& msg, pb_Slice s, int depth)
 			Bad("there's a field with the number 0");
 		const auto* field = msg.FindByNumber(static_cast<int32_t>(pb_gettag(tag)));
 		const auto wire_type = pb_gettype(tag);
-		//(a map or a group isn't read, as a field that isn't known isn't)
+		//maps and groups are skipped like unknown fields
 		if(!field || field->IsMap || field->Type == Kind::Group)
 		{
 			if(!pb_skipvalue(&s, tag))
@@ -762,7 +758,7 @@ Data DecodeMessage(const Message& msg, pb_Slice s, int depth)
 		slot.Seen = true;
 		if(field->Oneof >= 0)
 		{
-			//the last member of a oneof is the one that's set
+			//the last member seen is the one that's set
 			auto& current = oneof_member[static_cast<size_t>(field->Oneof)];
 			const auto me = static_cast<int>(msg.IndexOf(*field));
 			if(current >= 0 && current != me)
@@ -796,7 +792,7 @@ Data DecodeMessage(const Message& msg, pb_Slice s, int depth)
 		else if(!field.Presence)
 			map.Entries.emplace_back(Value(field.Name), DefaultOf(field));
 	}
-	//a oneof's member is also there under the name of the oneof
+	//a oneof's member is also under the oneof's name
 	for(size_t i = 0; i < msg.Oneofs.size(); ++i)
 	{
 		if(msg.Oneofs[i].Synthetic || oneof_member[i] < 0 || !slots[static_cast<size_t>(oneof_member[i])].Seen)
@@ -868,7 +864,6 @@ public:
 			{
 				const uint8_t head[5] = {0, static_cast<uint8_t>(SchemaId >> 24), static_cast<uint8_t>(SchemaId >> 16), static_cast<uint8_t>(SchemaId >> 8), static_cast<uint8_t>(SchemaId)};
 				w.Raw(head, sizeof(head));
-				//[0] is one byte
 				if(Indexes.size() == 1 && Indexes[0] == 0)
 					w.Varint(0);
 				else
@@ -882,7 +877,6 @@ public:
 		}
 	}
 
-	//Returns where the message starts
 	std::pair<const uint8_t*, size_t> Unwrap(const uint8_t* data, size_t size) const
 	{
 		auto s = pb_lslice(reinterpret_cast<const char*>(data), size);

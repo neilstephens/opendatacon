@@ -28,7 +28,7 @@
 
 #define SUITE(name) "DNP3PortEndToEndTestSuite - " name
 
-//check one snapshot of both statuses, so a link flapping after the wait can't fail the check
+//checks one snapshot of both statuses
 static void RequireLinksUp(const std::shared_ptr<DataPort>& master, const std::shared_ptr<DataPort>& outstation)
 {
 	const std::string up = "Port enabled - link up (unreset)";

@@ -23,7 +23,7 @@ set(lua_lib_filename ${CMAKE_SHARED_LIBRARY_PREFIX}${LUA_LIBNAME}${CMAKE_SHARED_
 configure_file(DynamicSymbols.cpp.in ${CMAKE_CURRENT_SOURCE_DIR}/DynamicSymbols.cpp)
 file(GLOB ${PROJECT_NAME}_SRC *.cpp *.h include/Lua/*.h DynamicSymbols.cpp.in)
 
-#lua-protobuf: its Lua binding (pb.c, which has pb.h in it: privately, so it doesn't clash with the one in libODC) and protoc.lua, built in as bytes
+#lua-protobuf: pb.c (its pb.h is private, to avoid clashing with libODC's) and protoc.lua embedded as bytes
 set(LUA_PROTOBUF_DIR "${CMAKE_SOURCE_DIR}/Code/submodules/lua-protobuf")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${LUA_PROTOBUF_DIR}/protoc.lua)
 file(READ ${LUA_PROTOBUF_DIR}/protoc.lua PROTOC_LUA_HEX HEX)

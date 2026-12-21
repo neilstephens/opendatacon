@@ -35,7 +35,7 @@ struct PortTranslation::State
 	std::shared_ptr<strand_t> Strand;
 	std::weak_ptr<void> Tracker;
 
-	//Runs f unless closed: on the strand if there is one
+	//Runs f unless closed, on the strand if there is one
 	template<typename F>
 	static void Run(const std::shared_ptr<State>& self, F&& f)
 	{
@@ -45,7 +45,6 @@ struct PortTranslation::State
 				f();
 			return;
 		}
-		//(not once the port's tracker is gone: the port is being destroyed)
 		auto tracker = self->Tracker.lock();
 		if(!tracker)
 			return;
@@ -99,7 +98,7 @@ PortTranslation::PortTranslation(std::unique_ptr<TranslationEngine> aEngine, Out
 	state->Strand = std::move(strand);
 	state->Tracker = std::move(tracker);
 
-	//the handlers hold the state, not the engine: so they never hold the last reference to it
+	//the handlers hold the state, not the engine, so never its last reference
 	auto s = state;
 	engine->SetOutputs(
 		s->Out.Messages ? TranslationEngine::MessageHandler([s](TranslationEngine::Message&& msg)
@@ -131,7 +130,6 @@ void PortTranslation::CheckEvents() const
 {
 	if(state->Closed)
 		throw TranslationError("The translation is closed");
-	//(a codec that reads messages can take events too)
 	if(!engine->AcceptsEvents())
 		throw TranslationError("The port doesn't take serialised messages, so nothing here serialises events");
 }

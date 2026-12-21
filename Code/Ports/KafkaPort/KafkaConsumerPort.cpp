@@ -40,7 +40,7 @@ void KafkaConsumerPort::Build()
 	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
 
 	//resolve keys and build the deserialisers
-	//events (from any codec, at any time) are published as they come
+	//events from any codec are published as they arrive
 	auto weak_self = weak_from_this();
 	PortTranslation::Outputs outputs;
 	outputs.Events = [weak_self,this](EventsOut&& events)
@@ -69,7 +69,7 @@ void KafkaConsumerPort::Build()
 		Log.Warn("{}: Consumer client.id is not set in the properties, this may cause issues when reloading/restarting (can't resume from the same offset)", Name);
 	}
 
-	//the port commits offsets itself, once records are fed to the codecs, so the client mustn't as well
+	//the port commits offsets itself once records are fed to the codecs, so the client mustn't
 	if(const auto auto_commit = pConf->NativeKafkaProperties.getProperty("enable.auto.commit"); auto_commit && (*auto_commit == "true" || *auto_commit == "1"))
 		Log.Warn("{}: Consumer enable.auto.commit is true in the properties: ignoring it, as the port commits offsets itself once records are fed to the codecs", Name);
 	pConf->NativeKafkaProperties.put("enable.auto.commit", "false");
@@ -99,7 +99,7 @@ void KafkaConsumerPort::Event(std::shared_ptr<const EventInfo> event, const std:
 	}
 
 	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
-	//a codec that reads the messages and takes events too (a script that has both) is given the events. (What it writes isn't sent.)
+	//a codec that also takes events is given them (what it writes isn't sent)
 	if(!pConf->pEngine->AcceptsEvents())
 	{
 		(*pStatusCallback)(odc::CommandStatus::NOT_SUPPORTED);
@@ -127,7 +127,7 @@ void KafkaConsumerPort::BuildConsumer()
 	}
 }
 
-//Called by the consumer, from polling and subscribing on the strand, or from closing it, on any thread: weak_consumer is gone by then
+//Called by the consumer from polling/subscribing on the strand, or on any thread when closing (weak_consumer is gone by then)
 void KafkaConsumerPort::RebalanceCallback(const std::weak_ptr<KCC::KafkaConsumer>& weak_consumer, kafka::clients::consumer::RebalanceEventType et, const kafka::TopicPartitions& tps)
 {
 	auto pConsumer = weak_consumer.lock();
@@ -137,7 +137,7 @@ void KafkaConsumerPort::RebalanceCallback(const std::weak_ptr<KCC::KafkaConsumer
 	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
 	if(et == kafka::clients::consumer::RebalanceEventType::PartitionsRevoked)
 	{
-		//the new owner starts from the committed offsets, so commit what's been fed to the codecs (they finish it)
+		//the new owner starts from committed offsets, so commit what's been fed to the codecs
 		kafka::TopicPartitionOffsets offsets;
 		for(const auto& tp : tps)
 		{
@@ -186,14 +186,14 @@ void KafkaConsumerPort::RebalanceCallback(const std::weak_ptr<KCC::KafkaConsumer
 void KafkaConsumerPort::Subscribe()
 {
 	if(subscribed) return;
-	//(there's none if it couldn't be built, or the port is going down)
+	//(none if it couldn't be built or the port is going down)
 	auto pConsumer = pKafkaConsumer;
 	if(!pConsumer)
 		return;
 	try
 	{
 		//FIXME: this is blocking and throws on timeout!
-		//(the consumer can outlive the port, while the codecs finish: its callbacks mustn't use a port that's gone)
+		//(the consumer can outlive the port: its callbacks mustn't use a dead port)
 		auto weak_self = weak_from_this();
 		std::weak_ptr<KCC::KafkaConsumer> weak_consumer = pConsumer;
 		pConsumer->subscribe(mTopics,[weak_self,weak_consumer,this](kafka::clients::consumer::RebalanceEventType et, const kafka::TopicPartitions& tps)
@@ -237,10 +237,9 @@ void KafkaConsumerPort::PortDown()
 	pKafkaConsumer.reset();
 	subscribed = false;
 	FedOffsets.clear();
-	//(none, if it couldn't be built)
 	if(!pConsumer)
 		return;
-	//what's been fed to the codecs is finished and published before the consumer is closed (its offsets were committed when it was fed)
+	//what's been fed to the codecs is finished and published before the consumer closes (offsets were committed on feed)
 	pConf->pEngine->Drain([pConsumer](bool){});
 }
 
@@ -258,10 +257,10 @@ void KafkaConsumerPort::Poll(std::weak_ptr<asio::steady_timer> wTimer)
 		Subscribe();
 
 	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
-	//if the codecs are behind, don't poll: that's the same as there being nothing to poll, and backs off in the same way
+	//if the codecs are behind, don't poll; back off as for nothing to poll
 	const bool codecs_behind = RecordsInFlight >= pConf->MaxRecordsInFlight;
 
-	//(the records go before the consumer: they mustn't outlive it, and this can be the last reference to it)
+	//(records go before the consumer: they mustn't outlive it, and this may be its last reference)
 	auto pConsumer = pKafkaConsumer;
 	std::vector<KCC::ConsumerRecord> Records;
 
@@ -273,7 +272,6 @@ void KafkaConsumerPort::Poll(std::weak_ptr<asio::steady_timer> wTimer)
 		}
 		catch(const std::exception& e)
 		{
-			//(and back off, as for nothing to read: polling carries on)
 			Log.Error("{}: Failed to poll records: {}", Name, e.what());
 		}
 	}
@@ -294,7 +292,7 @@ void KafkaConsumerPort::Poll(std::weak_ptr<asio::steady_timer> wTimer)
 		PollBackoff_ms = 1;
 	}
 
-	//once the records are fed to the codecs they're the codecs' to finish, so their offsets are committed
+	//once fed to the codecs the offsets are committed; the codecs finish the records
 	kafka::TopicPartitionOffsets offsets;
 	RecordsInFlight += Records.size();
 	for(const auto& record : Records)
@@ -328,7 +326,6 @@ void KafkaConsumerPort::ProcessRecord(const KCC::ConsumerRecord& record)
 {
 	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
 
-	//the engine looks up the deserialiser using the topic and key, and the events go to PublishEvents()
 	auto weak_self = weak_from_this();
 	bool matched = pConf->pEngine->FeedPayload(
 		record.topic(),
@@ -355,7 +352,6 @@ void KafkaConsumerPort::PublishEvents(EventsOut&& events)
 		if(item.Event->GetSourcePort().empty())
 			item.Event->SetSource(Name);
 
-		//the codec can wait for the result (of a command, say)
 		if(item.OnStatus)
 			PublishEvent(item.Event,std::make_shared<std::function<void (CommandStatus)>>(item.OnStatus));
 		else

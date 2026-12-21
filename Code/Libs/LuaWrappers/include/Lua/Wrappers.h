@@ -40,7 +40,7 @@
 
 extern "C" void ExportMetaTables(lua_State* const L);
 
-//network: whether the script gets the network objects (odc.TCPSocket, odc.TLSSocket, odc.HTTPServer, odc.HTTPClient, odc.HTTP): see NetAccess.h
+//network: whether the script gets the network objects (odc.TCPSocket, odc.TLSSocket, odc.HTTPServer, odc.HTTPClient, odc.HTTP)
 inline void ExportWrappersToLua(lua_State* const L,
 	std::shared_ptr<odc::strand_t> pSyncStrand,
 	std::shared_ptr<void> handler_tracker,
@@ -70,7 +70,7 @@ inline void ExportWrappersToLua(lua_State* const L,
 	}
 	//Translation
 	ExportTranslationWrappers(L);
-	//Protobuf (pb and protoc, by require)
+	//Protobuf (pb and protoc via require)
 	ExportProtobufModule(L);
 }
 

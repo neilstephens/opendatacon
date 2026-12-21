@@ -21,9 +21,8 @@
  * FieldModel.h
  *
  *  The values that translation codecs move between events and messages: typed values, the placeholders
- *  that name them (<INDEX>, <PAYLOAD:part>, <POINT:name>, ...), conversions between types (named, and global
- *  like codec types), and the parts of composite payloads and of quality flags.
- *  See Code/Libs/ODC/TranslationConfig.md.
+ *  that name them (<INDEX>, <PAYLOAD:part>, <POINT:name>, ...), named conversions between types, and the
+ *  parts of composite payloads and quality flags.
  *
  *  Author: Neil Stephens
  */
@@ -49,7 +48,7 @@
 namespace odc
 {
 
-//An event or config error that stops one message (or the config loading)
+//An event or config error that stops one message or the config loading
 class TranslationError: public std::runtime_error
 {
 public:
@@ -59,7 +58,7 @@ public:
 //What to do when a value doesn't fit its target
 enum class OnRangeError { Error, Clamp, Default };
 
-//Event attributes that are numbers in the event, but mean something else
+//An event attribute that is stored as a number but is an enumeration
 struct EnumValue
 {
 	enum class Kind: uint8_t { EventType, ControlCode, CommandStatus, ConnectState, QualityFlags };
@@ -80,13 +79,13 @@ using Value = std::variant<std::monostate,bool,int64_t,uint64_t,double,std::stri
 
 inline bool IsAbsent(const Value& v) { return std::holds_alternative<std::monostate>(v); }
 
-//Extra, per-point, name/value pairs from the point translation map. Available to codecs as <POINT:name>
+//Per-point name/value pairs from the point translation map: <POINT:name>
 using ExtraPointFields = std::unordered_map<std::string, std::string>;
-//The same, converted for a codec when it's built (a codec can say how it wants a field: see Fields)
+//ExtraPointFields converted at codec build time to the types the codec wants
 using TypedPointFields = std::unordered_map<std::string, Value>;
-//Values that a codec is created with: <PARAM:name>
+//Values a codec is created with: <PARAM:name>
 using CodecParams = std::unordered_map<std::string, Value>;
-//Values that the port gives with each message: <DYN:name>. Small, so a flat vector.
+//Values the port gives with each message: <DYN:name>
 using DynamicFields = std::vector<std::pair<std::string, Value>>;
 
 /*********************************************************************/
@@ -99,7 +98,7 @@ enum class FieldKind
 	PointField, Param, Dyn, Now, Uuid, Items, ItemCount
 };
 
-//Which source lookup a SenderName/SourcePort placeholder can be static for
+//Which source lookup makes a SenderName/SourcePort placeholder static
 enum class SourceLookupMethod
 {
 	SenderName,
@@ -111,16 +110,16 @@ struct FieldRef
 {
 	FieldKind Kind = FieldKind::Index;
 	std::string Name; //the part, flag, point field, parameter or dynamic field name
-	//The placeholder as it is written, eg. "<PAYLOAD:Code>"
+	//As written, eg. "<PAYLOAD:Code>"
 	std::string Text() const;
-	//Whether it's the same for every message for a point (see the keys section of the guide)
+	//Whether it's the same for every message for a point
 	bool IsStatic(SourceLookupMethod lookup) const;
-	//Whether it belongs in an item (as opposed to an envelope)
+	//Whether it belongs in an item rather than an envelope
 	bool IsItemField() const;
 	friend bool operator==(const FieldRef&, const FieldRef&) = default;
 };
 
-//Parses one whole placeholder: "<NAME>" or "<NAME:arg>". Returns nothing if it isn't a built-in placeholder.
+//Parses "<NAME>" or "<NAME:arg>". Returns nothing if it isn't a built-in placeholder.
 std::optional<FieldRef> ParsePlaceholder(const std::string& text);
 //Whether a name is a built-in placeholder name (so can't be an alias)
 bool IsBuiltInPlaceholderName(const std::string& name);
@@ -129,7 +128,7 @@ bool IsBuiltInPlaceholderName(const std::string& name);
 /*  Values and conversions                                           */
 /*********************************************************************/
 
-//Options for text conversion of values
+//Options for converting values to text
 struct ConvContext
 {
 	DataToStringMethod OctetStrings = DataToStringMethod::Base64;
@@ -145,22 +144,22 @@ struct ConvResult
 	static ConvResult Range(std::string msg) { return {Status::RangeError, std::move(msg)}; }
 };
 
-//The types that a value can be converted to
+//Conversion target types
 enum class FieldType { Any, Bool, Int, UInt, Double, Float, Text, Bytes, Time, EventType, ControlCode, CommandStatus, ConnectState, QualityFlags };
 
-//The default conversion of a value to a type (see "Default conversions" in the guide)
+//Default conversion of a value to a type
 ConvResult ConvertValue(const Value& in, FieldType to, Value& out, OnRangeError policy, const ConvContext& cc);
 
-//Overlays the members given in a JSON object (Zone, Format, Ambiguous) onto base. Only the chrono style is used in translation.
-//	Throws TranslationError if the options are invalid, including a legacy style pattern (%S.%e) that chrono patterns don't need.
+//Overlays the JSON members (Zone, Format, Ambiguous) onto base. Only the chrono style is used.
+//Throws TranslationError if invalid, including a legacy style pattern (%S.%e).
 DateTimeOptions TranslationDateTimeOptions(const Json::Value& json, const DateTimeOptions& base);
 
-//A value as text, as a template writes it
+//A value as text, as templates write it
 std::string ValueToText(const Value& v, const ConvContext& cc);
-//A value as a JSON value, for debugging and messages
+//A value as JSON text, for messages
 std::string ValueDescription(const Value& v);
 
-//A conversion that was compiled (and checked) when the config loaded. Immutable, and called from any thread.
+//A conversion compiled and checked at config load. Immutable; callable from any thread.
 class ICompiledConversion
 {
 public:
@@ -171,13 +170,13 @@ public:
 	virtual ConvResult Read(const Value& in, Value& out) const = 0;
 };
 
-//Everything that Compile() can look at
+//Input to IConversionType::Compile()
 struct ConversionSpec
 {
-	//the other members of the field: "Factor", "Map", "Zone", ...
+	//the field's other members: "Factor", "Map", "Zone", ...
 	Json::Value Options;
 	OnRangeError Policy = OnRangeError::Error;
-	ConvContext Context; //the codec's, then the port's, defaults
+	ConvContext Context; //codec defaults, then port defaults
 };
 
 class IConversionType
@@ -185,19 +184,19 @@ class IConversionType
 public:
 	virtual ~IConversionType() = default;
 	virtual std::string Name() const = 0;
-	//Checks the options. Returns nullptr, with the reason, if it can't be made.
+	//Returns nullptr, with the reason in error, if the options are invalid
 	virtual std::shared_ptr<const ICompiledConversion> Compile(const ConversionSpec& spec, std::string& error) const = 0;
 };
 
-//Global, like the codec types. The built-in conversions are registered when it's first used.
+//Global registry. Built-in conversions are registered on first use.
 class ConversionRegistry
 {
 public:
-	//A name that's taken is an error (std::invalid_argument)
+	//Throws std::invalid_argument if the name is taken
 	static void Register(std::shared_ptr<const IConversionType> type);
-	//Returns nullptr if there's no conversion of that name
+	//Returns nullptr if not found
 	static std::shared_ptr<const IConversionType> Find(const std::string& name);
-	//Convenience: a conversion made from two functions
+	//A conversion from a compile function
 	static std::shared_ptr<const IConversionType> FromFunctions(const std::string& name,
 		std::function<std::shared_ptr<const ICompiledConversion>(const ConversionSpec&, std::string&)> compile);
 };
@@ -206,27 +205,27 @@ public:
 /*  Payloads and quality have parts                                  */
 /*********************************************************************/
 
-//The names of the parts of a composite payload type (empty if the payload type has none)
+//Part names of a composite payload type (empty if not composite)
 const std::vector<std::string>& PayloadPartNames(EventType type);
 inline bool IsCompositePayload(EventType type) { return !PayloadPartNames(type).empty(); }
 //The quality flags that can be named
 const std::vector<std::pair<std::string,QualityFlags>>& QualityFlagNames();
-//Throws TranslationError for a <QUALITY:x> or <PAYLOAD:x> that can never be right, so that it's found when the codec is made
+//Throws TranslationError for a <QUALITY:x> or <PAYLOAD:x> that can never be valid, so it's found at codec build
 void CheckFieldRef(const FieldRef& ref);
 
-//A scalar payload as a value (monostate for a composite payload, or none)
+//A scalar payload as a value (monostate if composite or none)
 Value PayloadValue(const EventInfo& event);
-//A part of a composite payload (monostate if the type hasn't got it)
+//A part of a composite payload (monostate if absent)
 Value PayloadPartValue(const EventInfo& event, const std::string& part);
 //The parts of a composite payload, in order
 std::vector<std::pair<std::string,Value>> PayloadPartValues(const EventInfo& event);
 
-//Sets a scalar payload from a value (a number, text, bytes, ...). Throws TranslationError if it can't be.
+//Throws TranslationError if the value can't be set as the payload
 void SetPayloadFromValue(EventInfo& event, const Value& v, const ConvContext& cc);
-//Sets a composite payload from its parts. Parts that aren't given have the payload's default value.
+//Parts not given keep the payload's default value
 void SetPayloadFromParts(EventInfo& event, const std::map<std::string,Value>& parts, const ConvContext& cc);
 
-//The type of a value that's an event type, from a number or a name
+//An event type from a number or name
 std::optional<EventType> EventTypeFromValue(const Value& v);
 
 } //namespace odc

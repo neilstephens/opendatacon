@@ -20,8 +20,7 @@
 /*
  * C_Instance.h
  *
- *  What the wrappers of the C API's kinds (ports and transforms) share: the instance that the library made, and
- *  what the host does for it (logging, timers, config).
+ *  Base of the C API wrappers (ports, transforms): the library's instance and the host services for it (logging, timers, config).
  *
  *  Author: Neil Stephens
  */
@@ -46,7 +45,7 @@ class C_Instance
 public:
 	virtual ~C_Instance() = default;
 
-	//the instance that the library made: the key of host calls. Null once it's destroyed.
+	//The library's instance; the key of host calls. Null once destroyed.
 	void* GetCInst() const { return c_inst; }
 	void Log(int level, const std::string& msg);
 	bool ShouldLog(int level) const;
@@ -56,20 +55,20 @@ public:
 	const std::string& GetType() const { return Type; }
 	void AddModuleVersion(Json::Value& modules) const { ModuleVersion.AddTo(modules); }
 
-	//the wrapper of an instance, if there is one that the library made
+	//The wrapper of a library instance, or null
 	static C_Instance* Find(void* inst);
 	template <typename T>
 	static T* Find(void* inst) { return dynamic_cast<T*>(Find(inst)); }
 
 protected:
-	//kind: what to call it in messages (eg. "C_Port"). aLoggerName: the logger for what the library logs (the library name if the loader gives one, or else logger_default).
-	//Checks the library's C API version, and gives it the host API. Throws std::runtime_error if it can't be used.
+	//kind: name used in messages (eg. "C_Port"). aLoggerName: logger for the library's output, else logger_default.
+	//Checks the library's C API version and gives it the host API. Throws std::runtime_error if unusable.
 	C_Instance(const std::string& kind, const std::string& aType, const std::string& aName, module_ptr lib_handle,
 		const std::string& aLoggerName, const std::string& logger_default);
 
-	//Registers what odc_<kind>_create() returned. Throws if it's NULL, or taken (and then calls destroy, if it's not NULL).
+	//Registers the odc_<kind>_create() result. Throws if it's NULL or already registered (calling destroy if non-NULL).
 	void Created(void* inst, void (*destroy)(void*));
-	//Waits for the handlers that are queued for the instance, and then has the library destroy it
+	//Waits for queued handlers, then has the library destroy the instance
 	void Destroy();
 
 	mutable std::shared_ptr<void> handler_tracker = std::make_shared<char>();
@@ -81,13 +80,13 @@ protected:
 
 private:
 	std::string Kind;
-	LogHelpers ModuleLog; //logger for messages from the C library
+	LogHelpers ModuleLog; //the library's logger
 	CAPIModuleVersion ModuleVersion;
 	void* c_inst = nullptr;
 	void (*p_destroy)(void*) = nullptr;
 };
 
-//The C text of JSON, without comments or white space
+//Compact JSON text
 std::string JsonToCString(const Json::Value& json);
 
 }

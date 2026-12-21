@@ -36,7 +36,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 	std::shared_ptr<void> handler_tracker,
 	const std::string& Name,
 	const std::string& LogName);
-//A JSON null is the text "Json::nullValue" (as LuaPort scripts have it), or nil
+//A JSON null is the text "Json::nullValue", or nil
 void PushJSON(lua_State* const L, const Json::Value& JSON, bool nullAsText = true);
 bool LuaToJson(lua_State* L, int idx, Json::Value& out, std::string& why, int maxDepth = 32);
 inline constexpr lua_Integer JSON_DEFAULT_MAX_DEPTH = 128;

@@ -24,8 +24,8 @@
  */
 
 /*
- *  What the Protobuf codec needs to know about a descriptor set: the messages, their fields and oneofs, and the enums. Read once (with pb.h, from a
- *  descriptor set made by protoc --include_imports --descriptor_set_out), then immutable: shared by the codecs that use the same descriptor set, from any thread.
+ *  What the Protobuf codec needs from a descriptor set (protoc --include_imports --descriptor_set_out): messages, fields, oneofs and enums.
+ *  Immutable once read, so shared across threads by codecs using the same set.
  */
 #ifndef ODC_PROTOSCHEMA_H
 #define ODC_PROTOSCHEMA_H
@@ -59,14 +59,14 @@ struct Field
 	int32_t Number = 0;
 	Kind Type = Kind::Int32;
 	bool Repeated = false;
-	//a repeated number is written packed (proto3's default, or what the field says)
+	//packed when proto3 default or the field says so
 	bool Packed = false;
-	//there's a difference between not set and the default: a message, a member of a oneof (including proto3 'optional'), or any singular field in proto2
+	//presence is distinct from default for: a message, a oneof member (including proto3 'optional'), any singular proto2 field
 	bool Presence = false;
 	bool IsMap = false;
-	//a string that has to be valid UTF-8 (proto3)
+	//proto3 string that must be valid UTF-8
 	bool Utf8 = false;
-	//the index of its oneof in the message's Oneofs, or -1
+	//index into the message's Oneofs, or -1
 	int Oneof = -1;
 	const Message* Msg = nullptr;
 	const Enum* Enumeration = nullptr;
@@ -75,7 +75,7 @@ struct Field
 struct Oneof
 {
 	std::string Name;
-	//proto3 'optional' is a oneof of one member (protoc names it _<field>): it isn't a oneof as far as a layout is concerned
+	//proto3 'optional' is a synthetic one-member oneof (protoc names it _<field>); layouts don't treat it as a oneof
 	bool Synthetic = false;
 	std::vector<size_t> Members; //indexes into the message's Fields
 };
@@ -99,10 +99,10 @@ struct Message
 class Schema
 {
 public:
-	//A descriptor set file, or "builtin:sparkplug_b". The same one is shared as long as something uses it. Throws TranslationError.
+	//A descriptor set file, or "builtin:sparkplug_b"; shared while in use. Throws TranslationError.
 	static std::shared_ptr<const Schema> Get(const std::string& descriptor_set);
 
-	//Throws TranslationError if there isn't one
+	//Throws TranslationError if absent
 	const Message& FindMessage(const std::string& full_name) const;
 
 	explicit Schema(const std::string& descriptor_set);

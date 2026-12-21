@@ -45,7 +45,7 @@ struct C_StatusCallback
 	explicit C_StatusCallback(odc::SharedStatusCallback_t&& c): cb(std::move(c)) {}
 };
 
-//  Internal C_PassCallback — opaque to C, wraps the pAllow callback
+//  Opaque to C; wraps the pAllow callback
 struct C_PassCallback
 {
 	odc::EvtHandler_ptr pAllow;
@@ -65,14 +65,13 @@ void SerializePayload(const odc::EventInfo& src, union C_Payload* dst);
 /* EventInfo -> C_EventInfo: borrows from src */
 void EventToC(const odc::EventInfo& src, struct C_EventInfo& dst);
 
-/* A dynamic value -> C_DynamicValue: borrows from src, and strings holds the text of the ones that aren't text */
+/* A dynamic value -> C_DynamicValue: borrows from src; strings holds the text of non-text values */
 struct C_DynamicValue DynamicToC(const std::pair<std::string,odc::Value>& src, std::vector<std::string>& strings);
 
 /* C_EventInfo -> EventInfo (copies everything) */
 std::shared_ptr<odc::EventInfo> EventFromC(const struct C_EventInfo* cevt);
 
-/* Host API vtable — defined in C_Helpers.cpp, used by every kind
-   constructor to call odc_library_init() on each loaded library. */
+/* Host API vtable passed to odc_library_init() */
 extern C_ODC_HostAPI g_host_api;
 
 #endif // C_INTERNAL_H

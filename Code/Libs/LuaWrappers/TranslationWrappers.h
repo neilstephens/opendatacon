@@ -40,7 +40,7 @@
 #include <Lua/CLua.h>
 #include <opendatacon/Translation.h>
 
-//An odc::Value as a Lua value, and back (nil, boolean, integer, number and string only: anything else is an empty Value)
+//odc::Value <-> Lua value (nil, boolean, integer, number, string only; anything else is an empty Value)
 void PushFieldValue(lua_State* const L, const odc::Value& v);
 odc::Value FieldValueFromLua(lua_State* const L, int idx);
 

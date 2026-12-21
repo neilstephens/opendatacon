@@ -51,11 +51,11 @@ protected:
 	void PortDown() override;
 
 private:
-	//What an event that's being translated is waiting for: its messages to be delivered, and the translation to be done
+	//What a translating event waits for: message delivery and translation completion
 	struct FeedToken
 	{
 		SharedStatusCallback_t pStatusCallback;
-		//a message to log, in place of sending it (trace level)
+		//a message to log instead of sending (trace level)
 		std::string TraceSource;
 		std::atomic<int> Pending {0};
 		std::atomic_bool Done {false};
@@ -89,9 +89,9 @@ private:
 	void Send(TranslationEngine::Message&& msg);
 	void Send(const kafka::Topic& topic, const OctetStringBuffer& key_buffer, const OctetStringBuffer& val_buffer, const std::shared_ptr<FeedToken>& pToken);
 
-	//used from the threads that serialisers run on: use std::atomic_load
+	//used from serialiser threads: use std::atomic_load
 	std::shared_ptr<KCP::KafkaProducer> pKafkaProducer;
-	//the port is down, and the producer is kept until what the serialisers have been given is sent
+	//port is down; the producer is kept until what the serialisers were given is sent
 	std::atomic<bool> ProducerClosing {false};
 	//counts the times the port goes down (on the state strand)
 	uint64_t CloseEpoch = 0;

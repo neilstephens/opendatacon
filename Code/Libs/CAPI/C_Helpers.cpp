@@ -393,7 +393,7 @@ extern "C" void odc_PublishEvent(void* inst, const struct C_EventInfo* cevt,
 		auto sharedCb = std::make_shared<odc::SharedStatusCallback_t::element_type>(
 			[callback, handle, strand = port->GetStrand(), weak_tracker = std::weak_ptr<void>(port->GetHandlerTracker())](odc::CommandStatus s)
 			{
-				//like everything else that's called into the library: in order, on the port's strand (and not once the port is going)
+				//in order on the port's strand, and not once the port is going
 				if(auto tracker = weak_tracker.lock())
 					strand->post([callback, handle, s, tracker]() { callback(static_cast<uint8_t>(s), handle); });
 			});
@@ -881,7 +881,7 @@ C_DynamicValue DynamicToC(const std::pair<std::string,odc::Value>& d, std::vecto
 	return out;
 }
 
-//The port's engine. Sets the last error and returns null if there isn't one.
+//The port's engine; sets the last error and returns null if there isn't one
 static odc::PortTranslation* TranslationOf(void* inst)
 {
 	auto port = odc::C_Instance::Find<odc::C_Port>(inst);
@@ -1007,21 +1007,17 @@ extern "C" const char* odc_TranslationLastError(void)
 /*  libraries via odc_library_init() so they have no link-time deps.  */
 /* ------------------------------------------------------------------ */
 C_ODC_HostAPI g_host_api = {
-	//any kind
 	odc_Log,
 	odc_ShouldLog,
 	odc_GetConfigJSON,
 	odc_msTimerCallback,
 	odc_cancelTimer,
 	odc_msRepeatingCallback,
-	//ports
 	odc_PublishEvent,
 	odc_PublishConnectState,
 	odc_InDemand,
 	odc_InvokeStatusCallback,
-	//transforms
 	odc_InvokePassCallback,
-	//utilities
 	odc_msSinceEpoch,
 	odc_msSinceEpochToDateTime,
 	odc_DateTimeToMsSinceEpoch,
@@ -1038,7 +1034,6 @@ C_ODC_HostAPI g_host_api = {
 	odc_ControlCodeToString,
 	odc_ConnectStateToString,
 	odc_QualityFlagsToString,
-	//translation
 	odc_TranslationIsMapped,
 	odc_TranslationSerialise,
 	odc_TranslationDeserialise,

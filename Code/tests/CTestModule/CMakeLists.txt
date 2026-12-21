@@ -19,11 +19,9 @@
 
 project(CTestModule C)
 
-# A C API transform library: what the C API's tests load, as opendatacon does.
-# It has no link to the host: it only uses what the host gives it.
+# C API transform library for tests; links nothing from the host.
 add_library(${PROJECT_NAME} MODULE CTestModule.c)
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/include)
-# (the header declares the functions without dllexport, and MSVC doesn't allow a definition to add it)
+# the header declares the functions without dllexport, and MSVC doesn't allow a definition to add it
 set_target_properties(${PROJECT_NAME} PROPERTIES FOLDER tests WINDOWS_EXPORT_ALL_SYMBOLS ON)
-# (the tests that run from the install tree load it from there)
 install(TARGETS ${PROJECT_NAME} LIBRARY DESTINATION ${INSTALLDIR_MODULES})

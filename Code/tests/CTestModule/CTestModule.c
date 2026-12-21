@@ -20,8 +20,7 @@
 /*
  * CTestModule.c
  *
- *  A C API transform library, for the tests to load the way opendatacon does.
- *  It appends what it's called with, and what the host gives it, to the file named by its config's "Record".
+ *  C API transform library for tests: appends its calls and host interactions to the file named by config "Record".
  *
  *  Author: Neil Stephens
  */
@@ -54,7 +53,7 @@ static void record(const char* path, const char* fmt, ...)
 	fclose(f);
 }
 
-/* The path in "Record":"..." of a compact JSON config */
+/* The "Record" path from a compact JSON config */
 static void find_record(const char* config_json, char* path, size_t size)
 {
 	const char* key = strstr(config_json, "\"Record\":\"");
@@ -91,7 +90,6 @@ const char* odc_c_api_version(void) { return ODC_C_API_VERSION; }
 const char* odc_module_version(void) { return "1.2.3"; }
 void odc_library_init(struct C_ODC_HostAPI* host_api) { odc = host_api; }
 
-/* ---- Transform ---- */
 
 void* odc_transform_create(const char* type, const char* name, const char* config_json)
 {

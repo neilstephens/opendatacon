@@ -20,13 +20,10 @@
 /*
  * PortTranslation.h
  *
- *  What a port that translates needs around a TranslationEngine, whatever language the port is written in (C and Lua ports, the Kafka ports).
+ *  Wraps a TranslationEngine for a port. The outputs given say the direction: messages (events to protocol) and/or events (protocol to events).
  *
- *  The port's config says whether there's translation: Create() reads the members that TranslationEngine::CreateFromConfig() does.
- *  The outputs the port has say which way: messages (Forward, events to protocol) and/or events (Reverse, protocol to events).
- *
- *  With a strand, outputs are posted to it (holding the port's handler tracker, and dropped once that's gone), so they run in order with the port's other calls and never inside
- *  the call that caused them. Without one they're called on whatever thread produced them, so that they can run in parallel.
+ *  With a strand, outputs are posted to it (holding the handler tracker, and dropped once that's gone): in order with the port's
+ *  other calls, never inside the causing call. Without one they're called on whatever thread produced them, possibly in parallel.
  *
  *  Author: Neil Stephens
  */
@@ -51,23 +48,20 @@ public:
 	{
 		TranslationEngine::MessageHandler Messages;
 		TranslationEngine::EventHandler Events;
-		//optional
 		TranslationEngine::ErrorHandler Errors;
 	};
 
-	//Whether the config defines translation: see TranslationEngine::HasConfig()
 	static bool HasConfig(const Json::Value& config);
 
-	//From a port's JSON config (the members that TranslationEngine::CreateFromConfig() reads). Null if it doesn't define translation.
-	//	Throws TranslationError if it does, but the port has no outputs (or they're invalid).
+	//From a port's JSON config. Null if it doesn't define translation. Throws TranslationError if it does but the outputs are missing or invalid.
 	static std::unique_ptr<PortTranslation> Create(const Json::Value& config, Outputs outputs, std::shared_ptr<strand_t> strand = nullptr, std::weak_ptr<void> tracker = {});
-	//From settings that the port parsed itself. Throws TranslationError if there are no outputs, or the config is invalid.
+	//From parsed settings. Throws TranslationError if there are no outputs or the config is invalid.
 	static std::unique_ptr<PortTranslation> Create(const TranslationSettings& settings, const PointTranslationMap& ptm, Outputs outputs, std::shared_ptr<strand_t> strand = nullptr, std::weak_ptr<void> tracker = {});
 	~PortTranslation();
 
 	Direction GetDirection() const { return direction; }
 
-	//The inputs throw TranslationError if the engine doesn't do that (it takes events if it serialises, or has a codec that reads and takes events), or it's closed
+	//Inputs throw TranslationError if the engine doesn't support them, or it's closed
 	bool IsMapped(const std::shared_ptr<const EventInfo>& event, const std::string& SenderName) const;
 	void Feed(const std::shared_ptr<const EventInfo>& event, const std::string& SenderName, const DynamicFields& dynamic = {}, const std::string& variant = {},
 		std::shared_ptr<void> cookie = nullptr, DoneCallback done = nullptr);
@@ -77,9 +71,9 @@ public:
 		const std::string& variant = {}, std::shared_ptr<void> cookie = nullptr, DoneCallback done = nullptr);
 	void Flush();
 
-	//Flushes, then calls done (from any thread) once what was fed has been processed and its outputs called. A port stops its input, then drains.
+	//Flushes, then calls done (from any thread) once everything fed so far is processed and its outputs called
 	void Drain(DoneCallback done);
-	//No output after this (including what was posted), and the inputs throw. Call it before the port's outputs can't be called any more.
+	//No output after this (including what was posted); inputs throw. Call before the outputs become uncallable.
 	void Close();
 
 	const std::set<std::string>& Channels() const { return engine->Channels(); }

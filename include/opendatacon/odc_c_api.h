@@ -279,25 +279,18 @@ struct C_EventInfo
 #define C_EVENT_INFO_INIT { 0, 0, 0, 0, NULL, { 0 }\
 }
 
-/* Opaque status callback handle.
-   Created by the host, passed to C code in odc_port_event().
-   Must be invoked exactly once via the host's invoke_status_callback(),
-   then it is released and zeroed. */
+/* Opaque status callback handle, passed to odc_port_event().
+   Invoke exactly once via invoke_status_callback(); it is then released and zeroed. */
 typedef struct C_StatusCallback C_StatusCallback;
 
-/* Function pointer for status/timer callbacks.
-   status: a C_CommandStatus value.
-   handle: user-provided context pointer (passed through from the caller). */
+/* Status/timer callback. status: a C_CommandStatus. handle: the caller's context pointer. */
 typedef void (*C_StatusCallbackFunc_t)(uint8_t status, void* handle);
 
-/* Opaque pass callback handle for transforms.
-   Created by the host, passed to C code in odc_transform_event().
-   Must be invoked exactly once via the host's invoke_pass_callback(),
-   then it is released and zeroed. */
+/* Opaque pass callback handle, passed to odc_transform_event().
+   Invoke exactly once via invoke_pass_callback(); it is then released and zeroed. */
 typedef struct C_PassCallback C_PassCallback;
 
-/* Callback for repeating timers — return ms to wait before next call, or
-   a negative value to stop the repetition. */
+/* Repeating timer callback: returns ms until the next call, or negative to stop. */
 typedef int64_t (*C_RepeatingCallbackFunc_t)(void* handle);
 
 /* ------------------------------------------------------------------- */
@@ -313,8 +306,7 @@ enum C_TranslationResult
 	C_TranslationResult_NoMatch = 1  /* no deserialiser for the channel/key */
 };
 
-/* A value that the port gives with each event, for the <DYN:name> placeholders (and that comes back
-   with events that have them in their message) */
+/* A per-message value for <DYN:name> placeholders */
 enum C_DynamicValueType
 {
 	C_DynamicValueType_Bool = 1,
@@ -337,7 +329,7 @@ struct C_DynamicValue
 	} value;
 };
 
-/* A message that a serialiser made. Everything in it is only good for the call to odc_port_serialised(). */
+/* A serialised message. Only valid for the call to odc_port_serialised(). */
 struct C_TranslationMessage
 {
 	const char* channel; /* eg. topic. NUL terminated */
@@ -346,24 +338,23 @@ struct C_TranslationMessage
 	const uint8_t* value;
 	size_t value_size;
 	const char* variant; /* NUL terminated, empty for the base layout */
-	/* the cookie that was given to translation_serialise() for the event this is from (NULL if it came later, from a script, say) */
+	/* the translation_serialise() cookie of the source event (NULL if it came later, eg. from a script) */
 	void* cookie;
 };
 
-/* The events from a message. Only good for the call to odc_port_deserialised(). */
+/* Events from a message. Only valid for the call to odc_port_deserialised(). */
 struct C_TranslationEvents
 {
-	/* the cookie that was given to translation_deserialise() for the message these are from (NULL if they came later, from a script, say) */
+	/* the translation_deserialise() cookie of the source message (NULL if it came later, eg. from a script) */
 	void* cookie;
 	size_t event_count;
-	/* the events, in the order to publish them. An event's source_port and any octet string are borrowed. */
+	/* in publish order; source_port and octet strings are borrowed */
 	const struct C_EventInfo* events;
-	/* the <DYN:> values that the message had at the envelope level */
+	/* the envelope's <DYN:> values */
 	size_t dynamic_count;
 	const struct C_DynamicValue* dynamic;
-	/* NULL unless a codec wants the result of publishing these events (a script that waits for a command's result). Otherwise event_count
-	   status callbacks, one for each event (NULL for an event whose result isn't wanted). Like the cb of odc_port_event(): a non-NULL one MUST be
-	   invoked exactly once via invoke_status_callback(), any time, from any thread. The array is only good for the call: copy the pointers. */
+	/* NULL, or event_count callbacks (an entry is NULL if its result isn't wanted). Each non-NULL one MUST be invoked
+	   exactly once via invoke_status_callback(), from any thread. The array is only valid for the call: copy the pointers. */
 	C_StatusCallback* const* status_callbacks;
 };
 
@@ -414,16 +405,14 @@ struct C_ODC_HostAPI
 	   Returned string is owned by the host; valid for the instance's lifetime. */
 	const char* (*get_config_json)(void* inst);
 
-	/* Schedule a one-shot timer; returns opaque handle or NULL on error. The callback is called with
-	   C_CommandStatus_SUCCESS when it fires, in order with the instance's other calls. Cancel with cancel_timer(). */
+	/* One-shot timer; returns a handle or NULL on error. callback gets C_CommandStatus_SUCCESS, in order with the instance's other calls. */
 	void* (*ms_timer_callback)(void* inst, uint64_t ms,
 		C_StatusCallbackFunc_t callback, void* handle);
 
 	/* Cancel a timer created by ms_timer_callback() or ms_repeating_callback(). */
 	void (*cancel_timer)(void* timer_handle);
 
-	/* Schedule a repeating timer; returns opaque handle.
-	   Cancel with cancel_timer(). */
+	/* Repeating timer; returns a handle. */
 	void* (*ms_repeating_callback)(void* inst, uint64_t initial_ms,
 		C_RepeatingCallbackFunc_t callback, void* handle);
 
@@ -439,12 +428,12 @@ struct C_ODC_HostAPI
 	/* Returns non-zero if the port has at least one event subscriber. */
 	int (*in_demand)(void* inst);
 
-	/* Invoke a status callback exactly once (then nulls *cb). status: a C_CommandStatus. */
+	/* Invoke a status callback (once only); nulls *cb. */
 	void (*invoke_status_callback)(C_StatusCallback** cb, uint8_t status);
 
 	/* ---- Transforms ---- */
 
-	/* Invoke a pass callback exactly once (then nulls *cb): the event (copied) goes downstream, or is dropped if it's NULL. */
+	/* Invoke a pass callback (once only); nulls *cb. The event is copied; NULL drops it. */
 	void (*invoke_pass_callback)(C_PassCallback** cb, const struct C_EventInfo* event);
 
 	/* ---- Utilities ---- */
@@ -492,43 +481,37 @@ struct C_ODC_HostAPI
 	int (*quality_flags_to_string)(uint16_t flags, char* buf, size_t buflen);
 
 	/* ---- Translation ----
-	   A port whose config has a "PointTranslationMap" or "DefaultPayloadCodec" has an engine. Its
-	   options are the KafkaPort's (KeyClashDetection, OctetStringFormat, DateTimeOptions, PointTranslationSource, etc.), and a point map entry can have a "Channel". The host builds it before odc_port_build(), and drains and destroys it. It holds the point map and the codecs (Template, JSON,
-	   CBOR, Protobuf, and Lua when the LuaCodecs plugin is loaded). The direction comes from the exports that the port has:
-	   odc_port_serialised() for events to messages, odc_port_deserialised() for messages to events, or both.
-	   It's an error for a port to have an engine but neither. The functions are keyed by the port's inst, and fail if the port has no engine. */
+	   A port whose config has a "PointTranslationMap" or "DefaultPayloadCodec" has an engine, which the host builds before
+	   odc_port_build() and drains and destroys. A port with an engine must export odc_port_serialised() and/or
+	   odc_port_deserialised(). These functions fail if the port has no engine. */
 
 	/* Returns non-zero if the event's point is in the port's point map. */
 	int (*translation_is_mapped)(void* inst,
 		const struct C_EventInfo* event, const char* sender_name);
 
-	/* Serialise an event. 0..n messages go to odc_port_serialised(), now or later.
-	   dynamic: values for <DYN:> placeholders (can be NULL). variant: which layout (NULL or "" for the base).
-	   cookie comes back in the messages from this event. Returns 0 if the event was taken, otherwise
-	   non-zero: see translation_last_error() */
+	/* 0..n messages go to odc_port_serialised(), now or later. dynamic and variant can be NULL.
+	   cookie comes back in those messages. Returns 0 if taken, else non-zero (see translation_last_error()). */
 	int (*translation_serialise)(void* inst,
 		const struct C_EventInfo* event, const char* sender_name,
 		const struct C_DynamicValue* dynamic, size_t dynamic_count,
 		const char* variant, void* cookie);
 
-	/* Deserialise a message. The events go to odc_port_deserialised() (an error to odc_port_translation_error()), now or later.
-	   If the message holds more than one event, a key's point is ignored.
-	   Returns a C_TranslationResult. */
+	/* The events go to odc_port_deserialised() (or an error to odc_port_translation_error()), now or later.
+	   The key's point is ignored if the message holds more than one event. Returns a C_TranslationResult. */
 	int (*translation_deserialise)(void* inst,
 		const char* channel,
 		const uint8_t* key, size_t key_size,
 		const uint8_t* value, size_t value_size,
 		const char* variant, void* cookie);
 
-	/* Ask the codecs that hold events back to emit them */
+	/* Ask codecs that hold events back to emit them */
 	void (*translation_flush)(void* inst);
 
-	/* The channels (eg. topics to subscribe to) the port's engine knows about: the default and any per-point.
-	   The strings are owned by the engine. */
+	/* The engine's channels (eg. topics): the default and any per-point. Strings are owned by the engine. */
 	size_t (*translation_channel_count)(void* inst);
 	const char* (*translation_channel)(void* inst, size_t index);
 
-	/* A description of the error of the last translation call on the calling thread that failed (empty if it didn't). Never NULL. */
+	/* Error of the calling thread's last failed translation call (empty if none). Never NULL. */
 	const char* (*translation_last_error)(void);
 };
 
@@ -552,30 +535,25 @@ void odc_port_build(void* inst);
 void odc_port_enable(void* inst);
 void odc_port_disable(void* inst);
 
-/* Receive an event from other ports.
-   cb is an opaque status callback handle. It MUST be invoked exactly
-   once via the host's invoke_status_callback(&cb, status).
-   After invocation, *cb is nulled.
-   If C code does not need to report status, invoke with C_CommandStatus_SUCCESS. */
+/* Receive an event from other ports. cb MUST be invoked exactly once via invoke_status_callback(&cb, status)
+   (SUCCESS if there's nothing to report); *cb is then nulled. */
 void odc_port_event(void* inst,
 	const struct C_EventInfo* event,
 	const char* sender,
 	C_StatusCallback* cb);
 
-/* A port with an engine MUST have odc_port_serialised() if it sends events as messages, and odc_port_deserialised() if it
-   reads messages as events. They're called on the port's strand, as are all calls into the port (so never inside the call that caused them). */
+/* Required for a port with an engine, for the direction(s) it translates. Called on the port's strand, never inside the call that caused them. */
 
 /* A message that the engine made: send it. */
 void odc_port_serialised(void* inst, const struct C_TranslationMessage* message);
 
-/* The events of a message that was deserialised (or that a codec emitted): publish them with publish_event(). If events->status_callbacks isn't NULL,
-   pass each one's to the publish callback (or invoke it with the status). */
+/* Publish the events with publish_event(). If events->status_callbacks isn't NULL, pass each one to the publish callback (or invoke it with the status). */
 void odc_port_deserialised(void* inst, const struct C_TranslationEvents* events);
 
-/* Optional. The engine failed to serialise an event or read a message. The host has logged it. */
+/* Optional. Serialising or reading failed; the host has logged it. */
 void odc_port_translation_error(void* inst, const char* error);
 
-/* Optional: JSON strings (allocated by the library with malloc or strdup), that the host releases with odc_port_free_string() */
+/* Optional: JSON strings allocated with malloc/strdup; the host releases them with odc_port_free_string() */
 const char* odc_port_stats_json(void* inst);
 const char* odc_port_state_json(void* inst);
 const char* odc_port_status_json(void* inst);
@@ -591,9 +569,8 @@ void  odc_transform_destroy(void* inst);
 void  odc_transform_enable(void* inst);
 void  odc_transform_disable(void* inst);
 
-/* Transform an event. Like the C++ Event()'s "allow" callback (and the Lua transform's second argument), and like the status callback of a
-   port's event: cb is an opaque handle that MUST be invoked exactly once, with the host's invoke_pass_callback(&cb, event), to pass the
-   (possibly modified) event downstream, or with a NULL event, to drop it. It can be invoked later, and from any thread. *cb is then nulled. */
+/* cb MUST be invoked exactly once, via invoke_pass_callback(&cb, event), to pass the (possibly modified) event
+   downstream, or with a NULL event to drop it. It can be invoked later, from any thread. *cb is then nulled. */
 void odc_transform_event(void* inst,
 	const struct C_EventInfo* event,
 	C_PassCallback* cb);

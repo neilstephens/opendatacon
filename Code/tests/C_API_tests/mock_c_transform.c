@@ -26,10 +26,9 @@
  *  Copy-paste-able template for implementing a C transform library.
  *
  *  Key points:
- *    - odc_transform_event() receives a pass callback handle, which like a
- *      port's status callback must be invoked exactly once: with the
- *      (possibly modified) event to pass it downstream, or NULL to drop it.
- *      It can be invoked later, as the delayed event shows.
+ *    - odc_transform_event() gets a pass callback handle that must be invoked
+ *      exactly once, with the (possibly modified) event to pass it on, or NULL
+ *      to drop it. It may be invoked later.
  */
 
 #include <opendatacon/odc_c_api.h>
@@ -45,7 +44,7 @@ struct mock_transform_state
 	int event_count;
 };
 
-extern struct C_ODC_HostAPI* c_odc; /* set by odc_library_init(), in mock_c_port.c */
+extern struct C_ODC_HostAPI* c_odc; /* set by odc_library_init() */
 
 void* odc_transform_create(const char* type, const char* name, const char* config_json)
 {
@@ -77,7 +76,7 @@ void odc_transform_disable(void* inst)
 	((struct mock_transform_state*)inst)->enabled = 0;
 }
 
-/* An event that's passed later: the callback is kept until a timer fires */
+/* A delayed event: the callback is kept until a timer fires */
 struct delayed
 {
 	C_PassCallback* cb;
@@ -93,7 +92,7 @@ static void pass_delayed(uint8_t status, void* user)
 	free(d);
 }
 
-/* Index 666 is dropped, 777 is passed 10ms later (with 1000 added to its index), and the others are passed unchanged */
+/* Index 666 is dropped, 777 is passed 10ms later with 1000 added to its index, others unchanged */
 void odc_transform_event(void* inst, const struct C_EventInfo* event, C_PassCallback* cb)
 {
 	if(!inst || !cb)

@@ -17,8 +17,7 @@
  *	See the License for the specific language governing permissions and
  *	limitations under the License.
  */
-// Minimal stand-in for the opendnp3 master command API, so BatchCommandBuilder
-// can be tested without the stack. CommandSet records what was added.
+// Minimal stand-in for the opendnp3 master command API; CommandSet records what was added.
 
 #ifndef OPENDNP3_ICOMMANDPROCESSOR_H
 #define OPENDNP3_ICOMMANDPROCESSOR_H

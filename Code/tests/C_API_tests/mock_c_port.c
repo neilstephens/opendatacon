@@ -28,8 +28,8 @@
  *  the required odc_port_* symbols.
  *
  *  Key points:
- *    - odc_port_create() receives (type, name, config_json) and returns the
- *      instance (unique, not NULL): host calls take it as their first argument
+ *    - odc_port_create(type, name, config_json) returns a unique non-NULL
+ *      instance, which host calls take as their first argument
  *    - Use the host API (c_odc->log, publish_event, ...) for host services
  *    - Use c_odc->invoke_status_callback(&cb, status) to respond
  */
@@ -112,7 +112,7 @@ void odc_port_enable(void* inst)
 		mock_enable_hook(inst);
 }
 
-/* What the translation outputs and disable call, for a test to set */
+/* Hooks a test sets to observe translation outputs and disable */
 void (*mock_serialised_hook)(void* inst, const struct C_TranslationMessage* message) = NULL;
 void (*mock_deserialised_hook)(void* inst, const struct C_TranslationEvents* events) = NULL;
 void (*mock_translation_error_hook)(void* inst, const char* error) = NULL;

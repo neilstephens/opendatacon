@@ -24,7 +24,7 @@
  */
 
 /*
- *  The lua-protobuf modules in the Lua hosts: pb, pb.io, pb.buffer, protoc (which parses .proto text). Real scripts in a LuaPort.
+ *  lua-protobuf modules (pb, pb.io, pb.buffer, protoc) in a LuaPort.
  */
 #include "NetTestHelpers.h"
 
@@ -44,7 +44,7 @@ function Enable()
 		message Inner { string label = 1; }
 		message M { int32 a = 1; repeated string s = 2; sint32 z = 3; Colour c = 4; Inner inner = 5; repeated int32 ns = 6; }
 	]], "t.proto"))
-	-- (the order of the members that a table makes isn't fixed, so only one for the bytes)
+	-- table member order isn't fixed, so only one for the bytes
 	report("one", pb.tohex(assert(pb.encode("t.M", { a = 5 }))))
 	local bytes = assert(pb.encode("t.M", { a = 5, s = { "x", "y" }, z = -3, c = "RED", inner = { label = "i" }, ns = { 1, 2, 300 } }))
 	local m = assert(pb.decode("t.M", bytes))

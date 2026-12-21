@@ -314,7 +314,7 @@ std::string ParseTlsOption(lua_State* L, int idx, SockOpts& o)
 	return "";
 }
 
-//what is needed from the context by the objects, and by ExportNetWrappers
+//what the objects and ExportNetWrappers need from the context
 class SockObj;
 struct NetCtx
 {

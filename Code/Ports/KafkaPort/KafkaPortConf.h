@@ -53,7 +53,7 @@ public:
 	std::string SharedKafkaClientKey = "";
 	kafka::Properties NativeKafkaProperties;
 	size_t MaxPollIntervalms = 100;
-	//Consumer: polling backs off while this many records are being published and waiting to be committed
+	//Consumer: polling backs off while this many records are awaiting publish/commit
 	size_t MaxRecordsInFlight = 10000;
 
 	//Payload and key translation options, and defaults for points
@@ -62,7 +62,7 @@ public:
 	//Use pointer to const map, because it will be populated at DataPort::ProcessElements/Build time
 	//	then accessed by multiple threads in Event, so it needs to be const
 	std::unique_ptr<const odc::PointTranslationMap> pPointMap = nullptr;
-	//Built from Translation and pPointMap at Build time. Feeding it is thread safe.
+	//Built from Translation and pPointMap in Build(). Feeding it is thread safe
 	std::unique_ptr<odc::PortTranslation> pEngine = nullptr;
 
 	//Producer

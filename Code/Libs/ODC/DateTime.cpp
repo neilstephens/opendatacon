@@ -262,9 +262,9 @@ msSinceEpoch_t ParseDate(std::string text, const DateTimeOptions& options)
 		GetZone(text.substr(text.size()-6));
 	}
 
-	//Parse with nanosecond precision, so that %S and %T accept up to 9 fractional digits (or none),
-	//	then truncate to the millisecond resolution of timestamps. (Parsing straight into milliseconds only accepts 3 digits)
-	//	The date and the time of day are read separately, as a time in nanoseconds only has the years 1677 to 2262.
+	//Parse at nanosecond precision so %S and %T accept up to 9 fractional digits (or none), then truncate to ms
+	//	(parsing straight to ms only accepts 3 digits).
+	//	Date and time of day are read separately: nanosecond times only span 1677 to 2262.
 	dt::fields<nanoseconds> parsed;
 	parsed.has_tod = true;
 	minutes offset = minutes::min();

@@ -161,7 +161,7 @@ void KafkaPort::ProcessElements(const Json::Value& JSONRoot)
 		pConf->Translation.DefaultChannel = JSONRoot["DefaultTopic"].asString();
 	}
 
-	//The payload/key translation options, ie. Codecs, DefaultPayloadCodec, DefaultKeyCodec, OctetStringFormat etc.
+	//Payload/key translation options: Codecs, DefaultPayloadCodec, DefaultKeyCodec, OctetStringFormat etc.
 	ParseTranslationSettings(JSONRoot, pConf->Translation);
 
 	if(JSONRoot.isMember("BlockUnknownPoints"))

@@ -35,9 +35,6 @@
 namespace odc
 {
 
-/*********************************************************************/
-/*  Placeholders                                                     */
-/*********************************************************************/
 
 namespace
 {
@@ -137,9 +134,6 @@ bool IsBuiltInPlaceholderName(const std::string& name)
 	return std::any_of(std::begin(kind_names), std::end(kind_names), [&](const KindName& kn){ return name == kn.Name; });
 }
 
-/*********************************************************************/
-/*  Values                                                           */
-/*********************************************************************/
 
 namespace
 {
@@ -581,9 +575,6 @@ std::optional<EventType> EventTypeFromValue(const Value& v)
 	return static_cast<EventType>(std::get<EnumValue>(out).Num);
 }
 
-/*********************************************************************/
-/*  Payload parts                                                    */
-/*********************************************************************/
 
 const std::vector<std::string>& PayloadPartNames(EventType type)
 {
@@ -894,7 +885,7 @@ void SetPayloadFromValue(EventInfo& event, const Value& v, const ConvContext& cc
 {
 	if(IsAbsent(v))
 		return;
-	//text is parsed by the event type, as a template does
+	//text is parsed by the event type, as in a template
 	if(auto s = std::get_if<std::string>(&v))
 	{
 		try

@@ -84,7 +84,7 @@ void C_Transform::Event_(std::shared_ptr<EventInfo> event, EvtHandler_ptr pAllow
 	C_EventInfo cevt = C_EVENT_INFO_INIT;
 	EventToC(*event, cevt);
 
-	//the library passes the event (or not) by invoking the callback, exactly once
+	//the library passes the event (or not) by invoking the callback exactly once
 	p_event(GetCInst(), &cevt, new C_PassCallback(std::move(pAllow)));
 }
 

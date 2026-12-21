@@ -14,7 +14,7 @@
 -- A new DOE message replaces the one that's running.
 --
 -- The script is both a deserialiser (the DOE messages from Kafka) and a serialiser (what the DNP3 master publishes comes to it, so that
--- it can see the outstation's feedback: AI3010, BI3000 and BI3001). KafkaConsumer gives events to a Lua codec that has both.
+-- it can see the outstation's feedback: AI3010, BI3000 and BI3001). A codec with both gets the consumer's events.
 -- deserialise() is done (and so is the Kafka record) when the DOE has been enabled, or abandoned.
 
 -- JSON Kafka payload looks like:
@@ -40,7 +40,7 @@ local ScheduleBase = 1   -- the schedule index of the first chunk
 local Priority = 45      -- 1815.2 AO3002 (lower is higher priority)
 local MaxSteps = 100
 
--- how long to wait, and how many times to try again
+-- timeouts and retries
 local CommandTimeoutMs = 60000    -- for the commands of a phase to have a result
 local ValidateTimeoutMs = 30000   -- for the outstation to say that the schedule is validated
 local EnableTimeoutMs = 30000     -- and enabled
@@ -50,7 +50,7 @@ local Retries = 3
 local AO = {EDIT = 3000, ID = 3001, PRIORITY = 3002, START_DATE = 3003, START_TIME = 3004, STOP_DATE = 3005, STOP_TIME = 3006,
 	REPEAT = 3007, REPEAT_UNITS = 3008, NUM_POINTS = 3009, BODY = 3010}
 local BO = {SUBMIT = 3000, ENABLE = 3001}
--- what the outstation reports (the master publishes them as events)
+-- outstation reports (published by the master as events)
 local AI_STATUS = 3010                 -- selected schedule status: 1 editing, 2 submitted, 3 validated, 4 enabled, 10 invalid, 11 error
 local BI_VALIDATED, BI_ENABLED = 3000, 3001
 local STATUS_VALIDATED, STATUS_ENABLED, STATUS_INVALID, STATUS_ERROR = 3, 4, 10, 11
@@ -78,7 +78,7 @@ local function offset_of(timestamp)
 	return string.match(timestamp, "([+-]%d%d:%d%d)$") or "Z"
 end
 
--- the commands of a schedule, in the phases that are waited for
+-- the commands of a schedule, by phase
 local function schedule_phases(index, id, start_ms, stop_ms, steps)
 	local edit = {
 		ao(AO.ID, id), ao(AO.PRIORITY, Priority),
@@ -95,7 +95,7 @@ local function schedule_phases(index, id, start_ms, stop_ms, steps)
 	return {index = index, select = {ao(AO.EDIT, index)}, edit = edit, submit = {bo(BO.SUBMIT, true)}, enable = {bo(BO.ENABLE, true)}}
 end
 
--- the schedules (as phases) that a DOE message makes. Returns nil and the reason if it isn't a good message.
+-- the schedules of a DOE message; nil and the reason if it's bad
 local function schedules_of(payload)
 	local doe = odc.DecodeJSON(payload)
 	if type(doe) ~= "table" or type(doe.intervals) ~= "table" or #doe.intervals == 0
@@ -170,10 +170,10 @@ local function schedules_of(payload)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
--- the DOE that's running, and what the outstation has reported
+-- the running DOE, and the outstation's reported state
 
 local current = nil      -- the DOE: {schedules =, n =, attempt =, done =, waiting = function() -> "ok" | "failed" | nil}
-local generation = 0     -- changes when the DOE does, so that a timer or a result that's late is ignored
+local generation = 0     -- changes with each DOE, so late timers and results are ignored
 local feedback = {}      -- the latest status, validated and enabled, as the outstation has reported them
 
 local function finish(doe, ok, why)
@@ -191,7 +191,7 @@ end
 
 local phases = {}
 
--- the phase didn't work: from the edit phase again, or give up
+-- a phase failed: retry from the edit phase, or give up
 local function retry(doe, why)
 	doe.attempt = doe.attempt + 1
 	if doe.attempt > Retries + 1 then
@@ -202,7 +202,7 @@ local function retry(doe, why)
 	phases.edit(doe)
 end
 
--- Publishes the commands together, and calls then(ok) when all of them have a result, or the time's up
+-- Publishes the commands together; calls then(ok) when all have a result or on timeout
 local function send(doe, commands, timeout_ms, then_)
 	local gen = generation
 	local pending, failed, finished = #commands, false, false
@@ -229,7 +229,7 @@ local function send(doe, commands, timeout_ms, then_)
 	odc.emit_events{items = items}
 end
 
--- Calls check() when the outstation reports something, until it returns "ok" (then then_) or "failed" (retry), or the time's up
+-- Calls check() on each outstation report until it returns "ok" (then then_) or "failed" (retry), or on timeout
 local function wait_for(doe, what, timeout_ms, check, then_)
 	local gen = generation
 	local concluded = false
@@ -329,9 +329,9 @@ function phases.enable(doe)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
--- the interface of the codec: a DOE message is deserialised, and what the DNP3 master publishes is serialised (and not sent anywhere)
+-- codec interface: DOE messages are deserialised; what the DNP3 master publishes is serialised (and discarded)
 
--- This function has the done argument: the script says when the message has been dealt with. (A function without it is done when it returns.)
+-- The done argument is called when the message has been dealt with (without it, on return)
 function deserialise(payload, key, variant, done)
 	if current then
 		finish(current, false, "a newer DOE has replaced it")
@@ -365,7 +365,7 @@ function serialise(context)
 	end
 end
 
--- the port is being disabled: nothing is waited for any more
+-- port disabled: stop waiting
 function flush()
 	if current then
 		finish(current, false, "the port was disabled")

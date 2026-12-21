@@ -65,7 +65,7 @@ bool StringToDouble(const std::string& s, double& out, bool whole)
 	double d;
 	if(!(is >> d) || (whole && !is.eof()))
 		return false;
-	//(the standard libraries disagree about whether an underflow to a subnormal is an error: it isn't a number that reads back)
+	//(libraries disagree on whether underflow to a subnormal is an error; it doesn't read back as a number)
 	if(std::fpclassify(d) == FP_SUBNORMAL)
 		return false;
 	out = d;

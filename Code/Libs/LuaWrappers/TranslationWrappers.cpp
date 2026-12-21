@@ -51,7 +51,7 @@ void PushFieldValue(lua_State* const L, const odc::Value& v)
 			else if constexpr (std::is_same_v<T,odc::Bytes>)
 				lua_pushlstring(L,reinterpret_cast<const char*>(x.data()),x.size());
 			else if constexpr (std::is_same_v<T,odc::EnumValue>)
-				lua_pushinteger(L,static_cast<lua_Integer>(x.Num)); //(an odc.EventType, odc.ControlCode ... value)
+				lua_pushinteger(L,static_cast<lua_Integer>(x.Num)); //odc.EventType, odc.ControlCode etc. value
 			else
 				lua_pushinteger(L,static_cast<lua_Integer>(x.Ms));
 		}, v);
@@ -109,7 +109,7 @@ bool Translate(lua_State* const L, Kind kind, std::string& err)
 	try
 	{
 		auto pConf = static_cast<const odc::TranslationConfig*>(lua_touserdata(L, lua_upvalueindex(1)));
-		//(no luaL_check*: they raise Lua errors, which would jump over the C++ objects here)
+		//no luaL_check*: raising Lua errors would skip C++ destructors
 		if(lua_type(L, 1) != LUA_TSTRING)
 		{
 			err = "The first argument has to be the template or layout, as a string";

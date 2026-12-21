@@ -248,7 +248,7 @@ struct ReverseKeyHash
 	{
 		auto h1 = std::hash<std::string>()(k.Channel);
 		auto h2 = std::hash<std::string>()(k.Key);
-		constexpr size_t golden = static_cast<size_t>(0x9e3779b97f4a7c15ULL); //(2^64 over the golden ratio, as much of it as a size_t has)
+		constexpr size_t golden = static_cast<size_t>(0x9e3779b97f4a7c15ULL); //2^64 over the golden ratio
 		return h1 ^ (h2 + golden + (h1 << 6) + (h1 >> 2));
 	}
 };
@@ -263,12 +263,10 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 	{
 		std::string Channel;
 		std::shared_ptr<ISerialiser> Serialiser;
-		//The key's serialiser, used when the key has to be made for each event (a dynamic key, or a variant that the key codec has)
+		//Used when the key is made per event (a dynamic key, or key codec variants)
 		std::shared_ptr<ISerialiser> KeySerialiser;
 		std::set<std::string> KeyVariants;
-		//Set when the key is static
 		std::shared_ptr<const Route> StaticRoute;
-		//a literal key never identifies a point
 		bool LiteralKey = false;
 		std::shared_ptr<const TypedPointFields> Fields;
 		std::shared_ptr<const TypedPointFields> KeyFields;
@@ -277,10 +275,8 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 	{
 		std::shared_ptr<IDeserialiser> Deserialiser;
 		std::optional<PointIdentity> Hint;
-		//Set if the deserialiser has <POINT:name> fields that can identify the point
 		std::shared_ptr<const PointResolver> Resolver;
 	};
-	//what a codec reference means
 	struct Resolved
 	{
 		Json::Value Definition;
@@ -291,7 +287,7 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 
 	const TranslationSettings settings;
 	LogHelpers Log;
-	//The outputs can be set at any time, while a codec (a Lua timer, say) is emitting, so they're swapped as a whole and a copy is taken to call
+	//Outputs can change while a codec (eg. a Lua timer) is emitting, so they're swapped whole and a copy is called
 	struct Outputs
 	{
 		MessageHandler OnMessage;
@@ -308,20 +304,18 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 	std::shared_ptr<const PointResolver> FallbackResolver;
 	std::set<std::string> ChannelSet;
 
-	//caches, so that points with identical codecs share (de)serialisers
+	//so points with identical codecs share (de)serialisers
 	std::map<std::string,std::shared_ptr<ISerialiser>> SerialiserCache;
 	std::map<std::string,std::shared_ptr<IDeserialiser>> DeserialiserCache;
-	//the deserialisers that are serialisers too, made for an engine that reads messages: they're given the events that the engine is fed
+	//deserialisers that are also serialisers, for an engine that reads messages; they're given the engine's events
 	std::vector<std::shared_ptr<ISerialiser>> Bidirectional;
-	//what the (de)serialisers of each point are, for the variant queries
 	std::map<TranslationID,std::pair<std::shared_ptr<ISerialiser>,std::shared_ptr<ISerialiser>>> PointSerialisers;
 	std::shared_ptr<ISerialiser> DefaultKeySerialiserForVariants;
-	//the point's extra fields, as a hint or resolved point has them
 	std::map<TranslationID,std::shared_ptr<const ExtraPointFields>> PointExtra;
 
 	/********************** codec references **************************/
 
-	//Points that don't have a codec of their own share the port's, resolved once
+	//Points without a codec of their own share the port's, resolved once
 	Resolved ResolveFor(const Json::Value& point_ref, TranslationRole role, const std::string& where) const
 	{
 		if(!point_ref.isNull())
@@ -399,7 +393,7 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		return r;
 	}
 
-	//A codec's output can hold the last reference to the engine, and a codec can't be destroyed from inside its own output (Lua waits for its handlers)
+	//A codec's output can hold the last reference to the engine, and a codec can't be destroyed from inside its own output
 	static void LetGo(std::shared_ptr<Impl> self)
 	{
 		if(self.use_count() == 1)
@@ -449,7 +443,7 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 			});
 	}
 
-	//A codec that is both (one object, so it has one state) is in both caches
+	//A codec that is both is in both caches (one object, one state)
 	std::shared_ptr<ISerialiser> GetSerialiser(const Resolved& r)
 	{
 		auto it = SerialiserCache.find(r.CacheKey);
@@ -495,7 +489,6 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 
 	void EmitMessage(MessageOut&& m) const
 	{
-		//(a port that only reads messages has no use for what a codec that's both writes)
 		if(auto out = GetOutputs(); !out || !out->OnMessage)
 			return;
 		Message msg;
@@ -506,7 +499,7 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		}
 		else
 		{
-			//a translator that emits later: it goes to the default channel, with its own key or the default one
+			//a translator that emits later goes to the default channel, with its own key or the default one
 			msg.Channel = settings.DefaultChannel;
 			if(!m.Key)
 			{
@@ -543,7 +536,6 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 	std::vector<uint8_t> ResolveKey(const std::shared_ptr<ISerialiser>& pKeySer, const TranslationID& tid, const std::shared_ptr<const TypedPointFields>& fields) const
 	{
 		const auto& [source,index,type] = tid;
-		//(the default point's identity is only there for a literal key)
 		auto event = std::make_shared<EventInfo>(type == EventType::BeforeRange ? EventType::Binary : type, index,
 			settings.PointTranslationSource == SourceLookupMethod::SourcePort ? source : "", QualityFlags::ONLINE, 0);
 		event->SetPayload(); //default payload, so a script can't trip over a missing one
@@ -554,7 +546,6 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		return pKeySer->SerialiseNow(ctx);
 	}
 
-	//fill in the codecs and key parts of a ForwardPoint (the StaticRoute is left empty if the key is dynamic)
 	void ResolvePoint(const TranslationID& tid, const PointTranslationEntry* pte, ForwardPoint& fp, bool need_payload)
 	{
 		static const ExtraPointFields no_extra;
@@ -572,13 +563,13 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		fp.LiteralKey = key.Literal;
 		auto pKeySer = GetSerialiser(key);
 		fp.KeyFields = pKeySer->TypePointFields(extra);
-		//(a reverse build has no payload serialiser: keep the one a forward build found)
+		//(a reverse build has no payload serialiser: keep the forward one)
 		auto& serialisers = PointSerialisers[tid];
 		if(need_payload)
 			serialisers.first = fp.Serialiser;
 		serialisers.second = pKeySer;
 		const bool is_static = CheckKeySerialiser(pKeySer, what);
-		//the default point isn't a point (it has no identity), so its key is made for each event unless it's a literal
+		//the default point has no identity, so its key is made per event unless literal
 		fp.KeySerialiser = pKeySer;
 		fp.KeyVariants = pKeySer->VariantNames();
 		if(is_static && (pte || key.Literal))
@@ -620,7 +611,7 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		return id;
 	}
 
-	//Index the points that share a deserialiser by the values of the extra fields that it captures (<POINT:name>)
+	//Index points that share a deserialiser by the values of the extra fields it captures (<POINT:name>)
 	template <typename Points>
 	std::shared_ptr<const PointResolver> BuildResolver(const ReverseKey& rk, const Points& points, const PointTranslationMap& ptm)
 	{
@@ -646,7 +637,7 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		for(const auto& [tid, pDes] : points)
 		{
 			if(pDes != first_des)
-				continue; //it's a clash, and the first wins
+				continue; //a clash: the first wins
 			const auto& extra = ptm.at(tid).ExtraFields;
 			for(size_t i = 0; i < lists.size(); ++i)
 			{
@@ -684,14 +675,13 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 			bool Literal = false;
 		};
 		std::unordered_map<ReverseKey,Group,ReverseKeyHash> groups;
-		std::vector<ReverseKey> order; //so the clash handling is deterministic
+		std::vector<ReverseKey> order; //so clash handling is deterministic
 
 		for(const auto& [tid, pte] : ptm)
 		{
 			PointExtra[tid] = std::make_shared<const ExtraPointFields>(pte.ExtraFields);
 			try
 			{
-				//(a Both engine has resolved the point already)
 				ForwardPoint resolved;
 				const auto built = Forward.find(tid);
 				if(built == Forward.end())
@@ -737,8 +727,8 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 			}
 
 			ReverseTarget target{first_des, std::nullopt, nullptr};
-			//Only keys that were generated by a key serialiser can identify a point
-			//	(a literal key never does, to preserve the behaviour that the payload identifies the point)
+			//Only keys made by a key serialiser can identify a point
+			//	(a literal key never does, so the payload identifies the point)
 			if(points.size() == 1 && !group.Literal)
 				target.Hint = IdentityOf(first_tid);
 			target.Resolver = BuildResolver(rk, points, ptm);
@@ -748,7 +738,7 @@ struct TranslationEngine::Impl: public std::enable_shared_from_this<Impl>
 		if(settings.ClashDetection == KeyClashDetection::Dynamic)
 		{
 			FallbackDeserialiser = GetDeserialiser(ResolveFor(Json::Value(), TranslationRole::Payload, "the default point"));
-			//a message that isn't for a known key finds its point by the <POINT:> fields that it has
+			//a message for an unknown key finds its point by its <POINT:> fields
 			std::vector<std::pair<TranslationID,std::shared_ptr<IDeserialiser>>> defaults;
 			for(const auto& [tid, pte] : ptm)
 				if(pte.PayloadCodec.isNull())
@@ -763,7 +753,6 @@ TranslationEngine::TranslationEngine(std::shared_ptr<Impl> impl): pImpl(std::mov
 
 bool TranslationEngine::HasConfig(const Json::Value& root)
 {
-	//(not the options that a port can have for its own use too, like OctetStringFormat and DateTimeOptions)
 	return root.isObject() && (root.isMember("PointTranslationMap") || root.isMember("DefaultPayloadCodec"));
 }
 
@@ -793,7 +782,6 @@ std::unique_ptr<TranslationEngine> TranslationEngine::CreateFromConfig(const Jso
 
 TranslationEngine::~TranslationEngine()
 {
-	//no output after the engine's gone
 	for(auto& [_, ser] : pImpl->SerialiserCache)
 		ser->Shutdown();
 	for(auto& [_, des] : pImpl->DeserialiserCache)
@@ -816,7 +804,7 @@ std::unique_ptr<TranslationEngine> TranslationEngine::Create(const TranslationSe
 		if(static_cast<uint8_t>(direction) & static_cast<uint8_t>(Direction::Reverse))
 		{
 			impl->BuildReverse(ptm);
-			//a codec that's named has to exist, even if no point uses it
+			//a named codec must exist, even if no point uses it
 			impl->Resolve(settings.DefaultPayloadCodec, TranslationRole::Payload, "the default payload codec");
 		}
 	}
@@ -876,7 +864,7 @@ void TranslationEngine::Feed(const std::shared_ptr<const EventInfo>& event, cons
 				done(false);
 			return;
 		}
-		//No serialiser for the point: the codecs that also deserialise are given the event, with no route (a message from them goes to the default channel, like one emitted later; a port with no message handler drops it)
+		//No serialiser for the point: codecs that also deserialise get the event with no route (their messages go to the default channel; a port with no message handler drops it)
 		auto remaining = std::make_shared<std::atomic<size_t>>(impl.Bidirectional.size());
 		auto all_ok = std::make_shared<std::atomic<bool>>(true);
 		const auto extra = impl.PointExtra.find(MakeTID(impl.settings, event, SenderName));
@@ -1003,7 +991,7 @@ void TranslationEngine::Flush()
 
 void TranslationEngine::Drain(DoneCallback done)
 {
-	//one count for each translator, and one for this function, so that done isn't called before all of them have been asked
+	//one count per translator and one for this function, so done isn't called before all are asked
 	auto remaining = std::make_shared<std::atomic<size_t>>(1);
 	auto finish = [remaining, done = std::move(done)]()
 			  {

@@ -50,7 +50,6 @@ public:
 	virtual void Event(std::shared_ptr<const EventInfo> event, const std::string& SenderName, SharedStatusCallback_t pStatusCallback) override = 0;
 
 protected:
-	//PortUp() and PortDown() are called on this strand
 	std::unique_ptr<odc::strand_t, odc::deleter> pStateSync = odc::asio_service::Get()->make_strand();
 	std::atomic_bool enabled {false};
 	std::shared_ptr<KafkaClientCache> pKafkaClientCache = KafkaClientCache::Get();

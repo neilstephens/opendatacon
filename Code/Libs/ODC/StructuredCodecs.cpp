@@ -20,8 +20,8 @@
 /*
  * StructuredCodecs.cpp
  *
- *  The JSON and CBOR codecs. A layout makes a tree of data, which is encoded as JSON or CBOR, and a message is
- *  decoded to a tree and matched against the layout (see Layout.h).
+ *  The JSON and CBOR codecs: a layout makes a data tree, encoded as JSON or CBOR; a message is decoded
+ *  to a tree and matched against the layout.
  *
  *  Author: Neil Stephens
  */
@@ -35,14 +35,11 @@
 namespace odc
 {
 
-/*********************************************************************/
-/*  JSON and CBOR, by jsoncons                                       */
-/*********************************************************************/
 
 namespace
 {
 
-//the double that has the shortest text that reads back as the same float (0.1f is 0.1)
+//shortest text that reads back as the same float (0.1f is 0.1)
 double ShortestFloat(float f)
 {
 	double d = f;
@@ -188,9 +185,6 @@ Data DecodeCBOR(const uint8_t* data, size_t size)
 	}
 }
 
-/*********************************************************************/
-/*  The codecs                                                       */
-/*********************************************************************/
 
 namespace
 {
@@ -210,7 +204,7 @@ public:
 	bool HasDefaultLayout() const override { return true; }
 };
 
-//The codec's definition, with the default layout if it hasn't got one
+//The codec's definition, with the default layout if it has none
 Json::Value WithDefaultLayout(const Json::Value& def)
 {
 	if(def.isMember("Item") || def.isMember("Envelope") || def.isMember("Variants"))
@@ -391,7 +385,7 @@ protected:
 				for(const auto& e : items_data->Elements)
 					items.push_back(&e);
 			}
-			//an envelope without <ITEMS> is a message of its own (eg. a Sparkplug death): no events, only what the envelope captured
+			//an envelope without <ITEMS> is a message of its own (eg. a Sparkplug death): no events, only its captures
 			else if(layouts.EnvelopeHasItems)
 				throw TranslationError("The message has no items where the envelope has <ITEMS>");
 			if(items.empty() && layouts.EnvelopeHasItems)
@@ -413,7 +407,7 @@ protected:
 			PointResolution resolution;
 			if(Set.Layouts.HasSwitch)
 			{
-				//the point has to be known to decide a switch, so find it from what isn't in one first
+				//a switch needs the point, so find it from what isn't in one first
 				Captures first;
 				ReadItem(layouts, item, first, nullptr);
 				resolution = ResolvePoint(first, item_key, Log);

@@ -45,8 +45,8 @@
 namespace
 {
 
-//What a script defines (see LuaCodecs.h): the functions are named after the methods of ISerialiser and IDeserialiser.
-//	A codec that has both is one object, so it has one Lua state: it's given the events that a consumer is fed, as well as the messages.
+//The script's functions are named after the ISerialiser/IDeserialiser methods
+//	A script with both is one codec with one Lua state; it also gets the events a consumer is fed
 class LuaTranslator: public odc::ISerialiser, public odc::IDeserialiser, public std::enable_shared_from_this<LuaTranslator>
 {
 public:
@@ -87,7 +87,7 @@ public:
 			lua_newtable(L);
 			lua_pushstring(L,Name.c_str());
 			lua_setfield(L,-2,"Name");
-			//the codec's parameters (what makes this instance different from another of the same script)
+			//the codec's parameters
 			lua_createtable(L,0,static_cast<int>(env.Params.size()));
 			for(const auto& [pname,v] : env.Params)
 			{
@@ -99,10 +99,9 @@ public:
 
 			luaL_openlibs(L);
 			ExportWrappersToLua(L,pStrand,handler_tracker,Name,Config.LogName,false);
-			//override the default wrapper config
 			ExportTranslationWrappers(L,&Config);
 			ExportEmit();
-			//a key script is called from any thread, under key_mtx (not on the strand), so nothing in it can call back on the strand
+			//a key script runs on any thread under key_mtx (not the strand), so it can't call back on the strand
 			if(Role == odc::TranslationRole::Key)
 				for(const char* name : {"msTimerCallback","msCoroutineLoop","Translation"})
 				{
@@ -118,7 +117,7 @@ public:
 				std::string err = lua_tostring(L,-1) ? lua_tostring(L,-1) : "unknown error";
 				throw odc::TranslationError(Name+": Failed to load Lua code: "+err);
 			}
-			//what the script has. A function that takes the done argument is the one that says when the input is done.
+			//a function taking the done argument says when the input is done
 			HasSerialise = IsFunction("serialise");
 			HasSerialiseBatch = IsFunction("serialise_batch");
 			HasDeserialise = IsFunction("deserialise");
@@ -136,7 +135,7 @@ public:
 	~LuaTranslator() override
 	{
 		closed = true;
-		//Wait for outstanding handlers (timers that the script set), as the LuaPort does
+		//Wait for outstanding handlers (script timers)
 		std::weak_ptr<void> tracker = handler_tracker;
 		handler_tracker.reset();
 		auto ios = odc::asio_service::Get();
@@ -147,7 +146,7 @@ public:
 		lua_close(L);
 	}
 
-	//Throws if the script can't be used for what the codec is for
+	//Throws if the script is unusable as this codec
 	void RequireSerialiser()
 	{
 		if(Role == odc::TranslationRole::Key)
@@ -177,7 +176,6 @@ public:
 	void Shutdown() override { closed = true; }
 	std::set<std::string> VariantNames() const override { return Variants; }
 
-	//A script that has both is one codec
 	std::shared_ptr<odc::IDeserialiser> AsDeserialiser() override
 	{
 		if(Role == odc::TranslationRole::Key || !HasDeserialise)
@@ -203,7 +201,7 @@ public:
 		Post([items,envelope,variant,done](LuaTranslator& self){ self.DoSerialiseBatch(items,envelope,variant,done); },done);
 	}
 
-	//a key has to be made now, so this uses the Lua state on the calling thread (a key script has no other use of it)
+	//the key is needed immediately, so uses the calling thread's Lua state
 	std::vector<uint8_t> SerialiseNow(const odc::SerialiseContext& context) const override
 	{
 		std::scoped_lock lck(key_mtx);
@@ -235,8 +233,8 @@ public:
 			},nullptr);
 	}
 
-	//Flushes, then done is called when everything that was fed before has been given to the script (inputs are in order on the strand).
-	//	It doesn't wait for the inputs that the script hasn't called done for: flush() is where a script finishes or drops what it's waiting for.
+	//Flushes, then calls done once everything fed earlier has been given to the script (inputs are ordered on the strand)
+	//	Doesn't wait for inputs the script hasn't called done for: flush() is where it finishes or drops them
 	void Drain(odc::DoneCallback done) override
 	{
 		Flush();
@@ -251,7 +249,7 @@ public:
 
 	void Feed(const uint8_t* data, size_t size, const odc::KeyContext& key, const std::string& variant = {}, odc::DoneCallback done = nullptr) override
 	{
-		//everything that's kept is copied: the caller's buffers are only good for the call
+		//copied: the caller's buffers are only valid for the call
 		std::string payload(reinterpret_cast<const char*>(data),size);
 		std::optional<std::string> key_bytes;
 		if(key.Key)
@@ -278,7 +276,7 @@ private:
 					return;
 				}
 				func(*self);
-				//The translator can't be destroyed on its own strand: it waits for handlers that run there
+				//Can't destroy the translator on its own strand: it waits for handlers that run there
 				odc::asio_service::Get()->post([self](){});
 			});
 	}
@@ -301,7 +299,7 @@ private:
 		return is_function;
 	}
 
-	//Whether the function has a parameter at that position (or is variadic): it's the one that calls done. Otherwise it's done when it returns.
+	//Whether the function has a parameter at that position (or is variadic), i.e. calls done itself
 	bool TakesDone(const char* name, int position) const
 	{
 		lua_getglobal(L,name);
@@ -352,8 +350,8 @@ private:
 		lua_setfield(L,-2,"variant");
 	}
 
-	//The function and its nargs arguments are on the stack. The script says that it's done, by calling the done function that it's given as the last argument,
-	//	or if it doesn't take one, it's done when it returns. An error is done(false).
+	//The function and its nargs arguments are on the stack. The script finishes by calling the done function given as the last argument,
+	//	or, if it takes none, on return. An error is done(false).
 	void Invoke(const char* name, int nargs, const odc::DoneCallback& done)
 	{
 		const bool owns = OwnsDone[name];
@@ -369,8 +367,7 @@ private:
 			Error(std::string("Lua ")+name+"() error: "+ErrString());
 		else if(EmitFailed)
 		{
-			//a bad odc.emit_message()/odc.emit_events() argument: the script ran to completion (a Lua error here would jump out through
-			//	the emit closures' C++ scopes, which MSVC doesn't allow), but it's an error for this call like any other
+			//a bad odc.emit_message()/odc.emit_events() argument fails this call like a Lua error
 			Error(std::string("Lua ")+name+"(): "+*EmitFailed);
 			ok = false;
 		}
@@ -383,7 +380,7 @@ private:
 			CallDone(id,false);
 	}
 
-	//the done function that a script is given: done(ok), and ok is true if it's left out
+	//done(ok): ok defaults to true
 	uint64_t PushDone(const odc::DoneCallback& done)
 	{
 		const auto id = ++LastDoneId;
@@ -429,7 +426,7 @@ private:
 	{
 		if(!HasSerialiseBatch)
 		{
-			//a script without serialise_batch is given the events one at a time, with the envelope's values as their dynamic values
+			//without serialise_batch, events are given one at a time with the envelope's values as dynamic values
 			if(items.empty())
 			{
 				if(done)
@@ -509,7 +506,7 @@ private:
 		CurrentHint.reset();
 	}
 
-	//Applies what the key says to an event that a script emits while it's deserialising the message of that key. False if the event isn't what the key says.
+	//Applies the key to an event emitted while deserialising that key's message. False if the event doesn't match the key
 	bool ApplyHint(odc::EventInfo& event) const
 	{
 		if(!CurrentHint)
@@ -534,14 +531,13 @@ private:
 		return true;
 	}
 
-	//The function that's at the top of the stack is called with the status, on the strand, when the event has been published
+	//The function on top of the stack is called with the status, on the strand, once the event is published
 	std::function<void (odc::CommandStatus)> MakeOnStatus()
 	{
 		const int ref = luaL_ref(L,LUA_REGISTRYINDEX);
 		auto called = std::make_shared<std::atomic<bool>>(false);
 		return [weak_self = weak_from_this(),ref,called](odc::CommandStatus status)
 			 {
-				 //(only once)
 				 if(called->exchange(true))
 					 return;
 				 auto self = weak_self.lock();
@@ -564,8 +560,8 @@ private:
 
 	/*********************** odc.emit_message and odc.emit_events ***********************/
 
-	//Records a problem with an emit call, instead of raising a Lua error: a longjmp out of these closures would unwind through
-	//	their C++ scopes, which MSVC doesn't allow (it fails fast). Invoke() turns a recorded error into done(false), as a Lua error would.
+	//Records the error rather than raising a Lua error: a longjmp out of these closures would skip C++ scopes,
+	//	which MSVC fails fast on. Invoke() reports done(false).
 	void EmitError(std::string msg)
 	{
 		if(!EmitFailed)
@@ -607,7 +603,7 @@ private:
 						auto k = lua_tolstring(L,-2,&klen);
 						key = std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(k),reinterpret_cast<const uint8_t*>(k)+klen);
 					}
-					//from within serialise(), the message is for that event. Otherwise it goes to the default channel.
+					//within serialise() the message is for that event; otherwise it goes to the default channel
 					std::string variant = self->Current ? self->Current->Variant : std::string();
 					if(lua_type(L,-1) == LUA_TSTRING)
 						variant = lua_tostring(L,-1);
@@ -726,25 +722,24 @@ private:
 	const std::string Name;
 	odc::LogHelpers Log;
 	std::set<std::string> Variants;
-	Lua::DynamicSymbols lua_syms; //in case lua modules need to resolve symbols
+	Lua::DynamicSymbols lua_syms; //for lua modules to resolve symbols
 	std::shared_ptr<void> handler_tracker = odc::make_shared(char {});
 	std::shared_ptr<odc::strand_t> pStrand;
-	//the Lua state is only used on the strand, except by a key script (which only makes keys) and when it's destroyed
+	//the Lua state is only used on the strand, except by a key script and on destruction
 	mutable std::mutex key_mtx;
 	lua_State* L = nullptr;
 	std::atomic_bool closed {false};
 	odc::MessageSink MsgSink;
 	odc::EventSink EvSink;
 	odc::ErrorSink Err;
-	//set by the odc.emit_message()/odc.emit_events() closures instead of raising a Lua error: see Invoke()
+	//set by the odc.emit_* closures: see Invoke()
 	std::optional<std::string> EmitFailed;
-	//what the script defines
 	bool HasSerialise = false, HasSerialiseBatch = false, HasDeserialise = false, HasKey = false;
 	std::map<std::string,bool> OwnsDone;
-	//the inputs that a script has been given a done function for, and hasn't called it (strand only)
+	//inputs whose done function the script hasn't called yet (strand only)
 	uint64_t LastDoneId = 0;
 	std::map<uint64_t,odc::DoneCallback> PendingDone;
-	//the input that the script is being called for, on the strand
+	//the input the script is currently being called for (strand)
 	const odc::SerialiseContext* Current = nullptr;
 	std::shared_ptr<void> CurrentCookie;
 	std::optional<odc::PointIdentity> CurrentHint;
@@ -754,7 +749,6 @@ private:
 
 void RegisterLuaCodec()
 {
-	//(a second LuaCodecs plugin, for more conversions, has nothing to add)
 	if(odc::TranslationFactory::IsRegistered("Lua"))
 		return;
 	odc::TranslationFactory::Register("Lua",

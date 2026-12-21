@@ -57,15 +57,15 @@ protected:
 	void PortDown() override;
 
 private:
-	//The consumer, and everything about polling it, is only used on the pStateSync strand: PortUp(), PortDown() and the polling all run there.
-	//	(The consumer can outlive the port's session, while the codecs finish: its callbacks only get a weak reference to it.)
+	//The consumer and its polling are only used on the pStateSync strand (PortUp(), PortDown(), polling)
+	//	(The consumer can outlive the port's session while codecs finish: its callbacks only get a weak reference)
 	std::shared_ptr<KCC::KafkaConsumer> pKafkaConsumer = nullptr;
 	std::set<kafka::Topic> mTopics;
 	bool subscribed = false;
 	size_t PollBackoff_ms = 1;
-	//a poll that's scheduled is for this timer: when it's gone (the port went down), the chain stops
+	//scheduled polls use this timer; when it's gone the chain stops
 	std::shared_ptr<asio::steady_timer> pPollTimer = nullptr;
-	//the next offset to read for each partition, from the records that have been fed to the codecs (committed when partitions are revoked)
+	//next offset per partition, from records fed to the codecs (committed on revoke)
 	kafka::TopicPartitionOffsets FedOffsets;
 	void BuildConsumer();
 	void RebalanceCallback(const std::weak_ptr<KCC::KafkaConsumer>& weak_consumer, kafka::clients::consumer::RebalanceEventType et, const kafka::TopicPartitions& tps);
@@ -73,8 +73,7 @@ private:
 	void Poll(std::weak_ptr<asio::steady_timer> wTimer);
 	void ProcessRecord(const KCC::ConsumerRecord& record);
 	void PublishEvents(EventsOut&& events);
-	//records that have been fed to the codecs and not yet finished: polling backs off when there are too many
-	//(the codecs finish them on other threads)
+	//records fed to the codecs and not yet finished; polling backs off when there are too many
 	std::atomic<size_t> RecordsInFlight {0};
 };
 
