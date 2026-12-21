@@ -25,6 +25,7 @@
  */
 
 #include "LuaTransform.h"
+#include <Lua/RawAccess.h>
 #include "Log.h"
 #include <Lua/CLua.h>
 #include <Lua/Wrappers.h>
@@ -66,7 +67,7 @@ Json::Value LuaTransform::GetLuaValue(const char* function) const
 
 Json::Value LuaTransform::GetLuaValue_(const char* function) const
 {
-	lua_getglobal(LuaState,function);
+	GetGlobalRaw(LuaState,function);
 	if(!lua_isfunction(LuaState,-1))
 	{
 		lua_pop(LuaState,1);
@@ -92,9 +93,9 @@ LuaTransform::LuaTransform(const std::string& Name, const Json::Value& params): 
 	{
 		//Export our JSON params
 		PushJSON(LuaState,params);
-		lua_setfield(LuaState,-2,"Parameters");
+		SetFieldRaw(LuaState,-2,"Parameters");
 	}
-	lua_setglobal(LuaState,"odc");
+	SetGlobalRaw(LuaState,"odc");
 
 	luaL_openlibs(LuaState);
 	const std::string LuaFile = params["LuaFile"].asString();
@@ -113,7 +114,7 @@ LuaTransform::LuaTransform(const std::string& Name, const Json::Value& params): 
 		throw std::runtime_error(Name+": Failed to load LuaFile '"+params["LuaFile"].asString()+"'. Error: "+err);
 	}
 
-	lua_getglobal(LuaState, "Event");
+	GetGlobalRaw(LuaState, "Event");
 	if(!lua_isfunction(LuaState, -1))
 		throw std::runtime_error(Name+": Lua code doesn't have 'Event' function.");
 }
@@ -132,7 +133,7 @@ LuaTransform::~LuaTransform()
 //only called on Lua sync strand
 void LuaTransform::Enable_()
 {
-	lua_getglobal(LuaState, "Enable");
+	GetGlobalRaw(LuaState, "Enable");
 	if(!lua_isfunction(LuaState, -1))
 		return; //Enable is optional
 
@@ -149,7 +150,7 @@ void LuaTransform::Enable_()
 //only called on Lua sync strand
 void LuaTransform::Disable_(const std::shared_ptr<void>& tracker)
 {
-	lua_getglobal(LuaState, "Disable");
+	GetGlobalRaw(LuaState, "Disable");
 	if(lua_isfunction(LuaState, -1)) //Disable is optional
 	{
 		const int argc = 0; const int retc = 0;
@@ -173,7 +174,7 @@ void LuaTransform::Disable_(const std::shared_ptr<void>& tracker)
 void LuaTransform::Event_(std::shared_ptr<EventInfo> event, EvtHandler_ptr pAllow)
 {
 	//Get ready to call the lua function
-	lua_getglobal(LuaState, "Event");
+	GetGlobalRaw(LuaState, "Event");
 
 	//first arg
 	PushEventInfo(LuaState,event);

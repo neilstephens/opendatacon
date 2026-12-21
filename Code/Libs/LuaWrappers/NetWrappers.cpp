@@ -36,6 +36,7 @@
  *  and odc.TLSSocket returns nil, "no_tls".
  */
 #include "NetWrappers.h"
+#include "LuaHelpers.h"
 #include "HttpWrappers.h"
 #include "NetCommon.h"
 #include "UtilWrappers.h"
@@ -105,7 +106,7 @@ public:
 
 	bool Bool(const char* name, bool& out)
 	{
-		lua_getfield(L,idx,name);
+		GetFieldRaw(L,idx,name);
 		const int t = lua_type(L,-1);
 		bool ok = (t == LUA_TNIL || t == LUA_TBOOLEAN);
 		if(t == LUA_TBOOLEAN)
@@ -117,7 +118,7 @@ public:
 	template<typename T>
 	bool UInt(const char* name, T& out, uint64_t max)
 	{
-		lua_getfield(L,idx,name);
+		GetFieldRaw(L,idx,name);
 		const int t = lua_type(L,-1);
 		bool ok = (t == LUA_TNIL);
 		if(t == LUA_TNUMBER)
@@ -133,7 +134,7 @@ public:
 	}
 	bool Str(const char* name, std::string& out, bool& present)
 	{
-		lua_getfield(L,idx,name);
+		GetFieldRaw(L,idx,name);
 		const int t = lua_type(L,-1);
 		present = (t != LUA_TNIL);
 		bool ok = (t == LUA_TNIL);
@@ -151,7 +152,7 @@ public:
 	//a port number: an integer, or a string of digits, from 1 to 65535
 	bool Port(const char* name, std::string& out, bool& present)
 	{
-		lua_getfield(L,idx,name);
+		GetFieldRaw(L,idx,name);
 		const int t = lua_type(L,-1);
 		present = (t != LUA_TNIL);
 		bool ok = (t == LUA_TNIL);
@@ -181,7 +182,7 @@ public:
 	}
 	bool Func(const char* name)
 	{
-		lua_getfield(L,idx,name);
+		GetFieldRaw(L,idx,name);
 		const int t = lua_type(L,-1);
 		lua_pop(L,1);
 		return t == LUA_TNIL || t == LUA_TFUNCTION;
@@ -264,7 +265,7 @@ std::string LowerCase(std::string s)
 std::string ParseTlsOption(lua_State* L, int idx, SockOpts& o)
 {
 	idx = lua_absindex(L,idx);
-	lua_getfield(L,idx,"tls");
+	GetFieldRaw(L,idx,"tls");
 	if(!lua_istable(L,-1))
 	{
 		lua_pop(L,1);
@@ -385,7 +386,9 @@ public:
 				return PushError(L,"invalid_options: serial");
 		}
 		size_t len = 0;
-		auto data = luaL_checklstring(L,arg,&len);
+		if(!lua_isstring(L,arg))
+			return ReturnError(L,port.logname,"invalid_options: data");
+		auto data = lua_tolstring(L,arg,&len);
 		if(to_serial)
 			serial = static_cast<uint64_t>(lua_tointeger(L,2));
 		if(state != State::Opened)
@@ -420,7 +423,9 @@ public:
 
 	int LuaOn(lua_State* L)
 	{
-		std::string ev = luaL_checkstring(L,2);
+		if(!lua_isstring(L,2))
+			return ReturnError(L,port.logname,"invalid_options: event");
+		std::string ev = lua_tostring(L,2);
 		if(ev.rfind("on_",0) == 0)
 			ev = ev.substr(3);
 		const bool known = ev == "open" || ev == "data" || ev == "close" || ev == "error" || (opts.tls && ev == "tls_failed");
@@ -432,7 +437,7 @@ public:
 			return PushError(L,"closed");
 		lua_getiuservalue(L,1,1);
 		lua_pushvalue(L,3);
-		lua_setfield(L,-2,ev.c_str());
+		SetFieldRaw(L,-2,ev.c_str());
 		lua_pop(L,1);
 		return PushTrue(L);
 	}
@@ -587,7 +592,7 @@ private:
 			lua_settop(L,top);
 			return;
 		}
-		lua_getfield(L,-1,event);
+		GetFieldRaw(L,-1,event);
 		if(!lua_isfunction(L,-1))
 		{
 			lua_settop(L,top);
@@ -619,13 +624,13 @@ private:
 	static void PushPeer(lua_State* L, const odc::tls::PeerInfo& p)
 	{
 		lua_createtable(L,0,11);
-		auto str = [L](const char* k, const std::string& v){ lua_pushlstring(L,v.data(),v.size()); lua_setfield(L,-2,k); };
+		auto str = [L](const char* k, const std::string& v){ lua_pushlstring(L,v.data(),v.size()); SetFieldRaw(L,-2,k); };
 		str("protocol",p.protocol);
 		str("cipher",p.cipher);
 		lua_pushboolean(L,p.resumed);
-		lua_setfield(L,-2,"resumed");
+		SetFieldRaw(L,-2,"resumed");
 		lua_pushboolean(L,p.certificate);
-		lua_setfield(L,-2,"certificate");
+		SetFieldRaw(L,-2,"certificate");
 		str("subject",p.subject);
 		str("issuer",p.issuer);
 		str("serial",p.serial);
@@ -633,7 +638,7 @@ private:
 		str("not_before",p.notBefore);
 		str("not_after",p.notAfter);
 		lua_pushinteger(L,static_cast<lua_Integer>(p.secondsToExpiry));
-		lua_setfield(L,-2,"seconds_to_expiry");
+		SetFieldRaw(L,-2,"seconds_to_expiry");
 	}
 
 	//---- events (Lua strand, object not Closed)
@@ -866,11 +871,16 @@ struct SockHandle
 	std::shared_ptr<SockObj> obj;
 };
 
-SockObj& Self(lua_State* L)
+//null if the argument isn't a socket (a handle only has no object while it's being constructed)
+SockObj* Self(lua_State* L)
 {
-	auto h = static_cast<SockHandle*>(luaL_checkudata(L,1,SockMeta));
-	//(a handle always has an object: it is only empty while being constructed)
-	return *h->obj;
+	auto h = static_cast<SockHandle*>(luaL_testudata(L,1,SockMeta));
+	return h ? h->obj.get() : nullptr;
+}
+
+int NotASocket(lua_State* L)
+{
+	return ReturnError(L,"opendatacon","invalid_options: the first argument is not a socket");
 }
 
 //odc.TCPSocket{...} and odc.TLSSocket{...}: upvalue 1 is the context, upvalue 2 says which
@@ -914,8 +924,8 @@ int SockNew(lua_State* L)
 	lua_newtable(L);
 	for(const char* ev : {"open","data","close","error","tls_failed"})
 	{
-		lua_getfield(L,1,(std::string("on_")+ev).c_str());
-		lua_setfield(L,-2,ev);
+		GetFieldRaw(L,1,(std::string("on_")+ev).c_str());
+		SetFieldRaw(L,-2,ev);
 	}
 	lua_setiuservalue(L,-2,1);
 
@@ -947,14 +957,14 @@ int CtxGC(lua_State* L)
 
 const luaL_Reg SockMethods[] =
 {
-	{"open",[](lua_State* L) -> int { return Self(L).LuaOpen(L); }},
-	{"write",[](lua_State* L) -> int { return Self(L).LuaWrite(L,false); }},
-	{"write_to",[](lua_State* L) -> int { return Self(L).LuaWrite(L,true); }},
-	{"close",[](lua_State* L) -> int { return Self(L).LuaClose(L); }},
-	{"is_open",[](lua_State* L) -> int { lua_pushboolean(L,Self(L).IsOpen()); return 1; }},
-	{"serial",[](lua_State* L) -> int { lua_pushinteger(L,static_cast<lua_Integer>(Self(L).Serial())); return 1; }},
-	{"peer",[](lua_State* L) -> int { return Self(L).LuaPeer(L); }},
-	{"on",[](lua_State* L) -> int { return Self(L).LuaOn(L); }},
+	{"open",[](lua_State* L) -> int { auto s = Self(L); return s ? s->LuaOpen(L) : NotASocket(L); }},
+	{"write",[](lua_State* L) -> int { auto s = Self(L); return s ? s->LuaWrite(L,false) : NotASocket(L); }},
+	{"write_to",[](lua_State* L) -> int { auto s = Self(L); return s ? s->LuaWrite(L,true) : NotASocket(L); }},
+	{"close",[](lua_State* L) -> int { auto s = Self(L); return s ? s->LuaClose(L) : NotASocket(L); }},
+	{"is_open",[](lua_State* L) -> int { auto s = Self(L); if(!s) return NotASocket(L);lua_pushboolean(L,s->IsOpen()); return 1; }},
+	{"serial",[](lua_State* L) -> int { auto s = Self(L); if(!s) return NotASocket(L);lua_pushinteger(L,static_cast<lua_Integer>(s->Serial())); return 1; }},
+	{"peer",[](lua_State* L) -> int { auto s = Self(L); return s ? s->LuaPeer(L) : NotASocket(L); }},
+	{"on",[](lua_State* L) -> int { auto s = Self(L); return s ? s->LuaOn(L) : NotASocket(L); }},
 	{nullptr,nullptr}
 };
 } //namespace
@@ -965,7 +975,7 @@ void ExportNetWrappers(lua_State* const L,
 	const std::string& Name,
 	const std::string& LogName)
 {
-	lua_getglobal(L,"odc");
+	GetGlobalRaw(L,"odc");
 	if(!lua_istable(L,-1))
 	{
 		lua_pop(L,1);
@@ -975,17 +985,17 @@ void ExportNetWrappers(lua_State* const L,
 	if(luaL_newmetatable(L,CtxMeta))
 	{
 		lua_pushcfunction(L,CtxGC);
-		lua_setfield(L,-2,"__gc");
+		SetFieldRaw(L,-2,"__gc");
 	}
 	lua_pop(L,1);
 
 	if(luaL_newmetatable(L,SockMeta))
 	{
 		lua_pushcfunction(L,SockGC);
-		lua_setfield(L,-2,"__gc");
+		SetFieldRaw(L,-2,"__gc");
 		lua_newtable(L);
 		luaL_setfuncs(L,SockMethods,0);
-		lua_setfield(L,-2,"__index");
+		SetFieldRaw(L,-2,"__index");
 	}
 	lua_pop(L,1);
 
@@ -999,7 +1009,7 @@ void ExportNetWrappers(lua_State* const L,
 		lua_pushvalue(L,-1);
 		lua_pushboolean(L,tls);
 		lua_pushcclosure(L,SockNew,2);
-		lua_setfield(L,-3,tls ? "TLSSocket" : "TCPSocket");
+		SetFieldRaw(L,-3,tls ? "TLSSocket" : "TCPSocket");
 	}
 	lua_pop(L,2);
 }

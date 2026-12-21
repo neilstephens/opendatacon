@@ -27,14 +27,18 @@
 #define LUAHELPERS_H
 
 #include <Lua/CLua.h>
+#include <Lua/RawAccess.h>
+#include <opendatacon/util.h>
+#include <string>
 
-//Like lua_getfield() without metamethods: an __index error would be raised across C++ frames.
-//	Pushes the value, and returns its type. idx can be relative.
-inline int GetFieldRaw(lua_State* const L, int idx, const char* key)
+//Logs the error, and returns nil and the message to the script
+inline int ReturnError(lua_State* const L, const std::string& log_name, const std::string& msg)
 {
-	idx = lua_absindex(L,idx);
-	lua_pushstring(L,key);
-	return lua_rawget(L,idx);
+	if(auto log = odc::spdlog_get(log_name))
+		log->error(msg);
+	lua_pushnil(L);
+	lua_pushstring(L,msg.c_str());
+	return 2;
 }
 
 //Restores the Lua stack size on scope exit

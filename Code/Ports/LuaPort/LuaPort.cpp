@@ -25,6 +25,7 @@
  */
 
 #include "LuaPort.h"
+#include <Lua/RawAccess.h>
 #include "LuaPortConf.h"
 #include "Log.h"
 #include <Lua/CLua.h>
@@ -102,13 +103,13 @@ void LuaPort::Build()
 	{
 		//Export our name
 		lua_pushstring(LuaState,Name.c_str());
-		lua_setfield(LuaState,-2,"Name");
+		SetFieldRaw(LuaState,-2,"Name");
 
 		//Export our JSON config
 		PushJSON(LuaState,JSONConf);
-		lua_setfield(LuaState,-2,"Config");
+		SetFieldRaw(LuaState,-2,"Config");
 	}
-	lua_setglobal(LuaState,"odc");
+	SetGlobalRaw(LuaState,"odc");
 
 	luaL_openlibs(LuaState);
 	auto pConf = static_cast<LuaPortConf*>(this->pConf.get());
@@ -132,7 +133,7 @@ void LuaPort::Build()
 
 	for(const auto& func_name : {"Enable","Disable","Build","Event"})
 	{
-		lua_getglobal(LuaState, func_name);
+		GetGlobalRaw(LuaState, func_name);
 		if(!lua_isfunction(LuaState, -1))
 			throw std::runtime_error(Name+": Lua code doesn't have '"+func_name+"' function.");
 	}
@@ -143,7 +144,7 @@ void LuaPort::Build()
 
 bool LuaPort::LuaHasGlobal(const char* FnName)
 {
-	lua_getglobal(LuaState,FnName);
+	GetGlobalRaw(LuaState,FnName);
 	const bool has = lua_isfunction(LuaState,-1);
 	lua_pop(LuaState,1);
 	return has;
@@ -185,7 +186,7 @@ template<typename F>
 bool LuaPort::CallLuaGlobal(const char* FnName, F&& push)
 {
 	const int top = lua_gettop(LuaState);
-	lua_getglobal(LuaState,FnName);
+	GetGlobalRaw(LuaState,FnName);
 	if(!lua_isfunction(LuaState,-1))
 	{
 		lua_settop(LuaState,top);
@@ -212,7 +213,7 @@ void LuaPort::Event_(std::shared_ptr<const EventInfo> event, const std::string& 
 		Log.Trace("{}: {} event from {}", Name, ToString(event->GetEventType()), SenderName);
 
 	//Get ready to call the lua function
-	lua_getglobal(LuaState, "Event");
+	GetGlobalRaw(LuaState, "Event");
 
 	//first arg
 	PushEventInfo(LuaState,event);
@@ -261,7 +262,7 @@ void LuaPort::ProcessElements(const Json::Value& JSONRoot)
 //This is only called from Build(), so no sync required.
 void LuaPort::ExportLuaPublishEvent()
 {
-	lua_getglobal(LuaState,"odc");
+	GetGlobalRaw(LuaState,"odc");
 	//push closure with one upvalue (to capture 'this')
 	lua_pushlightuserdata(LuaState, this);
 	lua_pushcclosure(LuaState, [](lua_State* const L) -> int
@@ -312,13 +313,13 @@ void LuaPort::ExportLuaPublishEvent()
 			lua_pushboolean(L, true);
 			return 1; //number of lua ret vals pushed onto the stack
 		}, 1);
-	lua_setfield(LuaState,-2,"PublishEvent");
+	SetFieldRaw(LuaState,-2,"PublishEvent");
 }
 
 //This is only called from Build(), so no sync required.
 void LuaPort::ExportLuaInDemand()
 {
-	lua_getglobal(LuaState,"odc");
+	GetGlobalRaw(LuaState,"odc");
 	//push closure with one upvalue (to capture 'this')
 	lua_pushlightuserdata(LuaState, this);
 	lua_pushcclosure(LuaState, [](lua_State* const L) -> int
@@ -329,13 +330,13 @@ void LuaPort::ExportLuaInDemand()
 			lua_pushboolean(L, in_demand);
 			return 1;
 		}, 1);
-	lua_setfield(LuaState,-2,"InDemand");
+	SetFieldRaw(LuaState,-2,"InDemand");
 }
 
 //Must only be called from the the LuaState sync strand
 void LuaPort::CallLuaGlobalVoidVoidFunc(const std::string& FnName)
 {
-	lua_getglobal(LuaState, FnName.c_str());
+	GetGlobalRaw(LuaState, FnName.c_str());
 
 	//no args, so just call it
 	const int argc = 0; const int retc = 0;

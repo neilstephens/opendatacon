@@ -113,5 +113,32 @@ if(@asio_errors)
 	$return = 1;
 }
 
+# Check the Lua boundary rules (see Code/Libs/LuaWrappers/include/Lua/Wrappers.h):
+# C++ that Lua calls, or that calls Lua, must not raise Lua errors or run script code unprotected
+my $lua_banned = qr/\b(?:lua_error|luaL_error|luaL_check\w+|luaL_opt\w+|luaL_arg\w+|luaL_typeerror|lua_callk?|lua_[gs]etfield|lua_[gs]etglobal|lua_[gs]ettable|lua_[gs]eti|lua_len|luaL_len|lua_concat|lua_arith|lua_compare|luaL_tolstring|luaL_callmeta|luaL_requiref)\b/;
+my @lua_errors = ();
+foreach my $filename (@files)
+{
+	if($filename =~ m{^Code/(?:Libs/LuaWrappers|Plugins/Lua[^/]*|Ports/LuaPort|Transforms/LuaTransform)/} && $filename =~ /\.(?:cpp|h|in)$/i)
+	{
+		my $text = `git show :$filename`;
+		$text =~ s{/\*.*?\*/}{ my $c = $&; "\n" x ($c =~ tr/\n//) }gse;
+		$text =~ s{//[^\n]*}{}g;
+		my $line_no = 0;
+		foreach my $line (split(/\n/, $text, -1))
+		{
+			$line_no++;
+			push @lua_errors, "$filename:$line_no: $1" if $line =~ /($lua_banned)/;
+		}
+	}
+}
+if(@lua_errors)
+{
+	print "\nForbidden Lua calls (they raise, or can run a script's metamethods, across C++ frames):\n\t";
+	print join("\n\t", @lua_errors)."\n";
+	print "Return nil and the error instead, and use the raw accessors: see the rules in Code/Libs/LuaWrappers/include/Lua/Wrappers.h\n";
+	$return = 1;
+}
+
 exit($return);
 

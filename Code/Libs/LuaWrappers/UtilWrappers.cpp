@@ -24,6 +24,7 @@
  *      Author: Neil Stephens
  */
 #include "UtilWrappers.h"
+#include "LuaHelpers.h"
 #include <whereami++.h>
 #include <Lua/CLua.h>
 #include <opendatacon/util.h>
@@ -50,7 +51,7 @@ void PushJSON(lua_State* const L, const Json::Value& JSON, bool nullAsText)
 		{
 			lua_pushstring(L,m.c_str());
 			PushJSON(L,JSON[m],nullAsText);
-			lua_settable(L,-3);
+			lua_rawset(L,-3);
 		}
 		return;
 	}
@@ -339,7 +340,7 @@ static odc::DateTimeOptions LuaDateTimeOptions(lua_State* L, int index)
 	odc::DateTimeOptions options;
 	auto field = [&](const char* key)
 			 {
-				 lua_getfield(L,index,key);
+				 GetFieldRaw(L,index,key);
 				 if(lua_isnil(L,-1))
 				 {
 					 lua_pop(L,1);
@@ -379,7 +380,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 	const std::string& Name,
 	const std::string& LogName)
 {
-	lua_getglobal(L,"odc");
+	GetGlobalRaw(L,"odc");
 
 	//Decode JSON
 	//	We can already push JSON to the Lua stack for passing config
@@ -428,7 +429,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 			PushJSON(L,JSON);
 			return 1;
 		},2);
-	lua_setfield(L,-2,"DecodeJSON");
+	SetFieldRaw(L,-2,"DecodeJSON");
 
 	//EncodeJSON - wouldn't be nice to provide decode without encode
 	lua_pushcfunction(L, [](lua_State* const L) -> int
@@ -437,13 +438,13 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 			auto json = JSONFromLua(L,1,false,maxDepth);
 
 			Json::StreamWriterBuilder wbuilder;
-			lua_getglobal(L,"PrettyPrintJSON");
+			GetGlobalRaw(L,"PrettyPrintJSON");
 			wbuilder["indentation"] = (lua_isboolean(L,-1) && lua_toboolean(L,-1)) ? "\t" : "";
 
 			lua_pushstring(L,Json::writeString(wbuilder,json).c_str());
 			return 1;
 		});
-	lua_setfield(L,-2,"EncodeJSON");
+	SetFieldRaw(L,-2,"EncodeJSON");
 
 	//Expose msSinceEpoch([datetime, format, UTC]); local time (with automatic DST) is the default.
 	lua_pushstring(L,Name.c_str());
@@ -492,7 +493,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 			lua_pushinteger(L, odc::msSinceEpoch());
 			return 1; //number of lua ret vals pushed onto the stack
 		},2);
-	lua_setfield(L,-2,"msSinceEpoch");
+	SetFieldRaw(L,-2,"msSinceEpoch");
 
 	//DateTime string conversion: msSinceEpochToDateTime(ms[, format, UTC]).
 	lua_pushstring(L,Name.c_str());
@@ -543,7 +544,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 			}
 			return 1; //number of lua ret vals pushed onto the stack
 		},2);
-	lua_setfield(L,-2,"msSinceEpochToDateTime");
+	SetFieldRaw(L,-2,"msSinceEpochToDateTime");
 
 	//GetPath
 	static auto path_from_args = [](lua_State* const L) -> auto
@@ -563,7 +564,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 				lua_pushstring(L, result.string().c_str());
 				return 1;
 			});
-		lua_setfield(L,-2,"WorkingDir");
+		SetFieldRaw(L,-2,"WorkingDir");
 
 		//LibraryDir
 		lua_pushcfunction(L, [](lua_State* const L) -> int
@@ -572,7 +573,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 				lua_pushstring(L, result.string().c_str());
 				return 1;
 			});
-		lua_setfield(L,-2,"LibraryDir");
+		SetFieldRaw(L,-2,"LibraryDir");
 
 		//ExecutableDir
 		lua_pushcfunction(L, [](lua_State* const L) -> int
@@ -581,7 +582,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 				lua_pushstring(L, result.string().c_str());
 				return 1;
 			});
-		lua_setfield(L,-2,"ExecutableDir");
+		SetFieldRaw(L,-2,"ExecutableDir");
 
 		//ScriptDir
 		lua_pushstring(L,Name.c_str());
@@ -618,9 +619,9 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 				lua_pushnil(L);
 				return 1;
 			},2);
-		lua_setfield(L,-2,"ScriptDir");
+		SetFieldRaw(L,-2,"ScriptDir");
 	}
-	lua_setfield(L,-2,"GetPath");
+	SetFieldRaw(L,-2,"GetPath");
 
 	//String2Hex
 	lua_pushcfunction(L, [](lua_State* const L) -> int
@@ -630,7 +631,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 			lua_pushstring(L,odc::buf2hex((uint8_t*)buf,len).c_str());
 			return 1;
 		});
-	lua_setfield(L,-2,"String2Hex");
+	SetFieldRaw(L,-2,"String2Hex");
 
 	//Hex2String
 	lua_pushstring(L,Name.c_str());
@@ -654,7 +655,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 				return 1;
 			}
 		},2);
-	lua_setfield(L,-2,"Hex2String");
+	SetFieldRaw(L,-2,"Hex2String");
 
 
 	//msTimerCallback() to get a callback after x ms
@@ -733,7 +734,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 						   },1);
 					   return 1;
 				   }),4);
-	lua_setfield(L,-2,"msTimerCallback");
+	SetFieldRaw(L,-2,"msTimerCallback");
 
 	//msCoroutineLoop() to run a coroutine in a timer loop
 	//One weak_ptr user data object, plus two strings, makes 3 upvalues
@@ -790,7 +791,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 						   },1);
 					   return 1;
 				   }),3);
-	lua_setfield(L,-2,"msCoroutineLoop");
+	SetFieldRaw(L,-2,"msCoroutineLoop");
 
 	//SpawnDetached
 	lua_pushstring(L,Name.c_str());
@@ -825,7 +826,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 			lua_pushnil(L);
 			return 1;
 		},2);
-	lua_setfield(L,-2,"SpawnDetached");
+	SetFieldRaw(L,-2,"SpawnDetached");
 
 	//SpawnAttached
 	lua_pushstring(L, Name.c_str());
@@ -873,7 +874,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 			lua_pushnil(L);
 			return 4;
 		}, 2);
-	lua_setfield(L, -2, "SpawnAttached");
+	SetFieldRaw(L, -2, "SpawnAttached");
 
 	// Lua binding for KillPid
 	// KillPid(pid, [signal]) - send signal to process (default: 0 to check if alive)
@@ -912,7 +913,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 			lua_pushboolean(L, 0);
 			return 1;
 		}, 2);
-	lua_setfield(L, -2, "KillPid");
+	SetFieldRaw(L, -2, "KillPid");
 
 	//KillSignal
 	lua_newtable(L);
@@ -944,9 +945,9 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 	{
 		lua_pushstring(L, s.name);
 		lua_pushinteger(L, s.value);
-		lua_settable(L, -3);
+		lua_rawset(L, -3);
 	}
-	lua_setfield(L, -2, "Kill");
+	SetFieldRaw(L, -2, "Kill");
 
 	// Lua binding for WaitPid
 	// WaitPid(pid, [nohang]) - wait for process to exit
@@ -993,14 +994,14 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 			lua_pushstring(L, err_msg.c_str());
 			return 2;
 		}, 2);
-	lua_setfield(L, -2, "WaitPid");
+	SetFieldRaw(L, -2, "WaitPid");
 
 	lua_pop(L,1); //pop odc global
 
 	// Now hide some unsafe Lua std lib functions
 
 	//io.popen()
-	lua_getglobal(L,"io");
+	GetGlobalRaw(L,"io");
 	if(lua_istable(L,-1))
 	{
 		lua_pushstring(L,Name.c_str());
@@ -1013,12 +1014,12 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 					log->error("{}: Standard Lua io.popen() is unsafe for use in opendatacon (not threadsafe). Please use odc.SpawnAttached()+odc.WaitPid() instead.", name);
 				return 0;
 			},2);
-		lua_setfield(L,-2,"popen");
+		SetFieldRaw(L,-2,"popen");
 	}
 	lua_pop(L,1);
 
 	//oe.execute()
-	lua_getglobal(L,"os");
+	GetGlobalRaw(L,"os");
 	if(lua_istable(L,-1))
 	{
 		lua_pushstring(L,Name.c_str());
@@ -1031,7 +1032,7 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 					log->error("{}: Standard Lua os.execute is unsafe for use in opendatacon (not threadsafe). Please use odc.SpawnAttached()+odc.WaitPid() or odc.SpawnDetached() instead.", name);
 				return 0;
 			},2);
-		lua_setfield(L,-2,"execute");
+		SetFieldRaw(L,-2,"execute");
 	}
 	lua_pop(L,1);
 }

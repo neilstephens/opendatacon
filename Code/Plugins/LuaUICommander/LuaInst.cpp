@@ -24,6 +24,7 @@
  *      Author: Neil Stephens
  */
 #include "LuaInst.h"
+#include <Lua/RawAccess.h>
 #include <Lua/Wrappers.h>
 #include <sstream>
 #include <string>
@@ -71,7 +72,7 @@ LuaInst::LuaInst(const std::string& lua_code,
 				PushJSON(L,json_result);
 				return 1;
 			},3);
-		lua_setfield(L,-2,"UICommand");
+		SetFieldRaw(L,-2,"UICommand");
 
 		//push a UIMessage closure capturing 'this'
 		lua_pushlightuserdata(L,this);
@@ -93,9 +94,9 @@ LuaInst::LuaInst(const std::string& lua_code,
 				self->MsgHandler(self->ID,msg);
 				return 0;
 			},3);
-		lua_setfield(L,-2,"UIMessage");
+		SetFieldRaw(L,-2,"UIMessage");
 	}
-	lua_setglobal(L,"odc");
+	SetGlobalRaw(L,"odc");
 
 	luaL_openlibs(L);
 	ExportWrappersToLua(L,pStrand,handler_tracker,ID,LoggerName,network);
@@ -108,7 +109,7 @@ LuaInst::LuaInst(const std::string& lua_code,
 		throw std::runtime_error(ID+": Failed to load code: "+err);
 	}
 
-	lua_getglobal(L, "SendCommands");
+	GetGlobalRaw(L, "SendCommands");
 	if(!lua_isfunction(L, -1))
 		throw std::runtime_error(ID+": Lua code doesn't have 'SendCommands' function.");
 
@@ -138,7 +139,7 @@ void LuaInst::Runner(const std::shared_ptr<void>& tracker, const std::string& ar
 {
 	if(!cancelled)
 	{
-		lua_getglobal(L, "SendCommands");
+		GetGlobalRaw(L, "SendCommands");
 		int argc = 0;
 		std::stringstream args_ss(args); std::string arg;
 		while(args_ss>>arg)
@@ -184,7 +185,7 @@ void LuaInst::Runner(const std::shared_ptr<void>& tracker, const std::string& ar
 			}));
 		return;
 	}
-	lua_getglobal(L, "Cancel");
+	GetGlobalRaw(L, "Cancel");
 	if(lua_isfunction(L, -1)) //Providing a 'Cancel()' Fn is optional
 	{
 		constexpr int argc = 0;

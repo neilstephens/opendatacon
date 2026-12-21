@@ -86,16 +86,16 @@ public:
 		{
 			lua_newtable(L);
 			lua_pushstring(L,Name.c_str());
-			lua_setfield(L,-2,"Name");
+			SetFieldRaw(L,-2,"Name");
 			//the codec's parameters
 			lua_createtable(L,0,static_cast<int>(env.Params.size()));
 			for(const auto& [pname,v] : env.Params)
 			{
 				PushFieldValue(L,v);
-				lua_setfield(L,-2,pname.c_str());
+				SetFieldRaw(L,-2,pname.c_str());
 			}
-			lua_setfield(L,-2,"params");
-			lua_setglobal(L,"odc");
+			SetFieldRaw(L,-2,"params");
+			SetGlobalRaw(L,"odc");
 
 			luaL_openlibs(L);
 			ExportWrappersToLua(L,pStrand,handler_tracker,Name,Config.LogName,false);
@@ -105,9 +105,9 @@ public:
 			if(Role == odc::TranslationRole::Key)
 				for(const char* name : {"msTimerCallback","msCoroutineLoop","Translation"})
 				{
-					lua_getglobal(L,"odc");
+					GetGlobalRaw(L,"odc");
 					lua_pushnil(L);
-					lua_setfield(L,-2,name);
+					SetFieldRaw(L,-2,name);
 					lua_pop(L,1);
 				}
 
@@ -206,7 +206,7 @@ public:
 	{
 		std::scoped_lock lck(key_mtx);
 		StackGuard guard(L);
-		lua_getglobal(L,"serialise_key");
+		GetGlobalRaw(L,"serialise_key");
 		PushContext(context);
 		if(PCallTraceback(L,1,1) != LUA_OK)
 			throw odc::TranslationError(Name+": Lua serialise_key() error: "+ErrString());
@@ -222,7 +222,7 @@ public:
 		Post([](LuaTranslator& self)
 			{
 				StackGuard guard(self.L);
-				lua_getglobal(self.L,"flush");
+				GetGlobalRaw(self.L,"flush");
 				if(!lua_isfunction(self.L,-1))
 					return;
 				self.EmitFailed.reset();
@@ -293,7 +293,7 @@ private:
 
 	bool IsFunction(const char* name) const
 	{
-		lua_getglobal(L,name);
+		GetGlobalRaw(L,name);
 		const bool is_function = lua_isfunction(L,-1);
 		lua_pop(L,1);
 		return is_function;
@@ -302,7 +302,7 @@ private:
 	//Whether the function has a parameter at that position (or is variadic), i.e. calls done itself
 	bool TakesDone(const char* name, int position) const
 	{
-		lua_getglobal(L,name);
+		GetGlobalRaw(L,name);
 		if(!lua_isfunction(L,-1))
 		{
 			lua_pop(L,1);
@@ -319,7 +319,7 @@ private:
 		for(const auto& [k,v] : dynamic)
 		{
 			PushFieldValue(L,v);
-			lua_setfield(L,-2,k.c_str());
+			SetFieldRaw(L,-2,k.c_str());
 		}
 	}
 
@@ -330,7 +330,7 @@ private:
 			for(const auto& [k,v] : *context.PointFields)
 			{
 				PushFieldValue(L,v);
-				lua_setfield(L,-2,k.c_str());
+				SetFieldRaw(L,-2,k.c_str());
 			}
 	}
 
@@ -339,15 +339,15 @@ private:
 	{
 		lua_createtable(L,0,5);
 		PushEventInfo(L,ctx.Event);
-		lua_setfield(L,-2,"event");
+		SetFieldRaw(L,-2,"event");
 		lua_pushlstring(L,ctx.SenderName.data(),ctx.SenderName.size());
-		lua_setfield(L,-2,"sender");
+		SetFieldRaw(L,-2,"sender");
 		PushExtraFields(ctx);
-		lua_setfield(L,-2,"point_fields");
+		SetFieldRaw(L,-2,"point_fields");
 		PushDynamic(ctx.Dynamic);
-		lua_setfield(L,-2,"dynamic");
+		SetFieldRaw(L,-2,"dynamic");
 		lua_pushlstring(L,ctx.Variant.data(),ctx.Variant.size());
-		lua_setfield(L,-2,"variant");
+		SetFieldRaw(L,-2,"variant");
 	}
 
 	//The function and its nargs arguments are on the stack. The script finishes by calling the done function given as the last argument,
@@ -416,7 +416,7 @@ private:
 			return DoSerialiseBatch({ctx},{},ctx.Variant,done);
 		StackGuard guard(L);
 		Current = &ctx;
-		lua_getglobal(L,"serialise");
+		GetGlobalRaw(L,"serialise");
 		PushContext(ctx);
 		Invoke("serialise",1,done);
 		Current = nullptr;
@@ -450,7 +450,7 @@ private:
 		}
 		StackGuard guard(L);
 		Current = items.empty() ? nullptr : &items.front();
-		lua_getglobal(L,"serialise_batch");
+		GetGlobalRaw(L,"serialise_batch");
 		lua_createtable(L,static_cast<int>(items.size()),0);
 		for(size_t i = 0; i < items.size(); ++i)
 		{
@@ -474,28 +474,28 @@ private:
 		const std::shared_ptr<void>& cookie, const odc::DoneCallback& done)
 	{
 		StackGuard guard(L);
-		lua_getglobal(L,"deserialise");
+		GetGlobalRaw(L,"deserialise");
 		lua_pushlstring(L,payload.data(),payload.size());
 		//key = { bytes =, hint = { EventType, Index, SourcePort } }
 		lua_createtable(L,0,2);
 		if(key)
 		{
 			lua_pushlstring(L,key->data(),key->size());
-			lua_setfield(L,-2,"bytes");
+			SetFieldRaw(L,-2,"bytes");
 		}
 		if(hint)
 		{
 			lua_createtable(L,0,3);
 			lua_pushinteger(L,static_cast<lua_Integer>(hint->Type));
-			lua_setfield(L,-2,"EventType");
+			SetFieldRaw(L,-2,"EventType");
 			lua_pushinteger(L,static_cast<lua_Integer>(hint->Index));
-			lua_setfield(L,-2,"Index");
+			SetFieldRaw(L,-2,"Index");
 			if(hint->SourcePort)
 			{
 				lua_pushstring(L,hint->SourcePort->c_str());
-				lua_setfield(L,-2,"SourcePort");
+				SetFieldRaw(L,-2,"SourcePort");
 			}
-			lua_setfield(L,-2,"hint");
+			SetFieldRaw(L,-2,"hint");
 		}
 		lua_pushlstring(L,variant.data(),variant.size());
 
@@ -570,7 +570,7 @@ private:
 
 	void ExportEmit()
 	{
-		lua_getglobal(L,"odc");
+		GetGlobalRaw(L,"odc");
 		lua_pushlightuserdata(L,this);
 		lua_pushcclosure(L,[](lua_State* L)->int
 			{
@@ -585,14 +585,14 @@ private:
 					self->EmitError("odc.emit_message() needs a table");
 					return 0;
 				}
-				lua_getfield(L,1,"payload");
+				GetFieldRaw(L,1,"payload");
 				if(lua_type(L,-1) != LUA_TSTRING)
 				{
 					self->EmitError("odc.emit_message() needs a payload, a string");
 					return 0;
 				}
-				lua_getfield(L,1,"key");
-				lua_getfield(L,1,"variant");
+				GetFieldRaw(L,1,"key");
+				GetFieldRaw(L,1,"variant");
 				{
 					size_t len;
 					const char* payload = lua_tolstring(L,-3,&len);
@@ -614,7 +614,7 @@ private:
 				}
 				return 0;
 			},1);
-		lua_setfield(L,-2,"emit_message");
+		SetFieldRaw(L,-2,"emit_message");
 
 		lua_pushlightuserdata(L,this);
 		lua_pushcclosure(L,[](lua_State* L)->int
@@ -635,7 +635,7 @@ private:
 					odc::EventsOut out;
 					out.Cookie = self->CurrentCookie;
 					const int base = lua_gettop(L);
-					lua_getfield(L,1,"envelope");
+					GetFieldRaw(L,1,"envelope");
 					if(lua_istable(L,-1))
 					{
 						lua_pushnil(L);
@@ -649,7 +649,7 @@ private:
 					else if(!lua_isnil(L,-1))
 						error = "odc.emit_events() needs an envelope that's a table of values";
 					lua_settop(L,base);
-					lua_getfield(L,1,"items");
+					GetFieldRaw(L,1,"items");
 					if(!error && lua_istable(L,-1))
 					{
 						const int items_idx = lua_gettop(L);
@@ -663,7 +663,7 @@ private:
 								error = "odc.emit_events() needs each of the items to be a table with an event";
 								break;
 							}
-							lua_getfield(L,item_idx,"event");
+							GetFieldRaw(L,item_idx,"event");
 							auto event = EventInfoFromLua(L,self->Name,self->Config.LogName,lua_gettop(L));
 							lua_settop(L,item_idx);
 							if(!event)
@@ -678,7 +678,7 @@ private:
 							}
 							odc::EventsOut::Item item;
 							item.Event = event;
-							lua_getfield(L,item_idx,"dynamic");
+							GetFieldRaw(L,item_idx,"dynamic");
 							if(lua_istable(L,-1))
 							{
 								lua_pushnil(L);
@@ -690,7 +690,7 @@ private:
 								}
 							}
 							lua_settop(L,item_idx);
-							lua_getfield(L,item_idx,"on_status");
+							GetFieldRaw(L,item_idx,"on_status");
 							if(lua_isfunction(L,-1))
 								item.OnStatus = self->MakeOnStatus();
 							lua_settop(L,item_idx - 1);
@@ -707,7 +707,7 @@ private:
 					self->EmitError(error);
 				return 0;
 			},1);
-		lua_setfield(L,-2,"emit_events");
+		SetFieldRaw(L,-2,"emit_events");
 		lua_pop(L,1);
 	}
 

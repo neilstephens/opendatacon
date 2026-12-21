@@ -38,6 +38,7 @@
  *  destruction, and a stopped SWS server is destroyed on a posted handler too.
  */
 #include "HttpWrappers.h"
+#include "LuaHelpers.h"
 #include "NetCommon.h"
 #include <Lua/CLua.h>
 #include <opendatacon/TLSConf.h>
@@ -194,7 +195,7 @@ bool IsLoopback(const std::string& address)
 //An integer (or a float with an integer value) from 0 to max
 bool GetUInt(lua_State* L, int idx, const char* name, uint64_t& out, uint64_t max)
 {
-	lua_getfield(L,idx,name);
+	GetFieldRaw(L,idx,name);
 	const int t = lua_type(L,-1);
 	bool ok = (t == LUA_TNIL);
 	if(t == LUA_TNUMBER)
@@ -228,7 +229,7 @@ bool ReadFile(const std::string& path, std::string& out)
 std::string ParseTlsOption(lua_State* L, int idx, HttpOpts& o)
 {
 	idx = lua_absindex(L,idx);
-	lua_getfield(L,idx,"tls");
+	GetFieldRaw(L,idx,"tls");
 	if(!lua_istable(L,-1))
 	{
 		lua_pop(L,1);
@@ -255,7 +256,7 @@ std::string ParseTlsOption(lua_State* L, int idx, HttpOpts& o)
 	std::string error;
 	auto str = [&](const char* name, std::string& out, bool required)
 		     {
-			     lua_getfield(L,tls_idx,name);
+			     GetFieldRaw(L,tls_idx,name);
 			     const int t = lua_type(L,-1);
 			     if(t == LUA_TSTRING && lua_rawlen(L,-1) > 0)
 				     out = lua_tostring(L,-1);
@@ -265,7 +266,7 @@ std::string ParseTlsOption(lua_State* L, int idx, HttpOpts& o)
 		     };
 	auto boolean = [&](const char* name, bool& out)
 			   {
-				   lua_getfield(L,tls_idx,name);
+				   GetFieldRaw(L,tls_idx,name);
 				   const int t = lua_type(L,-1);
 				   if(t == LUA_TBOOLEAN)
 					   out = lua_toboolean(L,-1);
@@ -315,7 +316,7 @@ std::string ParseHttpOpts(lua_State* L, int idx, HttpOpts& o)
 			return "invalid_options: "+key;
 		}
 	}
-	lua_getfield(L,idx,"address");
+	GetFieldRaw(L,idx,"address");
 	if(!lua_isnil(L,-1))
 	{
 		std::error_code ec;
@@ -341,7 +342,7 @@ std::string ParseHttpOpts(lua_State* L, int idx, HttpOpts& o)
 	if(!GetUInt(L,idx,"max_request_bytes",v,std::numeric_limits<uint32_t>::max()) || v == 0) return "invalid_options: max_request_bytes";
 	o.max_request_bytes = static_cast<size_t>(v);
 
-	lua_getfield(L,idx,"tls");
+	GetFieldRaw(L,idx,"tls");
 	const bool has_tls = !lua_isnil(L,-1);
 	lua_pop(L,1);
 	if(has_tls)
@@ -757,25 +758,25 @@ private:
 		{
 			if(join_duplicates)
 			{
-				lua_getfield(L,-1,p.first.c_str());
+				GetFieldRaw(L,-1,p.first.c_str());
 				if(lua_isstring(L,-1))
 				{
 					std::string both = std::string(lua_tostring(L,-1))+", "+p.second;
 					lua_pop(L,1);
 					lua_pushlstring(L,both.data(),both.size());
-					lua_setfield(L,-2,p.first.c_str());
+					SetFieldRaw(L,-2,p.first.c_str());
 					continue;
 				}
 				lua_pop(L,1);
 			}
 			lua_pushlstring(L,p.second.data(),p.second.size());
-			lua_setfield(L,-2,p.first.c_str());
+			SetFieldRaw(L,-2,p.first.c_str());
 		}
 	}
 
 	static void PushRequest(lua_State* L, const RequestData& rd)
 	{
-		auto str = [L](const char* k, const std::string& v){ lua_pushlstring(L,v.data(),v.size()); lua_setfield(L,-2,k); };
+		auto str = [L](const char* k, const std::string& v){ lua_pushlstring(L,v.data(),v.size()); SetFieldRaw(L,-2,k); };
 		lua_createtable(L,0,12);
 		str("method",rd.method);
 		str("path",rd.path);
@@ -784,11 +785,11 @@ private:
 		str("body",rd.body);
 		str("remote_addr",rd.remote_addr);
 		lua_pushinteger(L,rd.remote_port);
-		lua_setfield(L,-2,"remote_port");
+		SetFieldRaw(L,-2,"remote_port");
 		PushPairs(L,rd.headers,true);
-		lua_setfield(L,-2,"headers");
+		SetFieldRaw(L,-2,"headers");
 		PushPairs(L,rd.query,false); //the last value of a repeated key wins
-		lua_setfield(L,-2,"query");
+		SetFieldRaw(L,-2,"query");
 		lua_createtable(L,0,0);
 		std::map<std::string,std::vector<std::string>> all;
 		for(const auto& q : rd.query)
@@ -802,9 +803,9 @@ private:
 				lua_pushlstring(L,v.data(),v.size());
 				lua_rawseti(L,-2,n++);
 			}
-			lua_setfield(L,-2,e.first.c_str());
+			SetFieldRaw(L,-2,e.first.c_str());
 		}
-		lua_setfield(L,-2,"query_all");
+		SetFieldRaw(L,-2,"query_all");
 		lua_createtable(L,static_cast<int>(rd.captures.size()),0);
 		lua_Integer n = 1;
 		for(const auto& c : rd.captures)
@@ -812,7 +813,7 @@ private:
 			lua_pushlstring(L,c.data(),c.size());
 			lua_rawseti(L,-2,n++);
 		}
-		lua_setfield(L,-2,"captures");
+		SetFieldRaw(L,-2,"captures");
 	}
 
 	static int PushTrue(lua_State* L)
@@ -1025,14 +1026,22 @@ struct ServerHandle
 	std::shared_ptr<HttpServerObj> obj;
 };
 
-HttpServerObj& Self(lua_State* L)
+//null if the argument isn't the right object
+HttpServerObj* Self(lua_State* L)
 {
-	return *static_cast<ServerHandle*>(luaL_checkudata(L,1,ServerMeta))->obj;
+	auto h = static_cast<ServerHandle*>(luaL_testudata(L,1,ServerMeta));
+	return h ? h->obj.get() : nullptr;
 }
 
-HttpResponse& Res(lua_State* L)
+HttpResponse* Res(lua_State* L)
 {
-	return **static_cast<std::shared_ptr<HttpResponse>*>(luaL_checkudata(L,1,ResponseMeta));
+	auto r = static_cast<std::shared_ptr<HttpResponse>*>(luaL_testudata(L,1,ResponseMeta));
+	return r ? r->get() : nullptr;
+}
+
+int WrongObject(lua_State* L, const char* kind)
+{
+	return ReturnError(L,"opendatacon",std::string("invalid_options: the first argument is not ")+kind);
 }
 
 int ServerNew(lua_State* L)
@@ -1110,7 +1119,10 @@ bool ReadHeaders(lua_State* L, int idx, SimpleWeb::CaseInsensitiveMultimap& out)
 
 int ResWrite(lua_State* L)
 {
-	auto& res = Res(L);
+	auto pRes = Res(L);
+	if(!pRes)
+		return WrongObject(L,"a response");
+	auto& res = *pRes;
 	int isnum = 0;
 	auto status = lua_tointegerx(L,2,&isnum);
 	if(lua_type(L,2) != LUA_TNUMBER) //(not a numeric string)
@@ -1149,7 +1161,10 @@ int ResWrite(lua_State* L)
 
 int ResCloseAfter(lua_State* L)
 {
-	Res(L).CloseAfter();
+	auto pRes = Res(L);
+	if(!pRes)
+		return WrongObject(L,"a response");
+	pRes->CloseAfter();
 	lua_pushboolean(L,1);
 	return 1;
 }
@@ -1252,7 +1267,7 @@ std::string ParseUrl(const std::string& url, ClientOpts& o)
 std::string ParseClientTls(lua_State* L, int idx, ClientOpts& o)
 {
 	idx = lua_absindex(L,idx);
-	lua_getfield(L,idx,"tls");
+	GetFieldRaw(L,idx,"tls");
 	if(!lua_istable(L,-1))
 	{
 		lua_pop(L,1);
@@ -1279,7 +1294,7 @@ std::string ParseClientTls(lua_State* L, int idx, ClientOpts& o)
 	std::string error;
 	auto str = [&](const char* name, std::string& out)
 		     {
-			     lua_getfield(L,tls_idx,name);
+			     GetFieldRaw(L,tls_idx,name);
 			     const int t = lua_type(L,-1);
 			     if(t == LUA_TSTRING && lua_rawlen(L,-1) > 0)
 				     out = lua_tostring(L,-1);
@@ -1289,7 +1304,7 @@ std::string ParseClientTls(lua_State* L, int idx, ClientOpts& o)
 		     };
 	auto boolean = [&](const char* name, bool& out)
 			   {
-				   lua_getfield(L,tls_idx,name);
+				   GetFieldRaw(L,tls_idx,name);
 				   const int t = lua_type(L,-1);
 				   if(t == LUA_TBOOLEAN)
 					   out = lua_toboolean(L,-1);
@@ -1341,7 +1356,7 @@ std::string ParseClientOpts(lua_State* L, int idx, ClientOpts& o)
 			return "invalid_options: "+key;
 		}
 	}
-	lua_getfield(L,idx,"url");
+	GetFieldRaw(L,idx,"url");
 	if(lua_type(L,-1) != LUA_TSTRING)
 	{
 		lua_pop(L,1);
@@ -1366,13 +1381,13 @@ std::string ParseClientOpts(lua_State* L, int idx, ClientOpts& o)
 	if(!GetUInt(L,idx,"connect_timeout_ms",o.connect_timeout_ms,MaxTimeMs)) return "invalid_options: connect_timeout_ms";
 	if(!GetUInt(L,idx,"max_response_bytes",o.max_response_bytes,std::numeric_limits<uint32_t>::max())) return "invalid_options: max_response_bytes";
 
-	lua_getfield(L,idx,"system_roots");
+	GetFieldRaw(L,idx,"system_roots");
 	const int sr_type = lua_type(L,-1);
 	o.system_roots = lua_toboolean(L,-1);
 	lua_pop(L,1);
 	if(sr_type != LUA_TNIL && sr_type != LUA_TBOOLEAN)
 		return "invalid_options: system_roots";
-	lua_getfield(L,idx,"proxy");
+	GetFieldRaw(L,idx,"proxy");
 	const int proxy_type = lua_type(L,-1);
 	const std::string proxy = proxy_type == LUA_TSTRING ? std::string(lua_tostring(L,-1),lua_rawlen(L,-1)) : "";
 	lua_pop(L,1);
@@ -1387,7 +1402,7 @@ std::string ParseClientOpts(lua_State* L, int idx, ClientOpts& o)
 		o.proxy = proxy;
 	}
 
-	lua_getfield(L,idx,"tls");
+	GetFieldRaw(L,idx,"tls");
 	const bool has_tls = !lua_isnil(L,-1);
 	lua_pop(L,1);
 	if(o.https)
@@ -1942,7 +1957,7 @@ public:
 		}
 		auto text = [L](const char* name, std::string& out) -> bool
 				{
-					lua_getfield(L,2,name);
+					GetFieldRaw(L,2,name);
 					const bool ok = lua_type(L,-1) == LUA_TSTRING;
 					if(ok)
 						out.assign(lua_tostring(L,-1),lua_rawlen(L,-1));
@@ -1953,7 +1968,7 @@ public:
 		if(!text("method",method) || !IsToken(method) || std::any_of(method.begin(),method.end(),[](unsigned char c){ return std::islower(c); }))
 			return PushError(L,"invalid_options: method");
 		std::string path = "/";
-		lua_getfield(L,2,"path");
+		GetFieldRaw(L,2,"path");
 		const bool path_given = !lua_isnil(L,-1);
 		lua_pop(L,1);
 		if(path_given && !text("path",path))
@@ -1961,18 +1976,18 @@ public:
 		if(path.empty() || path[0] != '/' || path.size() > 8192 || std::any_of(path.begin(),path.end(),[](unsigned char c){ return c <= ' ' || c == 0x7f; }))
 			return PushError(L,"invalid_options: path");
 		std::string body;
-		lua_getfield(L,2,"body");
+		GetFieldRaw(L,2,"body");
 		const bool body_given = !lua_isnil(L,-1);
 		lua_pop(L,1);
 		if(body_given && !text("body",body))
 			return PushError(L,"invalid_options: body");
 		SimpleWeb::CaseInsensitiveMultimap headers;
-		lua_getfield(L,2,"headers");
+		GetFieldRaw(L,2,"headers");
 		const auto header_error = ReadRequestHeaders(L,lua_gettop(L),headers);
 		lua_pop(L,1);
 		if(!header_error.empty())
 			return PushError(L,header_error);
-		lua_getfield(L,2,"on_response");
+		GetFieldRaw(L,2,"on_response");
 		if(!lua_isfunction(L,-1))
 		{
 			lua_pop(L,1);
@@ -2227,32 +2242,32 @@ private:
 	{
 		lua_createtable(L,0,5);
 		lua_pushinteger(L,r.status);
-		lua_setfield(L,-2,"status");
+		SetFieldRaw(L,-2,"status");
 		lua_pushlstring(L,r.reason.data(),r.reason.size());
-		lua_setfield(L,-2,"reason");
+		SetFieldRaw(L,-2,"reason");
 		lua_pushlstring(L,r.version.data(),r.version.size());
-		lua_setfield(L,-2,"http_version");
+		SetFieldRaw(L,-2,"http_version");
 		lua_pushlstring(L,r.body.data(),r.body.size());
-		lua_setfield(L,-2,"body");
+		SetFieldRaw(L,-2,"body");
 		lua_createtable(L,0,static_cast<int>(r.headers.size()));
 		for(const auto& h : r.headers)
 		{
 			if(h.first == "set-cookie")
 			{
-				lua_getfield(L,-1,"set-cookie");
+				GetFieldRaw(L,-1,"set-cookie");
 				if(!lua_istable(L,-1))
 				{
 					lua_pop(L,1);
 					lua_createtable(L,1,0);
 					lua_pushvalue(L,-1);
-					lua_setfield(L,-3,"set-cookie");
+					SetFieldRaw(L,-3,"set-cookie");
 				}
 				lua_pushlstring(L,h.second.data(),h.second.size());
 				lua_rawseti(L,-2,static_cast<lua_Integer>(lua_rawlen(L,-2))+1);
 				lua_pop(L,1);
 				continue;
 			}
-			lua_getfield(L,-1,h.first.c_str());
+			GetFieldRaw(L,-1,h.first.c_str());
 			if(lua_isstring(L,-1))
 			{
 				std::string both = std::string(lua_tostring(L,-1))+", "+h.second;
@@ -2264,9 +2279,9 @@ private:
 				lua_pop(L,1);
 				lua_pushlstring(L,h.second.data(),h.second.size());
 			}
-			lua_setfield(L,-2,h.first.c_str());
+			SetFieldRaw(L,-2,h.first.c_str());
 		}
-		lua_setfield(L,-2,"headers");
+		SetFieldRaw(L,-2,"headers");
 	}
 
 	static int PushError(lua_State* L, const std::string& err, const std::string& detail = "")
@@ -2334,9 +2349,10 @@ struct ClientHandle
 	std::shared_ptr<HttpClientObj> obj;
 };
 
-HttpClientObj& ClientSelf(lua_State* L)
+HttpClientObj* ClientSelf(lua_State* L)
 {
-	return *static_cast<ClientHandle*>(luaL_checkudata(L,1,ClientMeta))->obj;
+	auto h = static_cast<ClientHandle*>(luaL_testudata(L,1,ClientMeta));
+	return h ? h->obj.get() : nullptr;
 }
 
 int ClientNew(lua_State* L)
@@ -2403,9 +2419,9 @@ int ClientCtxGC(lua_State* L)
 
 const luaL_Reg ClientMethods[] =
 {
-	{"request",[](lua_State* L) -> int { return ClientSelf(L).LuaRequest(L); }},
-	{"cancel",[](lua_State* L) -> int { return ClientSelf(L).LuaCancel(L); }},
-	{"close",[](lua_State* L) -> int { return ClientSelf(L).LuaClose(L); }},
+	{"request",[](lua_State* L) -> int { auto c = ClientSelf(L); return c ? c->LuaRequest(L) : WrongObject(L,"a client"); }},
+	{"cancel",[](lua_State* L) -> int { auto c = ClientSelf(L); return c ? c->LuaCancel(L) : WrongObject(L,"a client"); }},
+	{"close",[](lua_State* L) -> int { auto c = ClientSelf(L); return c ? c->LuaClose(L) : WrongObject(L,"a client"); }},
 	{nullptr,nullptr}
 };
 
@@ -2468,9 +2484,8 @@ int HttpQueryEncode(lua_State* L)
 				  if(t == LUA_TSTRING || t == LUA_TNUMBER)
 				  {
 					  size_t len = 0;
-					  auto s = luaL_tolstring(L,-1,&len);
+					  auto s = lua_tolstring(L,-1,&len);
 					  out.assign(s,len);
-					  lua_pop(L,1);
 					  return true;
 				  }
 				  if(t == LUA_TBOOLEAN)
@@ -2540,7 +2555,7 @@ int HttpQueryParse(lua_State* L)
 	for(const auto& p : pairs)
 	{
 		lua_pushlstring(L,p.second.data(),p.second.size());
-		lua_setfield(L,-2,p.first.c_str());
+		SetFieldRaw(L,-2,p.first.c_str());
 	}
 	std::map<std::string,std::vector<std::string>> all;
 	for(const auto& p : pairs)
@@ -2555,7 +2570,7 @@ int HttpQueryParse(lua_State* L)
 			lua_pushlstring(L,v.data(),v.size());
 			lua_rawseti(L,-2,n++);
 		}
-		lua_setfield(L,-2,e.first.c_str());
+		SetFieldRaw(L,-2,e.first.c_str());
 	}
 	return 2;
 }
@@ -2654,19 +2669,19 @@ void ExportHttpHelpers(lua_State* L)
 		if(e.second.size() < 5)
 			continue;
 		lua_pushinteger(L,std::stoi(e.second.substr(0,3)));
-		lua_setfield(L,-2,StatusName(e.second.substr(4)).c_str());
+		SetFieldRaw(L,-2,StatusName(e.second.substr(4)).c_str());
 	}
-	lua_setfield(L,-2,"status");
-	lua_setfield(L,-2,"HTTP");
+	SetFieldRaw(L,-2,"status");
+	SetFieldRaw(L,-2,"HTTP");
 }
 
 const luaL_Reg ServerMethods[] =
 {
-	{"route",[](lua_State* L) -> int { return Self(L).LuaRoute(L); }},
-	{"default_route",[](lua_State* L) -> int { return Self(L).LuaDefaultRoute(L); }},
-	{"start",[](lua_State* L) -> int { return Self(L).LuaStart(L); }},
-	{"stop",[](lua_State* L) -> int { return Self(L).LuaStop(L); }},
-	{"port",[](lua_State* L) -> int { return Self(L).LuaPort(L); }},
+	{"route",[](lua_State* L) -> int { auto s = Self(L); return s ? s->LuaRoute(L) : WrongObject(L,"a server"); }},
+	{"default_route",[](lua_State* L) -> int { auto s = Self(L); return s ? s->LuaDefaultRoute(L) : WrongObject(L,"a server"); }},
+	{"start",[](lua_State* L) -> int { auto s = Self(L); return s ? s->LuaStart(L) : WrongObject(L,"a server"); }},
+	{"stop",[](lua_State* L) -> int { auto s = Self(L); return s ? s->LuaStop(L) : WrongObject(L,"a server"); }},
+	{"port",[](lua_State* L) -> int { auto s = Self(L); return s ? s->LuaPort(L) : WrongObject(L,"a server"); }},
 	{nullptr,nullptr}
 };
 
@@ -2684,7 +2699,7 @@ void ExportHttpWrappers(lua_State* const L,
 	const std::string& Name,
 	const std::string& LogName)
 {
-	lua_getglobal(L,"odc");
+	GetGlobalRaw(L,"odc");
 	if(!lua_istable(L,-1))
 	{
 		lua_pop(L,1);
@@ -2693,25 +2708,25 @@ void ExportHttpWrappers(lua_State* const L,
 	if(luaL_newmetatable(L,CtxMeta))
 	{
 		lua_pushcfunction(L,CtxGC);
-		lua_setfield(L,-2,"__gc");
+		SetFieldRaw(L,-2,"__gc");
 	}
 	lua_pop(L,1);
 	if(luaL_newmetatable(L,ServerMeta))
 	{
 		lua_pushcfunction(L,ServerGC);
-		lua_setfield(L,-2,"__gc");
+		SetFieldRaw(L,-2,"__gc");
 		lua_newtable(L);
 		luaL_setfuncs(L,ServerMethods,0);
-		lua_setfield(L,-2,"__index");
+		SetFieldRaw(L,-2,"__index");
 	}
 	lua_pop(L,1);
 	if(luaL_newmetatable(L,ResponseMeta))
 	{
 		lua_pushcfunction(L,ResponseGC);
-		lua_setfield(L,-2,"__gc");
+		SetFieldRaw(L,-2,"__gc");
 		lua_newtable(L);
 		luaL_setfuncs(L,ResponseMethods,0);
-		lua_setfield(L,-2,"__index");
+		SetFieldRaw(L,-2,"__index");
 	}
 	lua_pop(L,1);
 
@@ -2721,21 +2736,21 @@ void ExportHttpWrappers(lua_State* const L,
 	new(p) std::shared_ptr<HttpServerObj::Context>(ctx);
 	luaL_setmetatable(L,CtxMeta);
 	lua_pushcclosure(L,ServerNew,1);
-	lua_setfield(L,-2,"HTTPServer");
+	SetFieldRaw(L,-2,"HTTPServer");
 
 	if(luaL_newmetatable(L,ClientCtxMeta))
 	{
 		lua_pushcfunction(L,ClientCtxGC);
-		lua_setfield(L,-2,"__gc");
+		SetFieldRaw(L,-2,"__gc");
 	}
 	lua_pop(L,1);
 	if(luaL_newmetatable(L,ClientMeta))
 	{
 		lua_pushcfunction(L,ClientGC);
-		lua_setfield(L,-2,"__gc");
+		SetFieldRaw(L,-2,"__gc");
 		lua_newtable(L);
 		luaL_setfuncs(L,ClientMethods,0);
-		lua_setfield(L,-2,"__index");
+		SetFieldRaw(L,-2,"__index");
 	}
 	lua_pop(L,1);
 	auto client_ctx = std::make_shared<HttpClientObj::Context>();
@@ -2744,7 +2759,7 @@ void ExportHttpWrappers(lua_State* const L,
 	new(cp) std::shared_ptr<HttpClientObj::Context>(client_ctx);
 	luaL_setmetatable(L,ClientCtxMeta);
 	lua_pushcclosure(L,ClientNew,1);
-	lua_setfield(L,-2,"HTTPClient");
+	SetFieldRaw(L,-2,"HTTPClient");
 	ExportHttpHelpers(L);
 	lua_pop(L,1);
 }

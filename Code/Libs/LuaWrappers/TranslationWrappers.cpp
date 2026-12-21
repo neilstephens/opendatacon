@@ -27,6 +27,7 @@
  */
 
 #include "TranslationWrappers.h"
+#include "LuaHelpers.h"
 #include "IOTypeWrappers.h"
 #include <opendatacon/Translation.h>
 #include <memory>
@@ -102,14 +103,12 @@ odc::ExtraPointFields ExtraFieldsFromLua(lua_State* const L, int idx)
 
 enum class Kind { Template, CBOR };
 
-//Does the work, and returns false (with an error message) rather than throwing, because
-//	the caller has to raise the Lua error outside the scope of any C++ objects
+//Pushes the result, or returns false with the error message
 bool Translate(lua_State* const L, Kind kind, std::string& err)
 {
 	try
 	{
 		auto pConf = static_cast<const odc::TranslationConfig*>(lua_touserdata(L, lua_upvalueindex(1)));
-		//no luaL_check*: raising Lua errors would skip C++ destructors
 		if(lua_type(L, 1) != LUA_TSTRING)
 		{
 			err = "The first argument has to be the template or layout, as a string";
@@ -168,13 +167,11 @@ bool Translate(lua_State* const L, Kind kind, std::string& err)
 template <Kind K>
 int LuaTranslate(lua_State* L)
 {
-	{
-		std::string err;
-		if(Translate(L, K, err))
-			return 1;
-		lua_pushstring(L, err.c_str());
-	}
-	return lua_error(L);
+	std::string err;
+	if(Translate(L, K, err))
+		return 1;
+	auto pConf = static_cast<const odc::TranslationConfig*>(lua_touserdata(L, lua_upvalueindex(1)));
+	return ReturnError(L, pConf->LogName, err);
 }
 
 }
@@ -185,12 +182,12 @@ void ExportTranslationWrappers(lua_State* const L, const odc::TranslationConfig*
 	if(!pConf)
 		pConf = &default_config;
 
-	lua_getglobal(L,"odc");
+	GetGlobalRaw(L,"odc");
 	lua_pushlightuserdata(L, const_cast<odc::TranslationConfig*>(pConf));
 	lua_pushcclosure(L, LuaTranslate<Kind::Template>, 1);
-	lua_setfield(L,-2,"FillTemplate");
+	SetFieldRaw(L,-2,"FillTemplate");
 	lua_pushlightuserdata(L, const_cast<odc::TranslationConfig*>(pConf));
 	lua_pushcclosure(L, LuaTranslate<Kind::CBOR>, 1);
-	lua_setfield(L,-2,"CBOREncode");
+	SetFieldRaw(L,-2,"CBOREncode");
 	lua_pop(L,1);
 }

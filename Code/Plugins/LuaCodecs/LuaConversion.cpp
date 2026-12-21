@@ -39,6 +39,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <unordered_map>
 #include <vector>
@@ -80,7 +81,7 @@ public:
 	{
 		auto& ts = ThreadState();
 		std::vector<std::string> names;
-		lua_getglobal(ts.L, "__odc_conversions");
+		GetGlobalRaw(ts.L, "__odc_conversions");
 		lua_pushnil(ts.L);
 		while(lua_next(ts.L, -2))
 		{
@@ -95,6 +96,7 @@ public:
 	{
 		lua_State* L = nullptr;
 		size_t SweptKeys = 0;
+		std::optional<std::string> RegisterError;
 		~Thread()
 		{
 			if(L)
@@ -123,30 +125,42 @@ public:
 			auto L = ts->L;
 			luaL_openlibs(L);
 			lua_newtable(L);
-			lua_setglobal(L, "__odc_conversions");
+			SetGlobalRaw(L, "__odc_conversions");
 			lua_newtable(L);
-			lua_pushcfunction(L, [](lua_State* L) -> int
+			lua_pushlightuserdata(L, ts.get());
+			lua_pushcclosure(L, [](lua_State* L) -> int
 				{
-					luaL_checktype(L, 1, LUA_TTABLE);
-					lua_getfield(L, 1, "Name");
+					auto fail = [L](const char* msg)
+							{
+								auto thread = static_cast<Thread*>(lua_touserdata(L, lua_upvalueindex(1)));
+								if(!thread->RegisterError)
+									thread->RegisterError = msg;
+								lua_pushnil(L);
+								lua_pushstring(L, msg);
+								return 2;
+							};
+					if(!lua_istable(L, 1))
+						return fail("register_conversion needs a table");
+					GetFieldRaw(L, 1, "Name");
 					//(a string: converting a number in place breaks lua_next traversal)
 					if(lua_type(L, -1) != LUA_TSTRING)
-						return luaL_error(L, "register_conversion needs a Name, which is a string");
-					lua_getfield(L, 1, "Write");
+						return fail("register_conversion needs a Name, which is a string");
+					GetFieldRaw(L, 1, "Write");
 					if(!lua_isfunction(L, -1))
-						return luaL_error(L, "register_conversion needs a Write function");
+						return fail("register_conversion needs a Write function");
 					lua_pop(L, 1);
-					lua_getglobal(L, "__odc_conversions");
+					GetGlobalRaw(L, "__odc_conversions");
 					lua_pushvalue(L, -2);
 					lua_pushvalue(L, 1);
-					lua_settable(L, -3);
+					lua_rawset(L, -3);
 					return 0;
-				});
-			lua_setfield(L, -2, "register_conversion");
-			lua_setglobal(L, "odc");
-			if(luaL_loadbufferx(L, Content.data(), Content.size(), Name.c_str(), nullptr) != LUA_OK || lua_pcall(L, 0, 0, 0) != LUA_OK)
+				}, 1);
+			SetFieldRaw(L, -2, "register_conversion");
+			SetGlobalRaw(L, "odc");
+			const bool loaded = luaL_loadbufferx(L, Content.data(), Content.size(), Name.c_str(), nullptr) == LUA_OK && lua_pcall(L, 0, 0, 0) == LUA_OK;
+			if(!loaded || ts->RegisterError)
 			{
-				std::string err = lua_tostring(L, -1) ? lua_tostring(L, -1) : "unknown error";
+				std::string err = loaded ? *ts->RegisterError : lua_tostring(L, -1) ? lua_tostring(L, -1) : "unknown error";
 				states.erase(Id);
 				throw std::runtime_error(Name + ": Failed to load the script: " + err);
 			}
@@ -210,10 +224,10 @@ private:
 	{
 		auto& ts = Script->ThreadState();
 		auto L = ts.L;
-		lua_getglobal(L, "__odc_conversions");
-		lua_getfield(L, -1, ConvName.c_str());
+		GetGlobalRaw(L, "__odc_conversions");
+		GetFieldRaw(L, -1, ConvName.c_str());
 		lua_remove(L, -2);
-		lua_getfield(L, -1, function);
+		GetFieldRaw(L, -1, function);
 		lua_remove(L, -2);
 		return L;
 	}
@@ -226,7 +240,7 @@ private:
 		if(Script->DeadKeyCount != ts.SweptKeys)
 			for(const auto key : Script->TakeDeadKeys(ts.SweptKeys))
 			{
-				lua_getglobal(L, "__odc_states");
+				GetGlobalRaw(L, "__odc_states");
 				if(lua_istable(L, -1))
 				{
 					lua_pushnil(L);
@@ -234,23 +248,23 @@ private:
 				}
 				lua_pop(L, 1);
 			}
-		lua_getglobal(L, "__odc_states");
+		GetGlobalRaw(L, "__odc_states");
 		if(lua_isnil(L, -1))
 		{
 			lua_pop(L, 1);
 			lua_newtable(L);
 			lua_pushvalue(L, -1);
-			lua_setglobal(L, "__odc_states");
+			SetGlobalRaw(L, "__odc_states");
 		}
 		lua_rawgeti(L, -1, static_cast<lua_Integer>(Key));
 		if(lua_isnil(L, -1))
 		{
 			lua_pop(L, 1);
 			//Compile(options): the state, or nil and the reason. No Compile means no state
-			lua_getglobal(L, "__odc_conversions");
-			lua_getfield(L, -1, ConvName.c_str());
+			GetGlobalRaw(L, "__odc_conversions");
+			GetFieldRaw(L, -1, ConvName.c_str());
 			lua_remove(L, -2);
-			lua_getfield(L, -1, "Compile");
+			GetFieldRaw(L, -1, "Compile");
 			lua_remove(L, -2);
 			if(lua_isfunction(L, -1))
 			{

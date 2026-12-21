@@ -248,7 +248,7 @@ int BindingGC(lua_State* L)
 
 void ExportPortTranslation(lua_State* const L, const std::unique_ptr<odc::PortTranslation>* ppTranslation, const std::string& Name, const std::string& LogName)
 {
-	lua_getglobal(L,"odc");
+	GetGlobalRaw(L,"odc");
 	if(!lua_istable(L,-1))
 	{
 		lua_pop(L,1);
@@ -257,7 +257,7 @@ void ExportPortTranslation(lua_State* const L, const std::unique_ptr<odc::PortTr
 	if(luaL_newmetatable(L,BindingMeta))
 	{
 		lua_pushcfunction(L,BindingGC);
-		lua_setfield(L,-2,"__gc");
+		SetFieldRaw(L,-2,"__gc");
 	}
 	lua_pop(L,1);
 
@@ -276,7 +276,7 @@ void ExportPortTranslation(lua_State* const L, const std::unique_ptr<odc::PortTr
 		new(p) Binding{ppTranslation,Name,LogName};
 		luaL_setmetatable(L,BindingMeta);
 		lua_pushcclosure(L,f->func,1);
-		lua_setfield(L,-2,f->name);
+		SetFieldRaw(L,-2,f->name);
 	}
 	lua_pop(L,1);
 }
@@ -284,7 +284,7 @@ void ExportPortTranslation(lua_State* const L, const std::unique_ptr<odc::PortTr
 int PushTranslationMessage(lua_State* const L, const odc::TranslationEngine::Message& msg)
 {
 	lua_createtable(L,0,5);
-	auto str = [L](const char* k, const char* d, size_t n){ lua_pushlstring(L,d,n); lua_setfield(L,-2,k); };
+	auto str = [L](const char* k, const char* d, size_t n){ lua_pushlstring(L,d,n); SetFieldRaw(L,-2,k); };
 	str("channel",msg.Channel.data(),msg.Channel.size());
 	str("key",reinterpret_cast<const char*>(msg.Key.data()),msg.Key.size());
 	str("value",reinterpret_cast<const char*>(msg.Value.data()),msg.Value.size());
@@ -292,7 +292,7 @@ int PushTranslationMessage(lua_State* const L, const odc::TranslationEngine::Mes
 	if(auto cookie = static_cast<const LuaCookie*>(msg.Cookie.get()))
 	{
 		PushFieldValue(L,cookie->Val);
-		lua_setfield(L,-2,"cookie");
+		SetFieldRaw(L,-2,"cookie");
 	}
 	return 1;
 }
@@ -310,7 +310,7 @@ int PushTranslationEvents(lua_State* const L, const odc::EventsOut& events)
 	for(const auto& [k,v] : events.Envelope)
 	{
 		PushFieldValue(L,v);
-		lua_setfield(L,-2,k.c_str());
+		SetFieldRaw(L,-2,k.c_str());
 	}
 	if(auto cookie = static_cast<const LuaCookie*>(events.Cookie.get()))
 		PushFieldValue(L,cookie->Val);
@@ -334,7 +334,11 @@ int PushTranslationEvents(lua_State* const L, const odc::EventsOut& events)
 			{
 				auto cb_void = static_cast<std::shared_ptr<void>*>(lua_touserdata(L,lua_upvalueindex(1)));
 				auto cb = std::static_pointer_cast<std::function<void (odc::CommandStatus)>>(*cb_void);
-				(*cb)(static_cast<odc::CommandStatus>(luaL_checkinteger(L,1)));
+				int is_integer = 0;
+				const auto status = lua_tointegerx(L,1,&is_integer);
+				if(!is_integer)
+					return ReturnError(L,"opendatacon","A status callback needs the status, an integer");
+				(*cb)(static_cast<odc::CommandStatus>(status));
 				return 0;
 			},1);
 		lua_rawseti(L,-2,i);

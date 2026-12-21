@@ -19,7 +19,7 @@
  # 
 project(libLua_tests)
 
-set(${PROJECT_NAME}_SRC CatchTestStart.cpp Loading.cpp NetAccessTest.cpp LuaTranslation.cpp DateTimeWrappers.cpp JSONWrappersTest.cpp)
+set(${PROJECT_NAME}_SRC CatchTestStart.cpp Loading.cpp NetAccessTest.cpp LuaTranslation.cpp DateTimeWrappers.cpp JSONWrappersTest.cpp RawAccessTest.cpp)
 if(TARGET LuaTransform)
 	list(APPEND ${PROJECT_NAME}_SRC LuaTransformStateTest.cpp)
 endif()
