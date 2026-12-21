@@ -227,8 +227,11 @@ public:
 				lua_getglobal(self.L,"flush");
 				if(!lua_isfunction(self.L,-1))
 					return;
+				self.EmitFailed.reset();
 				if(PCallTraceback(self.L,0,0) != LUA_OK)
 					self.Error("Lua flush() error: "+self.ErrString());
+				else if(self.EmitFailed)
+					self.Error("Lua flush(): "+*self.EmitFailed);
 			},nullptr);
 	}
 
@@ -360,9 +363,17 @@ private:
 			id = PushDone(done);
 			++nargs;
 		}
-		const bool ok = PCallTraceback(L,nargs,0) == LUA_OK;
+		EmitFailed.reset();
+		bool ok = PCallTraceback(L,nargs,0) == LUA_OK;
 		if(!ok)
 			Error(std::string("Lua ")+name+"() error: "+ErrString());
+		else if(EmitFailed)
+		{
+			//a bad odc.emit_message()/odc.emit_events() argument: the script ran to completion (a Lua error here would jump out through
+			//	the emit closures' C++ scopes, which MSVC doesn't allow), but it's an error for this call like any other
+			Error(std::string("Lua ")+name+"(): "+*EmitFailed);
+			ok = false;
+		}
 		if(!owns)
 		{
 			if(done)
@@ -542,13 +553,24 @@ private:
 						 lua_rawgeti(t.L,LUA_REGISTRYINDEX,ref);
 						 luaL_unref(t.L,LUA_REGISTRYINDEX,ref);
 						 lua_pushinteger(t.L,static_cast<lua_Integer>(status));
+						 t.EmitFailed.reset();
 						 if(PCallTraceback(t.L,1,0) != LUA_OK)
 							 t.Error("Lua on_status() error: "+t.ErrString());
+						 else if(t.EmitFailed)
+							 t.Error("Lua on_status(): "+*t.EmitFailed);
 					 },nullptr);
 			 };
 	}
 
 	/*********************** odc.emit_message and odc.emit_events ***********************/
+
+	//Records a problem with an emit call, instead of raising a Lua error: a longjmp out of these closures would unwind through
+	//	their C++ scopes, which MSVC doesn't allow (it fails fast). Invoke() turns a recorded error into done(false), as a Lua error would.
+	void EmitError(std::string msg)
+	{
+		if(!EmitFailed)
+			EmitFailed = std::move(msg);
+	}
 
 	void ExportEmit()
 	{
@@ -558,14 +580,23 @@ private:
 			{
 				auto self = static_cast<LuaTranslator*>(lua_touserdata(L,lua_upvalueindex(1)));
 				if(self->Role == odc::TranslationRole::Key || !self->MsgSink)
-					return luaL_error(L,"odc.emit_message() is only for scripts that serialise");
-				luaL_checktype(L,1,LUA_TTABLE);
+				{
+					self->EmitError("odc.emit_message() is only for scripts that serialise");
+					return 0;
+				}
+				if(lua_type(L,1) != LUA_TTABLE)
+				{
+					self->EmitError("odc.emit_message() needs a table");
+					return 0;
+				}
 				lua_getfield(L,1,"payload");
 				if(lua_type(L,-1) != LUA_TSTRING)
-					return luaL_error(L,"odc.emit_message() needs a payload, a string");
+				{
+					self->EmitError("odc.emit_message() needs a payload, a string");
+					return 0;
+				}
 				lua_getfield(L,1,"key");
 				lua_getfield(L,1,"variant");
-				//(no more Lua errors: the C++ objects can't be skipped)
 				{
 					size_t len;
 					const char* payload = lua_tolstring(L,-3,&len);
@@ -594,9 +625,15 @@ private:
 			{
 				auto self = static_cast<LuaTranslator*>(lua_touserdata(L,lua_upvalueindex(1)));
 				if(!self->EvSink)
-					return luaL_error(L,"odc.emit_events() is only for scripts that deserialise");
-				luaL_checktype(L,1,LUA_TTABLE);
-				//(the C++ objects are in a scope of their own: a Lua error jumps, and mustn't skip their destructors. The error is only ever a literal.)
+				{
+					self->EmitError("odc.emit_events() is only for scripts that deserialise");
+					return 0;
+				}
+				if(lua_type(L,1) != LUA_TTABLE)
+				{
+					self->EmitError("odc.emit_events() needs a table");
+					return 0;
+				}
 				const char* error = nullptr;
 				{
 					odc::EventsOut out;
@@ -671,7 +708,7 @@ private:
 						self->EvSink(std::move(out));
 				}
 				if(error)
-					return luaL_error(L,"%s",error);
+					self->EmitError(error);
 				return 0;
 			},1);
 		lua_setfield(L,-2,"emit_events");
@@ -699,6 +736,8 @@ private:
 	odc::MessageSink MsgSink;
 	odc::EventSink EvSink;
 	odc::ErrorSink Err;
+	//set by the odc.emit_message()/odc.emit_events() closures instead of raising a Lua error: see Invoke()
+	std::optional<std::string> EmitFailed;
 	//what the script defines
 	bool HasSerialise = false, HasSerialiseBatch = false, HasDeserialise = false, HasKey = false;
 	std::map<std::string,bool> OwnsDone;

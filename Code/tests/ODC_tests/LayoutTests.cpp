@@ -113,9 +113,11 @@ TEST_CASE(SUITE("JSON values are typed"))
 
 TEST_CASE(SUITE("JSON text is escaped"))
 {
+	//(the expected value is a plain string, not raw: stringifying a raw string with backslashes/quotes for CHECK's
+	//	failure message confuses MSVC's preprocessor)
 	CHECK(WriteJson(R"({"n": "<POINT:Name>"})", MakeAnalog(1, 1), "", {
 		{"Name", "a\"b\\c\nd\te\x01"}
-	}) == R"({"n":"a\"b\\c\nd\te\u0001"})");
+	}) == "{\"n\":\"a\\\"b\\\\c\\nd\\te\\u0001\"}");
 	//other text goes through, UTF-8 included
 	CHECK(WriteJson(R"({"n": "<POINT:Name>"})", MakeAnalog(1, 1), "", {
 		{"Name", "caf\xC3\xA9 <b>"}
