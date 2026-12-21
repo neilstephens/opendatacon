@@ -1,59 +1,41 @@
 # opendatacon version 1.12.0
 
-## Unreleased
-  * DNP3MasterPort: optional command batching — bursts of controls are sent as a single direct operate request
+## Next Release
+  * A Port's `ConfOverrides` can have an `Inherits` list
+  * DNP3MasterPort: optional command batching:
+    * Bursts of controls are sent as a single direct operate request
     * Saves round trips on high latency links (e.g. loading a schedule over cellular)
-    * Batch period adapts to command rate, like the outstation update batching
-    * Configured with `MaxCommandBatchCount`, `MaxCommandBatchPeriodms` and `CommandBatchResponseWeight` (off by default)
-    * Warns at startup if the batch size could exceed the fragment size or `MaxControlsPerRequest`
-  * Event translation ((de)serialisation) redesigned.
-    * **Breaking: 1.12 translation configs need updating.**
-    * Output that differs from 1.12, for the same config idea:
-      * A number as text is the shortest text that reads back the same (`230.5`, not `230.500000`), whatever the locale. That includes `EventInfo::GetPayloadString()`, so an analog payload reads the same in logs and UIs
-      * Text that a template matches can have line breaks in it where a placeholder is
-      * Sparkplug B `bdSeq` is an `Int64` (datatype 4), as the 3.0 spec says, not a `UInt64`
-    * See the TLDR at the top of `Code/Libs/ODC/TranslationConfig.md`
-    * Named codecs
-    * Codec types: `Template`, `JSON` (new), `CBOR`, `Protobuf` (new), `Lua` and `Literal`
-      * Protobuf codec, from descriptor sets made by `protoc` (no code generation)
-    * Preconfigured codecs
-        * `builtin:default-template`,
-        * `builtin:default-json`,
-        * `builtin:default-cbor`,
-        * Sparkplug B:
-          * `builtin:sparkplug_b`,
-          * `builtin:sparkplug_b-topic`
-    * Layouts with envelopes (batches), items, variants, fragments and `$Switch`
-    * Conversions per field (`$As`, `Fields`): `DateTime`, `Map`, `Scale`, `Int32Bits`, ...
-      * Plugins and Lua scripts can add more
-    * New placeholders: `<DYN:name>` (values from the port), `<PARAM:name>`, `<NOW>`, `<UUID>`
-    * Points can be found from alternative lists of fields (`PointIdentities`)
-    * Times default to RFC 3339 in UTC; `DateTimeFormat`/`DateTimeIsUTC` are replaced by `DateTimeOptions`
-  * Plugins
-    * **Breaking: the `Plugins` list now loads every kind of non-topological module**, by what the library exports for its `Type`: user interfaces, translation (codec types and conversions) and log sinks. See the README
-    * **Breaking: UI libraries export `new_<Type>Controller` and `delete_<Type>Controller`** (were `...Plugin`): rename them and rebuild
-    * New plugins: `LuaCodecs` (the Lua codec and Lua conversions: add it to `Plugins` to use `"Type": "Lua"` codecs), `LuaLogging` (was the `LuaLogSink` library), `TCPLogging` and `SyslogLogging` (were built into opendatacon)
-    * **Breaking: the main config's `LuaLog`, `TCPLog` and `SyslogLog` are gone.** Use a `Plugins` entry (the old members' settings are its `ConfOverrides`) or `add_logsink`. They log an error, and are ignored
+  * Event translation ((de)serialisation) redesigned:
+    * **Breaking:** version <= 1.12.0 KafkaPort configs need updating.
+      * See the TLDR at the top of `Code/Libs/ODC/TranslationConfig.md`
+    * Named codecs w/ types: `Template`, `JSON`, `CBOR`, `Protobuf`, `Lua` and `Literal`
+      * Protobuf from descriptor sets made by `protoc`, with no code generation
+      * Built-in codecs, including Sparkplug B
+    * Envelopes (batches), items and variants in a layout
+    * Conversions per field (`DateTime`, `Map`, `Scale`, ...); plugins and Lua scripts can add more
+  * **Breaking:** the `Plugins` list loads more than UIs:
+    * User interfaces,
+    * Translation, and
+    * Log sinks
+    * Now plugins: `LuaCodecs`, `LuaLogging`, `TCPLogging` and `SyslogLogging`
+      * The main config's `LuaLog`, `TCPLog` and `SyslogLog` are gone**: use a `Plugins` entry or `add_logsink`
   * KafkaPort
-    * `PublishSequenceGuarantee` (default `true`) keeps each codec's output in order; `false` lets a codec run in parallel with itself
-    * Consumer: `MaxRecordsInFlight` (default 10000) limits the records waiting to be translated
-    * Ports finish translating and sending what they have before they're disabled
+    * Uses the new translation codecs
+    * `PublishSequenceGuarantee` and `MaxRecordsInFlight` options
+    * Finishes translating and sending before it's disabled
   * Lua
-    * **Breaking: the functions of a Lua codec have new names, and give their results to the output.** `serialise(context, done)`, `serialise_batch(items, envelope, variant, done)`, `serialise_key(context)` and `deserialise(payload, key, variant, done)`, with `odc.emit_message{...}` and `odc.emit_events{...}`. See the guide's Lua section, with a conversion example
-    * An event that a Lua codec publishes can have an `on_status` function, called with the result (of a command, say); a script that has both `deserialise` and `serialise` is one codec, and a KafkaConsumer gives it the events that it's given (so a script can wait for an outstation's feedback). The C API and a LuaPort give a status callback for each event, as for a published event. `ExampleConfig/Kafka-DOE-DNP3` does the whole IEEE 1815.2 sequence that way
-    * A Lua codec reads its codec `Params` from `odc.params`, so one script referenced with different `Params` is separate instances, each with its own state
-    * A LuaPort can translate (so it can speak any protocol the codecs describe): if its config has `Codecs`, `DefaultChannel`, `PointTranslationMap` and so on it has an engine, and the script defines `Serialised()` and `Deserialised()` for the results, and calls `odc.Serialise()` and `odc.Deserialise()`. It's drained before `Disable()`
-    * The lua-protobuf modules (`pb`, `pb.io`, `protoc`, ...) are available to every script by `require`
-    * A LuaPort reports `Enabled()` correctly
-  * C API 2.0. **Breaking: 1.x libraries don't load.**
-    * A module is a port or a transform: `odc_port_*` and `odc_transform_*`. **C plugins (`odc_plugin_*`, user interfaces) are removed**: they could only log. Every `create` is `(type, name, config_json)` with the resolved config, and returns a unique instance (not `NULL`)
-    * Logging, config and timers work for transforms too (they could only log). A transform passes an event with a callback handle that it invokes exactly once, as a port responds with a status callback (so it can pass an event later)
-    * Enumerators are `C_<Enum>_<Value>` (eg. `C_LogLevel_Info`), an enumerated value has the type of its C++ enum
-    * A port can translate, the way a LuaPort does: the host builds the engine from the port's config, and the port gets `odc_port_serialised()` and `odc_port_deserialised()` (and `translation_serialise()` and the like to feed it). Every call into a port or transform is made on its strand
-    * Datetime functions take `C_DateTimeOptions`.
-    * A C API port reports `Enabled()` correctly
-  * A port's `ConfOverrides` can have an `Inherits` list
-  * An `Inherits` loop is an error (diamond still OK)
+    * **Breaking:** Lua (de)serialisation (codec) API has changed:
+      * `serialise`, `serialise_batch`, `serialise_key` and `deserialise`,
+        * with async `odc.emit_message` and `odc.emit_events`
+      * A codec can wait for the result of a published event (status response or feedback event)
+        * See `ExampleConfig/Kafka-DOE-DNP3`
+    * LuaPort can access translation engine, so it can speak any protocol the codecs describe
+    * The `pb` and `protoc` (lua-protobuf) modules are available by `require`
+    * The `odc` functions never raise a Lua error: they return `nil, err`
+  * C API 2.0
+    * **Breaking:** 1.x API modules won't load
+    * A Port can access translation engine, the way a LuaPort does
+    * Transforms get logging, config and timers
 
 ## 1.12.0
   * New ICCPPort for IEC 60870-6 TASE.2

@@ -2,7 +2,6 @@
 
 Translation turns events into messages (producing) and messages into events (consuming). It's configured the same way for every port that has it
 (KafkaPort, LuaPort, and the C Port API). A **codec** (`Template`, `JSON`, `CBOR`, `Protobuf` or `Lua`) writes and reads the message, and a **key codec** makes the key.
-The design decisions (D1, D2, ...) that are mentioned are explained in [Plan.md](../../../Design/PayloadSerialisation/Plan.md).
 
 ## Terminology
 
@@ -31,58 +30,55 @@ The words that the rest of this document (and the code and the other APIs) use. 
 | **Flush**, **drain** | Flush asks the codecs that hold events back to emit them. Drain flushes, then waits until everything fed so far has been processed and its outputs made: what a port does when it's disabled. |
 | **Plugin** | A library that adds codec types and conversions to the engine, by name (the `LuaCodecs` plugin, for example). See [translation plugins](#translation-plugins). |
 
-## TLDR: a 1.12 KafkaPort config on this version
+## TLDR
 
-**The 1.12 translation options are ignored, without an error.** A port that still has them runs with the defaults (the default template, an empty key) in their place. Change every KafkaProducer and KafkaConsumer config:
-
-| 1.12 | Now |
-|---|---|
-| `"TranslationMethod" : "Template", "DefaultTemplate" : "..."` | `"Codecs" : { "t" : { "Type" : "Template", "Template" : "..." } }, "DefaultPayloadCodec" : "t"` |
-| `"TranslationMethod" : "CBOR", "DefaultCBORStructure" : "[\"INDEX\", ...]"` | `"DefaultPayloadCodec" : { "Type" : "CBOR", "Item" : ["<INDEX>", ...] }`: JSON, not a string, with `<...>` around placeholders. **The CBOR bytes are different** to 1.12's. |
-| `"TranslationMethod" : "Lua", "DefaultLuaFile" : "x.lua"` (or `DefaultLua`) | `"DefaultPayloadCodec" : { "Type" : "Lua", "File" : "x.lua" }` (or `"Code"`). Scripts don't change. |
-| `KeyTranslationMethod`, `DefaultKey`, `DefaultKeyTemplate`, ... | `"DefaultKeyCodec"`: a codec, as above (`{ "Type" : "Literal", "Value" : "..." }` for a fixed key) |
-| In a `PointTranslationMap` entry: `Template`, `CBORStructure`, `Lua`, `LuaFile`, `Key`, `KeyTemplate`, ... | `"PayloadCodec"` and `"KeyCodec"`: a codec's name, or a codec. (The old names are taken as the point's extra fields.) |
-| `<EVENTTYPE_RAW>`, `<QUALITY_RAW>`, `<DATETIME>`, `<PAYLOAD_STRING>` | `<EVENTTYPE>`, `<QUALITY>`, `<TIMESTAMP>`, `<PAYLOAD>`, converted with the codec's `Fields`, eg. `"Fields" : [ { "$Field" : "<QUALITY>", "$As" : "Integer" } ]`. See [placeholders](#placeholders). |
-| `"DateTimeFormat" : "%Y-%m-%dT%H:%M:%S.%eZ", "DateTimeIsUTC" : true` | `"DateTimeOptions" : { "Zone" : "UTC", "Format" : "%Y-%m-%dT%H:%M:%SZ" }`: drop the `.%e`, `%S` has the milliseconds |
-
-**What changes by itself:**
-* **Times:** with no `DateTimeOptions`, a time is written and read as RFC 3339 in UTC (`2023-11-14T22:13:20.123+00:00`). 1.12 used local time, `2023-11-14 22:13:20.123`: that's the default template's `DateTime`. For the 1.12 text, give the port `"DateTimeOptions" : { "Zone" : "local", "Format" : "%Y-%m-%d %H:%M:%S" }`.
-* **Reading a template:** it has to match the whole message (1.12 ignored text after the match).
-
-**What doesn't change:** `DefaultTopic`, a point's `Topic`, `PointTranslationMap` (`Index`, `Range`, `Source` and extra fields, and the layering options), `KeyClashDetection`, `PointTranslationSource`, `OctetStringFormat`, `RegexEscapeTemplates`, `NativeKafkaProperties`, `ServerType`, the client sharing options, `BlockUnknownPoints`, `DeduplicateEvents` and `ConsumerFastForwardOffset`.
-
-**New for a consumer** (the defaults are fine): `MaxRecordsInFlight` and `PublishSequenceGuarantee` (see [KafkaPort](#kafkaport)). Offsets are committed once records have been given to the codecs, and on a rebalance.
-
-A producer, before and after (the same messages):
+A port translates with named **codecs**. A codec has a `Type` and describes a message with `<PLACEHOLDERS>`. The port says which codec writes its payloads (`DefaultPayloadCodec`) and keys (`DefaultKeyCodec`), and a point in the `PointTranslationMap` can choose its own with `PayloadCodec` and `KeyCodec`. The same codec reads and writes.
 
 ```json
-// 1.12
-"DateTimeIsUTC" : true, "DateTimeFormat" : "%Y-%m-%dT%H:%M:%S.%eZ",
-"TranslationMethod" : "Template",
-"DefaultTemplate" : "{\"Id\":\"<POINT:Name>\",\"Value\":<PAYLOAD>,\"Quality\":<QUALITY_RAW>,\"Time\":\"<DATETIME>\"}"
-```
-
-```json
-// now
 "DateTimeOptions" : { "Zone" : "UTC", "Format" : "%Y-%m-%dT%H:%M:%SZ" },
 "Codecs" :
 {
 	"telemetry" :
 	{
-		"Type" : "Template",
-		"Template" : "{\"Id\":\"<POINT:Name>\",\"Value\":<PAYLOAD>,\"Quality\":<QUALITY>,\"Time\":\"<TIMESTAMP>\"}",
-		"Fields" : [ { "$Field" : "<QUALITY>", "$As" : "Integer" }, { "$Field" : "<TIMESTAMP>", "$As" : "DateTime" } ]
+		"Type" : "JSON",
+		"Item" :
+		{
+			"Id" : "<POINT:Name>",
+			"Value" : "<PAYLOAD>",
+			"Quality" : { "$Field" : "<QUALITY>", "$As" : "Integer" },
+			"Time" : { "$Field" : "<TIMESTAMP>", "$As" : "DateTime" }
+		}
 	}
 },
-"DefaultPayloadCodec" : "telemetry"
+"DefaultPayloadCodec" : "telemetry",
+"DefaultKeyCodec" : { "Type" : "Literal", "Value" : "site1" }
 ```
 
-The details, and the examples in this repository, are in [migrating from 1.12](#migrating-from-112).
+* **Types:** `Template` (text), `JSON`, `CBOR`, `Protobuf`, `Lua` and `Literal`. A plugin can add more.
+* **Placeholders:** `<INDEX>`, `<PAYLOAD>`, `<QUALITY>`, `<TIMESTAMP>`, `<EVENTTYPE>`, `<SOURCEPORT>` (the event), `<POINT:name>` (a point's own setting in the PTM), `<PARAM:name>` (a constant of the codec) and `<DYN:name>` (given by the port with each message). A value that is a single placeholder keeps its type in `JSON`, `CBOR` and `Protobuf`. `$As` (or `Fields`) converts it: `Integer`, `Text`, `DateTime`, `Map`, ... See [fields](#fields-and-placeholders) and [conversions](#conversions).
+* **Shape:** a layout has an `Item`, or an `Envelope` with any number of items (batching), and can have named **variants** (`birth`, `data`, ...) that the port chooses for each message. See [layouts](#layouts).
+* **Points:** the PTM says which points are translated, with their channel, codecs and extra fields. A message is matched to a point by the fields it has. See [the PTM](#the-point-translation-map-ptm) and [finding the point](#finding-the-point-for-a-message).
+* **Times:** with no `DateTimeOptions`, a time is RFC 3339 in UTC (`2023-11-14T22:13:20.123+00:00`). Patterns are chrono patterns, and `%S` has the milliseconds. See [date and time](#date-and-time).
+* **Scripts:** a `Lua` codec defines `serialise` and `deserialise` and gives its results to `odc.emit_message` and `odc.emit_events`, now or later. See [Lua scripts](#lua-scripts).
+* **A template has to match the whole message** when reading.
+
+**Replaced options.** The earlier translation options are **removed, and not detected**: a config that has them loads, and the port uses the defaults (the default template, an empty key) in their place.
+
+| Removed | Use |
+|---|---|
+| `TranslationMethod`, `DefaultTemplate` | `"Codecs" : { "t" : { "Type" : "Template", "Template" : "..." } }, "DefaultPayloadCodec" : "t"` |
+| `DefaultCBORStructure` (a string) | `"DefaultPayloadCodec" : { "Type" : "CBOR", "Item" : ["<INDEX>", ...] }`: JSON, with `<...>` around placeholders |
+| `DefaultLua`, `DefaultLuaFile` | `"DefaultPayloadCodec" : { "Type" : "Lua", "Code" : "..." }` or `"File" : "x.lua"`. A script has to change: see [Lua scripts](#lua-scripts). |
+| `KeyTranslationMethod`, `DefaultKey`, `DefaultKeyTemplate`, `DefaultKeyCBORStructure`, `DefaultKeyLua`, `DefaultKeyLuaFile` | `DefaultKeyCodec`: a codec (`{ "Type" : "Literal", "Value" : "..." }` for a fixed key) |
+| In a PTM entry: `Template`, `CBORStructure`, `Lua`, `LuaFile`, `Key`, `KeyTemplate`, `KeyCBORStructure`, `KeyLua`, `KeyLuaFile` | `PayloadCodec` and `KeyCodec`: a codec's name, or a codec. (The old names are taken as extra fields.) |
+| `<EVENTTYPE_RAW>`, `<QUALITY_RAW>`, `<PAYLOAD_STRING>`, `<DATETIME>` | `<EVENTTYPE>`, `<QUALITY>`, `<PAYLOAD>`, `<TIMESTAMP>`, converted with `Fields` or `$As` (`Integer`, `Integer`, `Text`, `DateTime`) |
+| `DateTimeFormat`, `DateTimeIsUTC` | `DateTimeOptions`, with no `.%e` for the milliseconds. Local time is `{ "Zone" : "local", "Format" : "%Y-%m-%d %H:%M:%S" }`. |
+
+`DefaultTopic`, `Topic`, `PointTranslationMap`, `KeyClashDetection`, `PointTranslationSource`, `OctetStringFormat`, `RegexEscapeTemplates` and the other KafkaPort options are unchanged.
 
 ## Contents
 
 * [Terminology](#terminology)
-* [What's different](#whats-different)
 * [Structure of the configuration](#structure-of-the-configuration)
 * [Fields and placeholders](#fields-and-placeholders)
 * [Layouts](#layouts)
@@ -100,26 +96,7 @@ The details, and the examples in this repository, are in [migrating from 1.12](#
 * [C API](#c-api)
 * [Translation plugins](#translation-plugins)
 * [The default template](#the-default-template)
-* [Migrating from 1.12](#migrating-from-112)
-* [Status of the design decisions](#status-of-the-design-decisions)
-
-## What's different
-
-| | 1.12 | Now |
-|---|---|---|
-| Choosing a method | One `TranslationMethod` for the port, so a port can't mix methods | Named **codecs**, each with a `Type`. Any point can use any codec, and payloads and keys use the same ones. |
-| New formats | Built into libODC (Template, CBOR) or Lua | Registered by name. Protobuf is built in (on [lua-protobuf](https://github.com/starwing/lua-protobuf)'s `pb.h`). Avro can follow. |
-| Placeholders | `<INDEX>` in templates, `"INDEX"` in CBOR | `<INDEX>` everywhere |
-| Values | Everything is text in a template. | Typed: a value that is a single placeholder keeps its type (number, boolean, ...) in structured codecs. |
-| Shape of a message | One event | An **envelope**, with any number of **items** in it, for batching. Any nesting. |
-| Message kinds | One layout | Named **variants** (like `birth` and `data`) that the port chooses. |
-| Per-message values from the port | None | `<DYN:name>` (a sequence number, a topic part, ...) |
-| Finding a point | From all of the `<POINT:>` fields | From the first alternative list of fields that the message has |
-| Interface | Synchronous: results are returned | Asynchronous: results go to an output. No locks in Lua. |
-| Conversions | Fixed, by the method | Named conversions (`DateTime`, `Map`, `Scale`, ...) that a port can add to, chosen per field with `$As` or per placeholder with `Fields`. See [conversions](#conversions). |
-| Dates and times | `DateTimeFormat`/`DateTimeIsUTC` (the legacy `%e` for milliseconds) or `DateTimeOptions` | `DateTimeOptions` only (chrono patterns, where `%S` carries the milliseconds). Default RFC 3339, UTC. See [date and time](#date-and-time). |
-| CBOR | As the 1.12 wire format | Redesigned (CBOR isn't used anywhere yet, so nothing is kept for compatibility). See [`CBOR`](#cbor). |
-| Old config keys | | Removed. There is **no compatibility mode**: see [migrating](#migrating-from-112). |
+* [Not supported yet](#not-supported-yet)
 
 ## Structure of the configuration
 
@@ -172,12 +149,12 @@ A port has a `Codecs` block of named definitions, and says which codec to use fo
 | `DefaultKeyCodec` | port | The codec for keys. If it's not set, the key is empty. |
 | `PayloadCodec`, `KeyCodec` | map entry | The codec for the entry's points, in place of the default. The value is a name, or a codec object, for one that's only used there. |
 | `PointIdentities` | port, or codec | See [finding the point](#finding-the-point-for-a-message). |
-| `DateTimeOptions`, `OctetStringFormat`, `RegexEscapeTemplates` | port, or codec | As in 1.12, as the defaults for all codecs, and a codec can override them. `DateTimeOptions` and `OctetStringFormat` are the default options of the `DateTime` conversion and of octet strings as text. (`DateTimeFormat` and `DateTimeIsUTC` are gone, and the default time format has changed: see [date and time](#date-and-time).) |
+| `DateTimeOptions`, `OctetStringFormat`, `RegexEscapeTemplates` | port, or codec | The defaults for all codecs, and a codec can override them. `DateTimeOptions` and `OctetStringFormat` are the default options of the `DateTime` conversion and of octet strings as text. See [date and time](#date-and-time). |
 | `PublishSequenceGuarantee` | port, or codec | New: see [the KafkaPort options](#kafkaport). |
 | `Fields` | codec | How placeholders are converted throughout the codec: see [`Fields`](#fields). |
-| `KeyClashDetection`, `PointTranslationSource`, `PointTranslationMap` (with `Index`, `Range`, `Source`, extra fields) | port | As in 1.12. |
-| `DefaultTopic` and `Topic` (KafkaPort) | | As in 1.12. |
-| `BlockUnknownPoints`, `OverridesCreateNewPTMEntries`, `MustOverridePTMEntries`, `DeduplicateEvents`, ... | KafkaPort | As in 1.12. |
+| `KeyClashDetection`, `PointTranslationSource`, `PointTranslationMap` (with `Index`, `Range`, `Source`, extra fields) | port | |
+| `DefaultTopic` and `Topic` (KafkaPort) | | |
+| `BlockUnknownPoints`, `OverridesCreateNewPTMEntries`, `MustOverridePTMEntries`, `DeduplicateEvents`, ... | KafkaPort | |
 
 **Built-in codecs** are named with the prefix `builtin:`.
 
@@ -304,7 +281,7 @@ a `Map` written as a list of pairs, `Fields`, `PointIdentities`).
 | `$IfAbsent` | What to do when the field has no value (a `<DYN:>` that wasn't given, a point without that extra field, an event with no payload): `Omit` the member, write `Null`, `Error` (don't send), or `{"Default" : ...}`. When reading, a `Default` is used for a member that the message doesn't have, before any other default (such as a [part's](#parts-of-a-payload)). |
 | `$Alias` | Only in `Fields`: a name for the field, used as a placeholder. See [`Fields`](#fields). |
 
-**Absent values.** By default a member that is a single placeholder is left out if the value is absent. Text that is made of several placeholders, and one is absent, makes the event *not be sent*, with a warning (this is a deliberate difference to the 1.12 template, which wrote the placeholder text). `IfAbsent` changes that for any member.
+**Absent values.** By default a member that is a single placeholder is left out if the value is absent. Text that is made of several placeholders, and one is absent, makes the event *not be sent*, with a warning. `IfAbsent` changes that for any member.
 
 **Conditionals.** `$Switch` picks one layout by the value of a field. It's limited on purpose, so it can be checked when the config is loaded; anything more complicated is a job for Lua.
 
@@ -342,13 +319,13 @@ a `Map` written as a list of pairs, `Fields`, `PointIdentities`).
 
 ### `Template`
 
-As in 1.12: text with placeholders, in both directions, and regular expressions with `RegexEscapeTemplates`. It has **no** envelope, items or typed values. When reading, the template has to match the **whole** message (1.12 also accepted a message with more text after what the template matched).
+Text with placeholders, in both directions, and regular expressions with `RegexEscapeTemplates`. It has **no** envelope, items or typed values. When reading, the template has to match the **whole** message.
 
 ```json
 { "Type" : "Template", "Template" : "<EVENTTYPE>,<INDEX>,<PAYLOAD>", "Variants" : { "short" : { "Template" : "<INDEX>" } } }
 ```
 
-Fields `<DYN:>`, `<NOW>`, `<UUID>` and the parts (`<PAYLOAD:part>`, `<QUALITY:flag>`) can be used. Conversions are given with [`Fields`](#fields): when reading, each one runs in reverse on the text that the template matched. A `<POINT:name>` that the point doesn't have is **left in the message as text**, as in 1.12. With the same conversions (the [migration guide](#placeholders) has them), output is byte for byte what 1.12 wrote.
+Fields `<DYN:>`, `<NOW>`, `<UUID>` and the parts (`<PAYLOAD:part>`, `<QUALITY:flag>`) can be used. Conversions are given with [`Fields`](#fields): when reading, each one runs in reverse on the text that the template matched. A `<POINT:name>` that the point doesn't have is **left in the message as text**.
 
 ### `JSON`
 
@@ -367,7 +344,7 @@ Reading JSON follows the same layout, by the same rules as [`CBOR`](#cbor): maps
 
 ### `CBOR`
 
-CBOR with `<NAME>` placeholders, a layout (so with `Item`, `Envelope`, ...) and typed values. **This is a new design, not the 1.12 wire format**:
+CBOR with `<NAME>` placeholders, a layout (so with `Item`, `Envelope`, ...) and typed values:
 CBOR translation isn't used anywhere yet, so nothing is kept for compatibility. What it does:
 
 * **Definite length.** Arrays and maps are written with their length (the layout knows it, also for `<ITEMS>`), not as indefinite-length items.
@@ -413,7 +390,7 @@ A `JSON` or `CBOR` codec that has no `Item` uses this `Item` and these `Fields`.
 }
 ```
 
-`Description` is left out for a point that has no `Name` field. (The 1.12 default CBOR was a positional array of six values. That is not kept: the default is whatever is most consistent with the other codecs.)
+`Description` is left out for a point that has no `Name` field.
 
 ### `Protobuf`
 
@@ -482,11 +459,11 @@ A time (`<TIMESTAMP>` or `<NOW>`) is written as text with the `DateTime` convers
 { "DateTimeOptions" : { "Zone" : "UTC", "Format" : "%Y-%m-%dT%H:%M:%SZ" } }
 ```
 
-* **Chrono patterns only.** The legacy `DateTimeFormat`/`DateTimeIsUTC` and its `%e` (milliseconds) are not used in the new codecs. (Other ports keep theirs.)
+* **Chrono patterns only.**
 * **`%S` and `%T` carry the milliseconds**: `%Y-%m-%dT%H:%M:%SZ` gives `2023-11-14T22:13:20.123Z`. Use `%OS` to *write* whole seconds. Don't use `%OS` to read: whether it can be read depends on the C++ standard library (it works with libstdc++ and not with libc++), whereas `%S` reads a time with no fraction everywhere.
 * **Anything can follow the seconds**, including a literal `Z`, in both directions: the same pattern writes and reads. When reading, the fraction can be missing (`...20Z`) or have up to nine digits (`...20.123456Z`), truncated to milliseconds (not rounded).
-* **`%e` is the day of the month**, as in every chrono pattern. A pattern that has `%e` straight after a seconds directive and a `.` (like `%S.%e`) is almost certainly a legacy pattern, so it's rejected when the config loads, with a message that says what to use.
-* **Defaults:** with no `DateTimeOptions`, RFC 3339 in UTC (`2023-11-14T22:13:20.123+00:00`), when reading as well as when writing. This is a change: the default template used to write local time as `2023-11-14 22:13:20.123`.
+* **`%e` is the day of the month**, as in every chrono pattern. A pattern that has `%e` straight after a seconds directive and a `.` (like `%S.%e`) is almost certainly meant as milliseconds, so it's rejected when the config loads, with a message that says what to use.
+* **Defaults:** with no `DateTimeOptions`, RFC 3339 in UTC (`2023-11-14T22:13:20.123+00:00`), when reading as well as when writing.
 
 A codec can have its own `DateTimeOptions`, and a field gives its own as options of the conversion: `{"$Field" : "<TIMESTAMP>", "$As" : "DateTime", "Zone" : "local"}`. Options it doesn't give come from the codec, then the port.
 
@@ -522,10 +499,10 @@ Reading runs the same way back: the field's value in the message is converted ba
 | boolean | number | `1` or `0` |
 | event type, control code, command status, connect state | text | The name (`Binary`, `LATCH_ON`, `SUCCESS`, `CONNECTED`). The default in `JSON` and `CBOR`. |
 | event type, control code, command status, connect state | number | The number (`1`, `7`, `0`, ...) |
-| quality flags | text | The names of the flags, as in 1.12. The default in `JSON` and `CBOR`. |
+| quality flags | text | The names of the flags. The default in `JSON` and `CBOR`. |
 | quality flags | number | The bits |
 | octet string | text | By `OctetStringFormat` |
-| a payload with [parts](#parts-of-a-payload) | text | As in 1.12 (`\|LATCH_ON\|Count 1\|ON 100ms\|OFF 100ms\|`) |
+| a payload with [parts](#parts-of-a-payload) | text | `\|LATCH_ON\|Count 1\|ON 100ms\|OFF 100ms\|` |
 | a payload with parts | a map | A map of its parts by name (`{"Code" : "LATCH_ON", "Count" : 1, ...}`), each converted by its default. The default in `JSON` and `CBOR`. |
 | time (`<TIMESTAMP>`, `<NOW>`) | number | Milliseconds since the Unix epoch. The default in `JSON` and `CBOR`. |
 | time | `google.protobuf.Timestamp` | The seconds and nanoseconds |
@@ -548,7 +525,7 @@ Reading runs the same way back: the field's value in the message is converted ba
 
 A library can add conversions, for an encoding that the built-in ones can't describe (a packed opcode, for example). Conversions are global, like codec types: one that a library adds can be used by any port's codecs (the MQTT and Kafka ports can share one for a control schema), and its library is loaded when a config first names it. A name that's already taken is an error when the second library loads, so names that aren't built in should have a prefix (`Acme.Opcode`). Every conversion's options and types are checked when the config is loaded.
 
-A number that's written as text (in a template, or a `Text` conversion) is the shortest text that reads back as the same number, whatever the locale: `230.5`, not 1.12's `230.500000` (the same as the payload text anywhere else), and a very small or large value is in exponent form (`1e-07`). Reading text as a number is also the same in any locale (the decimal point is always `.`). Fixed decimal places and other number formatting aren't there yet.
+A number that's written as text (in a template, or a `Text` conversion) is the shortest text that reads back as the same number, whatever the locale: `230.5` (the same as the payload text anywhere else), and a very small or large value is in exponent form (`1e-07`). Reading text as a number is also the same in any locale (the decimal point is always `.`). Fixed decimal places and other number formatting aren't there yet.
 
 ### `Map`
 
@@ -627,7 +604,7 @@ A point that should pulse when the boolean schema says `true` gives the code wit
 
 ## Finding the point for a message
 
-For a consumer, a message has to be matched to a point. As in 1.12, the key's hint wins, then what the payload says (`<EVENTTYPE>`, `<INDEX>`), then the point found from `<POINT:>` fields.
+For a consumer, a message has to be matched to a point. The key's hint wins, then what the payload says (`<EVENTTYPE>`, `<INDEX>`), then the point found from `<POINT:>` fields.
 
 What's new is that the fields can be **alternatives**, in priority order:
 
@@ -635,7 +612,7 @@ What's new is that the fields can be **alternatives**, in priority order:
 { "PointIdentities" : [ ["Alias"], ["Name"] ] }
 ```
 
-The first list of fields that the message has *all* of is used to find the point. A message that has an alias is found by it, and one that only has a name by that. With no `PointIdentities`, there is one list for each layout (the base, then each variant), made of the `<POINT:>` fields it uses; a field that only picks a `$Switch` case isn't part of it. The engine logs the lists at debug level. The point's source is part of it, as in 1.12 (with `PointTranslationSource` `SourcePort`).
+The first list of fields that the message has *all* of is used to find the point. A message that has an alias is found by it, and one that only has a name by that. With no `PointIdentities`, there is one list for each layout (the base, then each variant), made of the `<POINT:>` fields it uses; a field that only picks a `$Switch` case isn't part of it. The engine logs the lists at debug level. The point's source is part of it (with `PointTranslationSource` `SourcePort`).
 
 ```mermaid
 flowchart TD
@@ -659,7 +636,7 @@ A `<DYN:>` value makes a key non-static, so a key that uses one needs `KeyClashD
 
 ## Lua scripts
 
-The functions that a script defines are named after the methods of the C++ interfaces (`ISerialiser` and `IDeserialiser`, see [the asynchronous interface](#for-port-authors-the-asynchronous-interface)), and mirror them. **This is a change from 1.12**, where a script defined `serialise(event, sender, extra)`, `deserialise(payload, key, hint)` and `key(event, sender, extra)` and returned their results. The functions don't return results now: a script gives them to the output, with `odc.emit_message` and `odc.emit_events`, now or later.
+The functions that a script defines are named after the methods of the C++ interfaces (`ISerialiser` and `IDeserialiser`, see [the asynchronous interface](#for-port-authors-the-asynchronous-interface)), and mirror them.  The functions don't return results (except `serialise_key`): a script gives them to the output, with `odc.emit_message` and `odc.emit_events`, now or later.
 
 | Function | What it's for |
 |---|---|
@@ -680,21 +657,9 @@ What a script gives to the output, any time, from any function or timer:
 
 *Timers and the strand.* A script runs on its own strand (like the other Lua objects), not under a lock, so it can use timers, and calls are in order. A **key** script is the exception: its `serialise_key()` is called now, from whatever thread needs the key, under a lock, so it has no `odc.msTimerCallback` or `odc.msCoroutineLoop` (they would call back on the strand). A message or events that a script emits later aren't tied to the input that caused them.
 
+*Errors.* A script's error is logged, and fails that input. The host reads the tables a script gives it without running their metamethods, and its `odc` functions return `nil, err` for bad arguments instead of raising.
+
 *Keys for messages from a script.* If a script emits a message without a key, the key codec is used only if its key can't depend on the message (it's [static](#fields-and-placeholders)); otherwise that's an error, logged for each message.
-
-*Converting a 1.12 script:*
-
-```lua
--- 1.12
-function serialise(event, sender, extra) return "idx=" .. event.Index end
-function deserialise(payload, key, hint) return { EventType = odc.EventType.Analog, Index = 1, Payload = tonumber(payload) } end
-function key(event, sender, extra) return "k" .. event.Index end
-
--- now
-function serialise(context) odc.emit_message{ payload = "idx=" .. context.event.Index } end
-function deserialise(payload, key) odc.emit_events{ items = { { event = { EventType = odc.EventType.Analog, Index = 1, Payload = tonumber(payload) } } } } end
-function serialise_key(context) return "k" .. context.event.Index end
-```
 
 ## For port authors: the asynchronous interface
 
@@ -736,7 +701,6 @@ deserialiser->Feed(payload, key_context);
 
 The `TranslationEngine` has the same shape, and adds the channel and key to a message. Its `Feed()` and `FeedPayload()` are `odc.Serialise()` and `odc.Deserialise()` in a LuaPort and `translation_serialise` and `translation_deserialise` in the C API, which don't have the class to say what is fed. The port owns the engine (`PortTranslation`, which the KafkaPorts, `C_Port` and `LuaPort` all use): its outputs go to the port's `Serialised()` and `Deserialised()` (Lua), `odc_port_serialised()` and `odc_port_deserialised()` (C), on the port's strand. There are no blocking wrappers.
 
-The interfaces are sketched in [Plan.md](Plan.md#interface-sketch-draft-v3--async-output-model).
 
 ## Example: Sparkplug B
 
@@ -791,7 +755,7 @@ Sparkplug B is protobuf with a session on top (birth and death messages, sequenc
 }
 ```
 
-The built-in preset hides everything but the points: a user only gives the `Name`, an optional `Alias` and the `DataType` of each one. A note on this example: the topic is a key here. The group and node are parameters (they're the same for every message, so they're static and a key can use them), and the device is a field of the point. A port is also free to build Sparkplug topics itself and use codecs for the message payloads only (D18 in [Plan.md](Plan.md)).
+The built-in preset hides everything but the points: a user only gives the `Name`, an optional `Alias` and the `DataType` of each one. A note on this example: the topic is a key here. The group and node are parameters (they're the same for every message, so they're static and a key can use them), and the device is a field of the point. A port is also free to build Sparkplug topics itself and use codecs for the message payloads only.
 
 The built-in codecs also have what the *node* says, as variants, so that a port needs nothing of its own for the messages: `nbirth` (NBIRTH, with `<DYN:seq>` and `<DYN:bdSeq>`), `death` (NDEATH, with `<DYN:bdSeq>`: what the will is) and `ncmd` (an NCMD asking for a rebirth: `<DYN:rebirth>` true). The topic codec has the same variants (`.../NBIRTH|NDEATH|NCMD/<node>`). They have no items, so they're made from the event of *any* point (it's ignored), and they're read with the variant (the topic says which it is): a message that has only an envelope has no events, only its `<DYN:>` values, which a port gets with `EventsOut::Envelope`. The test `Code/tests/Integration_tests/SparkplugTests.cpp` runs a node and a host, as two Lua ports that have translation config, over TCP to a stand-in for the broker, through the whole life cycle (see the scripts in `SparkplugLua`): the sessions of an MQTT port's Sparkplug mode, minus MQTT.
 
@@ -1092,7 +1056,6 @@ The codec is defined once and used twice, with a Lua state for each `Unit` (`odc
 * **Many ports:** put `Codecs` in a file that each port `Inherits`, and give each port its own `Params` in its `ConfOverrides` (as `site_codecs.conf` below does). There's no need to repeat the definition.
 * **Not possible:** a separate instance for every point of the same definition and parameters. Points are shared, or told apart by `Params`.
 
-The 1.12 members `Template`, `CBORStructure`, `Lua`, `LuaFile`, `Key`, `KeyTemplate`, `KeyCBORStructure`, `KeyLua` and `KeyLuaFile` aren't per-point settings any more: they're extra fields now.
 
 ### Point identity and `PointTranslationSource`
 
@@ -1248,187 +1211,8 @@ If `DefaultPayloadCodec` isn't set, the codec is `builtin:default-template`, wit
 
 (`DATETIME_TEXT`, `EVENTTYPE_NUMBER` and `QUALITY_NUMBER` are aliases that the built-in codec defines. `Description` is only filled in for points that have a `Name` extra field, otherwise the text `<POINT:Name>` is left as it is. An octet string payload isn't quoted, so it isn't valid JSON: use a template with `"<PAYLOAD>"` for those.)
 
+## Not supported yet
 
-## Migrating from 1.12
-
-The old options are **removed**, and they're **not detected**: a config that still has them loads without an error, and they're ignored (the port uses the defaults in their place). Check every port's translation config against the tables below. To change a config:
-
-### Options
-
-| 1.12 | Replace with |
-|---|---|
-| `TranslationMethod` | Not needed. Each codec has a `Type`. |
-| `DefaultTemplate` (with `Template`) | A codec `{"Type" : "Template", "Template" : ...}`, and `DefaultPayloadCodec` set to it |
-| `DefaultCBORStructure` (a string of JSON, with `CBOR`) | A codec `{"Type" : "CBOR", "Item" : ...}` with the structure as **JSON, not a string**, and `<NAME>` placeholders. `DefaultPayloadCodec` is set to it. The messages are **not** the same as before: see below. |
-| `DefaultLua`, `DefaultLuaFile` | A codec `{"Type" : "Lua", "Code" : ...}` or `{"Type" : "Lua", "File" : ...}` |
-| `KeyTranslationMethod`, `DefaultKey` (with `Literal`) | `DefaultKeyCodec` set to `{"Type" : "Literal", "Value" : ...}`. Leave it out for an empty key. |
-| `DefaultKeyTemplate`, `DefaultKeyCBORStructure`, `DefaultKeyLua`, `DefaultKeyLuaFile` | A codec of the type, as `DefaultKeyCodec` |
-| per point `Template`, `CBORStructure`, `Lua`, `LuaFile` | `PayloadCodec`, a name or an inline codec |
-| per point `Key`, `KeyTemplate`, `KeyCBORStructure`, `KeyLua`, `KeyLuaFile` | `KeyCodec` |
-| `DateTimeFormat`, `DateTimeIsUTC` | `DateTimeOptions`: see [dates and times](#dates-and-times) below |
-| `OctetStringFormat`, `DateTimeOptions`, `RegexEscapeTemplates`, `KeyClashDetection`, `PointTranslationSource`, `PointTranslationMap` | The same |
-| `DefaultTopic`, `Topic`, and the other KafkaPort options | The same |
-
-### Placeholders
-
-The placeholders that were another placeholder, converted, are gone. Use the placeholder, converted with `Fields` (or `$As` in a layout):
-
-| 1.12 | Replace with |
-|---|---|
-| `<EVENTTYPE_RAW>` | `<EVENTTYPE>`, with `{"$Field" : "<EVENTTYPE>", "$As" : "Integer"}` |
-| `<QUALITY_RAW>` | `<QUALITY>`, with `{"$Field" : "<QUALITY>", "$As" : "Integer"}` |
-| `<PAYLOAD_STRING>` | `<PAYLOAD>`, with `{"$Field" : "<PAYLOAD>", "$As" : "Text"}` (in a `Template` everything is text already) |
-| `<DATETIME>` | `<TIMESTAMP>`, with `{"$Field" : "<TIMESTAMP>", "$As" : "DateTime"}` |
-
-If a template has both the old and the new placeholder (`<TIMESTAMP>` and `<DATETIME>`), give the converted one an `$Alias`, and use the alias in the template:
-`{"$Alias" : "DATETIME", "$Field" : "<TIMESTAMP>", "$As" : "DateTime"}` keeps `<DATETIME>` working.
-
-### Point members
-
-A member of a `PointTranslationMap` entry that isn't one of the names below is an *extra field*, as in 1.12. These are the reserved names:
-
-| Reserved | Meaning |
-|---|---|
-| `Index`, `Range`, `Source` | Which point or points the entry is for (as in 1.12) |
-| `Topic` (KafkaPort), `Channel` (C API) | The channel (as in 1.12) |
-| `PayloadCodec`, `KeyCodec` | The codecs for the entry's points (new) |
-
-The members that this redesign retires (`Template`, `CBORStructure`, `Lua`, `LuaFile`, `Key`, `KeyTemplate`, `KeyCBORStructure`, `KeyLua`, `KeyLuaFile`) are **not detected**: after the upgrade they are ordinary extra fields, so a config that still has them is accepted and the point uses the default codec. Replace them with `PayloadCodec` and `KeyCodec` as in the table above. (The same goes for a misspelt member name: it's an extra field.) A future repository-wide config schema is where such mistakes will be caught.
-
-### CBOR structures
-
-Put `<` and `>` around the placeholders, make the structure JSON instead of a string, and replace the `_RAW` placeholders as in [placeholders](#placeholders):
-
-```
-before:  "DefaultCBORStructure" : "[\"TIMESTAMP\",\"EVENTTYPE_RAW\",\"SOURCEPORT\",\"INDEX\",\"QUALITY_RAW\",\"PAYLOAD\"]"
-after:   "Item" : ["<TIMESTAMP>","<EVENTTYPE>","<SOURCEPORT>","<INDEX>","<QUALITY>","<PAYLOAD>"],
-         "Fields" : [ {"$Field" : "<EVENTTYPE>", "$As" : "Integer"}, {"$Field" : "<QUALITY>", "$As" : "Integer"} ]
-```
-
-A string in a structure that was a literal, and looks like a name of a placeholder (`"INDEX"`), is now a literal; one that was a placeholder has to have the angle brackets. A string with a placeholder in a longer string is now interpolated.
-
-**The CBOR itself changes** (see [`CBOR`](#cbor)): arrays and maps have a definite length, floats use the shortest size that is exact, maps are read by key (in any order, ignoring extra members), the payload is optional, and a missing timestamp is the time of reading. The same structure gives different bytes, and 1.12 CBOR and the new CBOR can't be mixed on one topic in a way that depends on the old quirks. This is deliberate: nothing uses CBOR translation yet.
-
-### Dates and times
-
-`DateTimeFormat` and `DateTimeIsUTC` become `DateTimeOptions`. Replace the `%e` and the `.` before it with nothing, because `%S` has the milliseconds already:
-
-| Before | After |
-|---|---|
-| `"DateTimeIsUTC" : true, "DateTimeFormat" : "%Y-%m-%dT%H:%M:%S.%eZ"` | `"DateTimeOptions" : {"Zone" : "UTC", "Format" : "%Y-%m-%dT%H:%M:%SZ"}` |
-| `"DateTimeFormat" : "%Y-%m-%d %H:%M:%S.%e"` (local time, the old default) | `"DateTimeOptions" : {"Zone" : "local", "Format" : "%Y-%m-%d %H:%M:%S"}` |
-| a format with no milliseconds, like `%Y%m%d%H%M%S` | `%Y%m%d%H%M%OS` to write it (`%OS` is whole seconds; to *read* a time with no fraction use `%S`, because reading `%OS` depends on the C++ standard library) |
-
-Both of the first two write the same text as before (`2023-11-14T22:13:20.123Z`). A message that has more than three fractional digits can't be read yet (the old trick of a regular expression template with `RegexEscapeTemplates` set to `false` and `[0-9]{3}` after the `<DATETIME>` should still work for Template, for those: the capture stops before the extra digits. This isn't tested yet).
-
-### Examples from this repository
-
-**A producer with its own template and datetime format** (the same output):
-
-```json
-// before
-"DateTimeIsUTC" : true,
-"DateTimeFormat" : "%Y-%m-%dT%H:%M:%S.%eZ",
-"DefaultTemplate" : "{\"Id\":\"<POINT:Site>.<POINT:Device>.<POINT:Name>\",\"Index\":<INDEX>,\"Value\":<PAYLOAD>,\"Quality\":<QUALITY_RAW>,\"Time\":\"<DATETIME>\"}",
-```
-
-```json
-// after: the same text, with the converted placeholders as Fields, so the messages are byte for byte the same
-"DateTimeOptions" : { "Zone" : "UTC", "Format" : "%Y-%m-%dT%H:%M:%SZ" },
-"Codecs" :
-{
-	"telemetry" :
-	{
-		"Type" : "Template",
-		"Template" : "{\"Id\":\"<POINT:Site>.<POINT:Device>.<POINT:Name>\",\"Index\":<INDEX>,\"Value\":<PAYLOAD>,\"Quality\":<QUALITY>,\"Time\":\"<TIMESTAMP>\"}",
-		"Fields" : [ {"$Field" : "<QUALITY>", "$As" : "Integer"}, {"$Field" : "<TIMESTAMP>", "$As" : "DateTime"} ]
-	}
-},
-"DefaultPayloadCodec" : "telemetry",
-```
-
-A tool that generates the per-port overrides (a topic and a PTM) doesn't need to change. (That the PTM is layered, with a shared base and per-port overrides, doesn't change either.)
-
-**The same, as `JSON`** (the messages differ: `Value` for a binary is `true`/`false` unless `$As` says otherwise, there's no extra spacing, and text is escaped):
-
-```json
-"Codecs" :
-{
-	"telemetry" :
-	{
-		"Type" : "JSON",
-		"Item" :
-		{
-			"Id" : "<POINT:Site>.<POINT:Device>.<POINT:Name>",
-			"Index" : "<INDEX>",
-			"Value" : { "$Field" : "<PAYLOAD>", "$As" : "Number" },
-			"Quality" : { "$Field" : "<QUALITY>", "$As" : "Integer" },
-			"Time" : { "$Field" : "<TIMESTAMP>", "$As" : "DateTime" }
-		}
-	}
-},
-"DefaultPayloadCodec" : "telemetry",
-```
-
-(With `"$As" : "Number"` binaries stay `1`/`0`. An event that has no `Site`, `Device` or `Name` field isn't sent, with a warning, where the 1.12 template put the placeholder text in `Id`.)
-
-**`Kafka-Route-By-Id`** (a consumer):
-
-```json
-// before
-"DefaultTemplate" : "{\"Id\":\"<POINT:Id>\",\"Val\":<PAYLOAD>}",
-// after
-"Codecs" : { "by-id" : { "Type" : "Template", "Template" : "{\"Id\":\"<POINT:Id>\",\"Val\":<PAYLOAD>}" } },
-"DefaultPayloadCodec" : "by-id",
-```
-
-`PointTranslationSource`, the `Source` of the points and `EventSourceRestriction` don't change.
-
-**`Sim-Kafka-JSON`** (CBOR with the default layout):
-
-```json
-// before
-"TranslationMethod" : "CBOR"
-// after
-"Codecs" : { "cbor" : { "Type" : "CBOR" } },
-"DefaultPayloadCodec" : "cbor",
-// or just use the built-in
-"DefaultPayloadCodec" : "builtin:default-cbor",
-```
-
-The default layout is no longer the positional array of six values: it is a map with the same members as the default template (see [the default event layout](#default-event-layout)). To keep a compact positional layout, give the codec the `Item` and `Fields` shown in [CBOR structures](#cbor-structures), but the bytes still differ (definite-length array, smaller floats). Nothing is compatible with the 1.12 CBOR, which is intended.
-
-**`EverythingInOne`** (the default template, and `OctetStringFormat`):
-
-```json
-// before
-"TranslationMethod": "Template", "OctetStringFormat": "Base64"
-// after: nothing to change but dropping the first. The default codec is the same template.
-"OctetStringFormat": "Base64"
-```
-
-**`Kafka-DOE-DNP3`** (a Lua consumer):
-
-```json
-// before
-"TranslationMethod" : "Lua", "DefaultLuaFile" : "DOESchedule.lua"
-// after
-"Codecs" : { "doe" : { "Type" : "Lua", "File" : "DOESchedule.lua" } },
-"DefaultPayloadCodec" : "doe",
-```
-
-The script is changed: it's both a deserialiser and a serialiser now, and it waits for the outstation (see `ExampleConfig/Kafka-DOE-DNP3`).
-
-### C API
-
-The engine is built from the port's config, so it takes the new options. The functions that serialise and deserialise (`translation_serialise`, `translation_deserialise`) give their results to `odc_port_serialised()` and `odc_port_deserialised()`. A module that uses it has to change, and the C API version (2.0) says so.
-
-## Status of the design decisions
-
-The full list, with the reasons, is in [Plan.md](Plan.md#naming-and-key-design-d17-d18-d19).
-
-* **Decided:** a port checks that its codecs have the variants it needs, when it starts (D5); `PayloadCodec` and `Codecs` keep their names; `Inherits` works in `ConfOverrides` (D19); new enumerated values are PascalCase; layout directives start with `$` (D17c); a point's settings and extra fields stay in one flat namespace (D17d); keys can use creation-time `<PARAM:name>` values (D18); the default `JSON`/`CBOR` layout mirrors the default template (D15a); datetimes use RFC 3339 in UTC by default and chrono patterns only, and read up to nine fractional digits (D16); parts of a payload and quality flags, named conversions (including `Map` and `DateTime`), global like codec types, that a library can add to, and `Fields` with `$Alias` in every codec type, in place of the `_RAW`, `_STRING` and `<DATETIME>` placeholders (D20).
-* **Not decided yet:**
-  * Numeric text formatting in the structured codecs (decimal places).
-  * Declaratively building one item from several events (an interval from min, max and target power points, as in an outbound DOE message). That's a Lua job for now.
-  * Looking up schema ids in a schema registry (a fixed id only, for now), and Avro.
+* Numeric text formatting in the structured codecs (decimal places).
+* Declaratively building one item from several events (an interval from min, max and target power points, as in an outbound DOE message). That's a Lua job for now.
+* Looking up schema ids in a schema registry (a fixed id only, for now), and Avro.
