@@ -29,6 +29,7 @@
 
 #include <UtilWrappers.h>
 #include <Lua/RawAccess.h>
+#include <Lua/Wrappers.h>
 #include <catch.hpp>
 #include <memory>
 
@@ -112,4 +113,43 @@ TEST_CASE(SUITE("A script's options table with a failing metamethod is just empt
 	lua_settop(L,0);
 	lua.Run(std::string("return odc.msSinceEpochToDateTime(0, setmetatable({}, ")+Hostile+"))");
 	CHECK(lua_type(L,-1) == LUA_TSTRING);
+}
+
+TEST_CASE(SUITE("A shared pointer held as an upvalue is released when collected"))
+{
+	LuaState lua;
+	auto L = lua.L();
+	ExportMetaTables(L);
+	auto owned = std::make_shared<int>(1);
+	std::weak_ptr<int> watch = owned;
+	{
+		auto p = lua_newuserdatauv(L,sizeof(std::shared_ptr<void>),0);
+		new(p) std::shared_ptr<void>(owned);
+		luaL_getmetatable(L,"std_shared_ptr_void");
+		lua_setmetatable(L,-2);
+		lua_pushcclosure(L,[](lua_State*) -> int { return 0; },1);
+	}
+	owned.reset();
+	CHECK_FALSE(watch.expired());
+
+	SECTION("stored in a global")
+	{
+		SetGlobalRaw(L,"held");
+		lua_gc(L,LUA_GCCOLLECT,0);
+		CHECK_FALSE(watch.expired());
+		lua_pushnil(L);
+		SetGlobalRaw(L,"held");
+	}
+	SECTION("stored in a table field")
+	{
+		lua_newtable(L);
+		lua_insert(L,-2);
+		SetFieldRaw(L,-2,"held");
+		lua_gc(L,LUA_GCCOLLECT,0);
+		CHECK_FALSE(watch.expired());
+		lua_pop(L,1);
+	}
+	lua_settop(L,0);
+	lua_gc(L,LUA_GCCOLLECT,0);
+	CHECK(watch.expired());
 }
