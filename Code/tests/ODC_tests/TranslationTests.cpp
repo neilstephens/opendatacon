@@ -19,143 +19,128 @@
  */
 /*
  * TranslationTests.cpp
+ *
+ *  Author: Neil Stephens
  */
 
+/*
+ * TranslationTests.cpp
+ *
+ *  The Template codec, the settings and point map, and the engine: points, keys, channels and (de)serialiser lookup.
+ */
+
+#include "../TranslationTestHelpers.h"
 #include <opendatacon/TranslationEngine.h>
-#include <opendatacon/TemplateTranslation.h>
-#include <opendatacon/CBORTranslation.h>
 #include <catch.hpp>
 #include <limits>
 #include <string>
 
 using namespace odc;
+using namespace odctest;
 
 #define SUITE(name) "TranslationTestSuite - " name
 
 namespace
 {
-std::shared_ptr<EventInfo> MakeAnalog(size_t index, double value, const std::string& source = "SrcPort", msSinceEpoch_t ts = 1700000000123)
+Json::Value Tmpl(const std::string& tmpl, const std::string& fields = "[]")
 {
-	auto event = std::make_shared<EventInfo>(EventType::Analog, index, source, QualityFlags::ONLINE, ts);
-	event->SetPayload<EventType::Analog>(std::move(value));
-	return event;
+	Json::Value def(Json::objectValue);
+	def["Type"] = "Template";
+	def["Template"] = tmpl;
+	def["Fields"] = ParseJSON(fields);
+	return def;
 }
 
-std::string Str(const std::vector<uint8_t>& v)
+Json::Value KeyTmpl(const std::string& tmpl)
 {
-	return std::string(v.begin(), v.end());
+	return Tmpl(tmpl);
 }
 
-Json::Value ParseJSON(const std::string& str)
-{
-	Json::Value root;
-	Json::CharReaderBuilder builder;
-	std::string errs;
-	std::istringstream ss(str);
-	REQUIRE(Json::parseFromStream(builder, ss, &root, &errs));
-	return root;
-}
-
-PointTranslationMap ParsePTM(const std::string& json, const PointMemberHandler& handler = nullptr)
-{
-	PointTranslationMap ptm;
-	ParsePointTranslationMap(ParseJSON(json), ptm, false, false, "opendatacon", handler);
-	return ptm;
-}
-
-void CheckSameEvent(const std::shared_ptr<EventInfo>& got, const std::shared_ptr<EventInfo>& expected)
-{
-	REQUIRE(got);
-	CHECK(got->GetEventType() == expected->GetEventType());
-	CHECK(got->GetIndex() == expected->GetIndex());
-	CHECK(got->GetQuality() == expected->GetQuality());
-	CHECK(got->GetTimestamp() == expected->GetTimestamp());
-	CHECK(got->GetSourcePort() == expected->GetSourcePort());
-	CHECK(got->GetPayloadString() == expected->GetPayloadString());
-}
-
-auto Bytes(const std::string& s)
-{
-	return reinterpret_cast<const uint8_t*>(s.data());
-}
+const char* datetime_field = R"([{"$Alias" : "DT", "$Field" : "<TIMESTAMP>", "$As" : "DateTime"}])";
 }
 
 TEST_CASE(SUITE("Template datetime options round trip"))
 {
-	TranslationConfig config;
-	config.DateTimeOptionsOverride = DateTimeOptions{"America/New_York","%FT%T%Ez",DateTimeFormatStyle::Chrono};
-	TemplateSerialiser ser("<DATETIME>", config);
-	TemplateDeserialiser des("<DATETIME>", config);
+	const auto def = R"({"Type" : "Template", "Template" : "<DT>",
+		"DateTimeOptions" : {"Zone" : "America/New_York", "Format" : "%FT%T%Ez"},
+		"Fields" : [{"$Alias" : "DT", "$Field" : "<TIMESTAMP>", "$As" : "DateTime"}]})";
+	SerialiserHarness ser(def);
+	DeserialiserHarness des(def);
 
 	auto event = MakeAnalog(7, 123.5, "SrcPort", 1705320000123);
-	auto bytes = ser.Serialise(event, "", {});
-	CHECK(Str(bytes) == "2024-01-15T07:00:00.123-05:00");
-	CHECK(datetime_to_since_epoch(Str(bytes), config.GetDateTimeOptions()) == 1705320000123);
+	auto text = ser.Serialise(event);
+	CHECK(text == "2024-01-15T07:00:00.123-05:00");
 
 	KeyContext key;
-	key.Hint = PointIdentity{EventType::Analog, 7, std::nullopt};
-	auto got = des.Deserialise(bytes.data(), bytes.size(), key);
+	key.Hint = PointIdentity{EventType::Analog, 7, std::nullopt, nullptr};
+	auto got = des.First(text, key);
 	REQUIRE(got);
 	CHECK(got->GetTimestamp() == 1705320000123);
 }
 
 TEST_CASE(SUITE("Template round trip"))
 {
-	TranslationConfig config;
-	TemplateSerialiser ser(DefaultJSONwPlaceholders(), config);
-	TemplateDeserialiser des(DefaultJSONwPlaceholders(), config);
+	auto def = ParseJSON("{}");
+	def = *BuiltInCodec("builtin:default-template");
+	std::ostringstream ss;
+	ss << def;
+	SerialiserHarness ser(ss.str());
+	DeserialiserHarness des(ss.str());
 
 	auto event = MakeAnalog(7, 123.5);
-	ExtraPointFields extra;
-	extra["Name"] = "Point Seven";
-	auto bytes = ser.Serialise(event, "SenderA", extra);
-	auto text = Str(bytes);
+	auto text = ser.Serialise(event, "SenderA", {
+		{"Name", "Point Seven"}
+	});
 	CHECK(text.find("\"Index\": 7") != std::string::npos);
 	CHECK(text.find("Point Seven") != std::string::npos);
 	CHECK(text.find("SenderA") != std::string::npos);
+	//RFC 3339 in UTC, by default
+	CHECK(text.find("\"DateTime\": \"2023-11-14T22:13:20.123+00:00\"") != std::string::npos);
 
-	CheckSameEvent(des.Deserialise(bytes.data(), bytes.size(), KeyContext()), event);
+	CheckSameEvent(des.First(text), event);
 }
 
-TEST_CASE(SUITE("DeserialiseAll of a one event deserialiser"))
+TEST_CASE(SUITE("Template deserialise of garbage reports an error"))
 {
-	TranslationConfig config;
-	TemplateSerialiser ser(DefaultJSONwPlaceholders(), config);
-	TemplateDeserialiser des(DefaultJSONwPlaceholders(), config);
-
-	auto event = MakeAnalog(7, 123.5);
-	auto bytes = ser.Serialise(event, "SenderA", {});
-	CHECK(ser.TrySerialise(event, "SenderA", {}).value() == bytes);
-
-	auto events = des.DeserialiseAll(bytes.data(), bytes.size(), KeyContext());
-	REQUIRE(events.size() == 1);
-	CheckSameEvent(events[0], event);
-
-	std::string garbage = "garbage";
-	CHECK(des.DeserialiseAll(reinterpret_cast<const uint8_t*>(garbage.data()), garbage.size(), KeyContext()).empty());
+	DeserialiserHarness des(R"({"Type" : "Template", "Template" : "i=<INDEX>,t=<EVENTTYPE>,v=<PAYLOAD>"})");
+	CHECK_THROWS(des.Deserialise("garbage"));
+	CHECK_FALSE(des.Errors.empty());
+	CHECK(des.Deserialise("i=7,t=Analog,v=1.5").size() == 1);
 }
 
 TEST_CASE(SUITE("Template static check"))
 {
-	CHECK(TemplateSerialiser("ai/<INDEX>/<EVENTTYPE>/<POINT:x>", {}).FindNonStaticElement(SourceLookupMethod::None) == "");
-	CHECK(TemplateSerialiser("<TIMESTAMP>", {}).FindNonStaticElement(SourceLookupMethod::None) == "<TIMESTAMP>");
-	CHECK(TemplateSerialiser("a<PAYLOAD>", {}).FindNonStaticElement(SourceLookupMethod::None) == "<PAYLOAD>");
-	CHECK(TemplateSerialiser("<SENDERNAME>", {}).FindNonStaticElement(SourceLookupMethod::None) == "<SENDERNAME>");
-	CHECK(TemplateSerialiser("<SENDERNAME>", {}).FindNonStaticElement(SourceLookupMethod::SenderName) == "");
-	CHECK(TemplateSerialiser("<SOURCEPORT>", {}).FindNonStaticElement(SourceLookupMethod::SenderName) == "<SOURCEPORT>");
-	CHECK(TemplateSerialiser("<SOURCEPORT>", {}).FindNonStaticElement(SourceLookupMethod::SourcePort) == "");
+	auto check = [](const std::string& tmpl, SourceLookupMethod lookup)
+			 {
+				 return SerialiserHarness(R"({"Type" : "Template", "Template" : ")" + tmpl + R"("})").Ser->Analyse(lookup);
+			 };
+	CHECK(check("ai/<INDEX>/<EVENTTYPE>/<POINT:x>", SourceLookupMethod::None) == "");
+	CHECK(check("<TIMESTAMP>", SourceLookupMethod::None) == "<TIMESTAMP>");
+	CHECK(check("a<PAYLOAD>", SourceLookupMethod::None) == "<PAYLOAD>");
+	CHECK(check("<PAYLOAD:Code>", SourceLookupMethod::None) == "<PAYLOAD:Code>");
+	CHECK(check("<QUALITY:ONLINE>", SourceLookupMethod::None) == "<QUALITY:ONLINE>");
+	CHECK(check("<DYN:seq>", SourceLookupMethod::None) == "<DYN:seq>");
+	CHECK(check("<SENDERNAME>", SourceLookupMethod::None) == "<SENDERNAME>");
+	CHECK(check("<SENDERNAME>", SourceLookupMethod::SenderName) == "");
+	CHECK(check("<SOURCEPORT>", SourceLookupMethod::SenderName) == "<SOURCEPORT>");
+	CHECK(check("<SOURCEPORT>", SourceLookupMethod::SourcePort) == "");
+	//a parameter doesn't change from message to message
+	CHECK(SerialiserHarness(R"({"Type" : "Template", "Template" : "<PARAM:Site>/<INDEX>"})", TranslationConfig(), {
+		{"Site", Value(std::string("S1"))}
+	}).Ser->Analyse(SourceLookupMethod::None) == "");
+	//an alias is what it's an alias of
+	CHECK(SerialiserHarness(R"({"Type" : "Template", "Template" : "<DT>", "Fields" : [{"$Alias" : "DT", "$Field" : "<TIMESTAMP>", "$As" : "DateTime"}]})").Ser->Analyse(SourceLookupMethod::None) == "<TIMESTAMP>");
 }
 
 TEST_CASE(SUITE("Template deserialise with key hint"))
 {
-	TranslationConfig config;
 	//the template doesn't say which point it is, so the key has to
-	TemplateDeserialiser des("val=<PAYLOAD>", config);
+	DeserialiserHarness des(R"({"Type" : "Template", "Template" : "val=<PAYLOAD>"})");
 	std::string payload = "val=99.5";
 
 	KeyContext ctx;
-	ctx.Hint = PointIdentity{EventType::Analog, 12, std::string("PortX")};
-	auto event = des.Deserialise(Bytes(payload), payload.size(), ctx);
+	ctx.Hint = PointIdentity{EventType::Analog, 12, std::string("PortX"), nullptr};
+	auto event = des.First(payload, ctx);
 	REQUIRE(event);
 	CHECK(event->GetEventType() == EventType::Analog);
 	CHECK(event->GetIndex() == 12);
@@ -163,153 +148,90 @@ TEST_CASE(SUITE("Template deserialise with key hint"))
 	CHECK(event->GetPayload<EventType::Analog>() == 99.5);
 
 	//without the hint it can't work
-	CHECK(des.Deserialise(Bytes(payload), payload.size(), KeyContext()) == nullptr);
+	CHECK(des.First(payload) == nullptr);
 }
 
 TEST_CASE(SUITE("Template deserialise - key wins over payload"))
 {
-	TemplateDeserialiser des("t=<EVENTTYPE>,i=<INDEX>,v=<PAYLOAD>", TranslationConfig());
-	std::string payload = "t=Binary,i=3,v=1";
+	DeserialiserHarness des(R"({"Type" : "Template", "Template" : "t=<EVENTTYPE>,i=<INDEX>,v=<PAYLOAD>"})");
 	KeyContext ctx;
-	ctx.Hint = PointIdentity{EventType::Analog, 8, std::nullopt};
-	std::string analog = "t=Analog,i=3,v=1.5";
-	auto event = des.Deserialise(Bytes(analog), analog.size(), ctx);
+	ctx.Hint = PointIdentity{EventType::Analog, 8, std::nullopt, nullptr};
+	auto event = des.First("t=Analog,i=3,v=1.5", ctx);
 	REQUIRE(event);
 	CHECK(event->GetIndex() == 8);
 	CHECK(event->GetEventType() == EventType::Analog);
-	event = des.Deserialise(Bytes(payload), payload.size(), ctx);
+	event = des.First("t=Binary,i=3,v=1", ctx);
 	REQUIRE(event);
 	CHECK(event->GetEventType() == EventType::Analog); //key wins, even over the payload's type
 	CHECK(event->GetIndex() == 8);
 }
 
-TEST_CASE(SUITE("CBOR round trip"))
-{
-	TranslationConfig config;
-	auto pSer = std::make_shared<const CBORSerialiser>(DefaultCBORStructure(), config);
-	CBORDeserialiser des(pSer, config);
-
-	auto event = MakeAnalog(21, -5.25);
-	auto bytes = pSer->Serialise(event, "Sender", {});
-	CheckSameEvent(des.Deserialise(bytes.data(), bytes.size(), KeyContext()), event);
-}
-
-TEST_CASE(SUITE("CBOR signed integer payloads round trip"))
-{
-	TranslationConfig config;
-	auto pSer = std::make_shared<const CBORSerialiser>(DefaultCBORStructure(), config);
-	CBORDeserialiser des(pSer, config);
-
-	const auto RoundTrip = [&](auto et, auto payload)
-				     {
-					     auto event = std::make_shared<EventInfo>(et.value, 3, "SrcPort", QualityFlags::ONLINE, 1700000000123);
-					     event->template SetPayload<et.value>(std::move(payload));
-					     auto bytes = pSer->Serialise(event, "Sender", {});
-					     CheckSameEvent(des.Deserialise(bytes.data(), bytes.size(), KeyContext()), event);
-				     };
-
-	for(int16_t v : {int16_t(0), int16_t(1), int16_t(-1), std::numeric_limits<int16_t>::max(), std::numeric_limits<int16_t>::min()})
-		RoundTrip(std::integral_constant<EventType,EventType::AnalogOutputInt16>{}, AO16{v, CommandStatus::SUCCESS});
-	for(int32_t v : {int32_t(0), int32_t(1), int32_t(-1), std::numeric_limits<int32_t>::max(), std::numeric_limits<int32_t>::min()})
-		RoundTrip(std::integral_constant<EventType,EventType::AnalogOutputInt32>{}, AO32{v, CommandStatus::SUCCESS});
-	for(int64_t v : {int64_t(0), int64_t(5000), int64_t(-5000)})
-		RoundTrip(std::integral_constant<EventType,EventType::TimeSync>{}, AbsTime_n_SysOffs{1700000000123, v});
-}
-
-TEST_CASE(SUITE("CBOR bad structure throws"))
-{
-	CHECK_THROWS(CBORSerialiser("[ not json", TranslationConfig()));
-}
-
-TEST_CASE(SUITE("CBOR static check"))
-{
-	CHECK(CBORSerialiser(R"(["EVENTTYPE","INDEX","POINT:x"])").FindNonStaticElement(SourceLookupMethod::None) == "");
-	CHECK(CBORSerialiser(R"(["TIMESTAMP"])").FindNonStaticElement(SourceLookupMethod::None) == "TIMESTAMP");
-	CHECK(CBORSerialiser(R"(["PAYLOAD"])").FindNonStaticElement(SourceLookupMethod::None) == "PAYLOAD");
-	CHECK(CBORSerialiser(R"(["SOURCEPORT"])").FindNonStaticElement(SourceLookupMethod::None) == "SOURCEPORT");
-	CHECK(CBORSerialiser(R"(["SOURCEPORT"])").FindNonStaticElement(SourceLookupMethod::SourcePort) == "");
-}
-
-TEST_CASE(SUITE("CBOR deserialise with key hint"))
-{
-	TranslationConfig config;
-	//no EVENTTYPE or INDEX in the structure
-	auto pSer = std::make_shared<const CBORSerialiser>(R"(["PAYLOAD"])", config);
-	CBORDeserialiser des(pSer, config);
-	auto bytes = pSer->Serialise(MakeAnalog(1, 3.5), "", {});
-
-	KeyContext ctx;
-	ctx.Hint = PointIdentity{EventType::Analog, 44, std::nullopt};
-	auto event = des.Deserialise(bytes.data(), bytes.size(), ctx);
-	REQUIRE(event);
-	CHECK(event->GetIndex() == 44);
-	CHECK(event->GetPayload<EventType::Analog>() == 3.5);
-
-	CHECK(des.Deserialise(bytes.data(), bytes.size(), KeyContext()) == nullptr);
-}
-
 TEST_CASE(SUITE("Settings parsing"))
 {
 	TranslationSettings s;
-	CHECK(s.TranslationMethod == EventTranslationMethod::Template);
-	CHECK(s.KeyMethod == KeyTranslationMethod::Literal);
 	CHECK(s.ClashDetection == KeyClashDetection::Warn);
+	CHECK(s.DefaultPayloadCodec.isNull());
+	CHECK(s.Config.DateTime.zone.empty());
 
 	ParseTranslationSettings(ParseJSON(R"({
-		"TranslationMethod": "CBOR",
-		"KeyTranslationMethod": "Template",
+		"Codecs": {"a": {"Type": "Template", "Template": "<INDEX>"}},
+		"DefaultPayloadCodec": "a",
+		"DefaultKeyCodec": {"Type": "Literal", "Value": "mykey"},
 		"KeyClashDetection": "STRICT",
 		"PointTranslationSource": "SenderName",
-		"DefaultKey": "mykey",
-		"DefaultKeyTemplate": "k/<INDEX>",
-		"DefaultLuaFile": "x.lua",
 		"OctetStringFormat": "Hex",
-		"DateTimeFormat": "%Y",
-		"DateTimeIsUTC": true,
-		"RegexEscapeTemplates": false
+		"RegexEscapeTemplates": false,
+		"OnRangeError": "Clamp",
+		"PointIdentities": [["Alias"], ["Name"]]
 	})"), s);
-	CHECK(s.TranslationMethod == EventTranslationMethod::CBOR);
-	CHECK(s.KeyMethod == KeyTranslationMethod::Template);
+	CHECK(s.Codecs.count("a") == 1);
+	CHECK(s.DefaultPayloadCodec.asString() == "a");
+	CHECK(s.DefaultKeyCodec["Value"].asString() == "mykey");
 	CHECK(s.ClashDetection == KeyClashDetection::Strict);
 	CHECK(s.PointTranslationSource == SourceLookupMethod::SenderName);
-	CHECK(s.DefaultKey.size() == 5);
-	CHECK(s.DefaultKeyTemplate == "k/<INDEX>");
-	CHECK(s.DefaultLuaFile == "x.lua");
 	CHECK(s.Config.OctetStringFormat == DataToStringMethod::Hex);
-	CHECK(s.Config.DateTimeFormat == "%Y");
-	CHECK(s.Config.DateTimeIsUTC);
-	const auto legacy_datetime = s.Config.GetDateTimeOptions();
-	CHECK(legacy_datetime.zone == "UTC");
-	CHECK(legacy_datetime.style == DateTimeFormatStyle::Legacy);
 	CHECK_FALSE(s.Config.RegexEscapeTemplates);
+	CHECK(s.Config.RangeErrorPolicy == OnRangeError::Clamp);
+	CHECK(s.Config.PointIdentities == std::vector<std::vector<std::string>>{
+		{"Alias"}, {"Name"}
+	});
+
+	//layers add to the codecs: a definition replaces one of the same name
+	ParseTranslationSettings(ParseJSON(R"({"Codecs": {"b": {"Type": "Template", "Template": "b"}, "a": {"Type": "Template", "Template": "<TIMESTAMP>"}}})"), s);
+	CHECK(s.Codecs.size() == 2);
+	CHECK(s.Codecs.at("a")["Template"].asString() == "<TIMESTAMP>");
 
 	ParseTranslationSettings(ParseJSON(R"({
 		"DateTimeOptions": {
 			"Zone": "+05:45",
 			"Format": "%FT%T%Ez",
-			"Style": "chrono",
 			"Ambiguous": "latest"
 		}
 	})"), s);
-	const auto datetime_options = s.Config.GetDateTimeOptions();
+	const auto datetime_options = s.Config.DateTime;
 	CHECK(datetime_options.zone == "+05:45");
 	CHECK(datetime_options.format == "%FT%T%Ez");
 	CHECK(datetime_options.style == DateTimeFormatStyle::Chrono);
 	CHECK(datetime_options.ambiguous == AmbiguousTimePolicy::Latest);
 	CHECK(since_epoch_to_datetime(1784118896123,datetime_options) == "2026-07-15T18:19:56.123+05:45");
 
-	CHECK_THROWS(ParseTranslationSettings(ParseJSON(R"({"DefaultCBORStructure": "[ nope"})"), s));
+	//config errors
+	CHECK_THROWS(ParseTranslationSettings(ParseJSON(R"({"Codecs": {"x": {"Template": "no type"}}})"), s));
+	CHECK_THROWS(ParseTranslationSettings(ParseJSON(R"({"Codecs": {"builtin:x": {"Type": "Template", "Template": "a"}}})"), s));
+	CHECK_THROWS(ParseTranslationSettings(ParseJSON(R"({"Codecs": [1]})"), s));
+	//the legacy style, and the legacy way of writing milliseconds, aren't used in translation
+	CHECK_THROWS_WITH(ParseTranslationSettings(ParseJSON(R"({"DateTimeOptions": {"Style": "legacy"}})"), s), Catch::Contains("legacy"));
+	CHECK_THROWS_WITH(ParseTranslationSettings(ParseJSON(R"({"DateTimeOptions": {"Format": "%S.%e"}})"), s), Catch::Contains("%S"));
 }
 
 TEST_CASE(SUITE("Point map parsing"))
 {
-	std::string topic_seen;
 	auto ptm = ParsePTM(R"({
 		"Analog": [
-			{"Index": 1, "Topic": "t1", "Key": "k1", "Template": "x", "Colour": "red"},
-			{"Range": {"Start": 10, "Stop": 14, "Increment": 2}, "Source": "S", "KeyTemplate": "a<INDEX>", "Lua": "code", "LuaFile": "f.lua"}
+			{"Index": 1, "Topic": "t1", "PayloadCodec": "p", "KeyCodec": {"Type": "Literal", "Value": "k1"}, "Colour": "red"},
+			{"Range": {"Start": 10, "Stop": 14, "Increment": 2}, "Source": "S", "KeyCodec": "k"}
 		],
-		"Binary": [ {"Index": 3, "CBORStructure": ["INDEX"], "KeyCBORStructure": ["EVENTTYPE"]} ],
+		"Binary": [ {"Index": 3} ],
 		"Nonsense": [ {"Index": 1} ],
 		"Counter": [ {"Foo": 1} ]
 	})", [&](const std::string& member, const Json::Value& entry, PointTranslationEntry& pte)
@@ -323,39 +245,37 @@ TEST_CASE(SUITE("Point map parsing"))
 	REQUIRE(ptm.size() == 5);
 	const auto& p1 = ptm.at({"",1,EventType::Analog});
 	CHECK(p1.Channel == "t1");
-	REQUIRE(p1.Key);
-	CHECK(p1.Key->size() == 2);
-	CHECK(p1.Template == "x");
+	CHECK(p1.PayloadCodec.asString() == "p");
+	CHECK(p1.KeyCodec["Value"].asString() == "k1");
 	CHECK(p1.ExtraFields.at("Colour") == "red");
 	CHECK(p1.ExtraFields.size() == 1);
 
 	for(size_t i : {10,12,14})
-	{
-		const auto& p = ptm.at({"S",i,EventType::Analog});
-		CHECK(p.KeyTemplate == "a<INDEX>");
-		CHECK(p.Lua == "code");
-		CHECK(p.LuaFile == "f.lua");
-	}
+		CHECK(ptm.at({"S",i,EventType::Analog}).KeyCodec.asString() == "k");
 	CHECK(ptm.count({"S",11,EventType::Analog}) == 0);
 
 	const auto& b = ptm.at({"",3,EventType::Binary});
-	CHECK(b.CBORStructure.has_value());
-	CHECK(b.KeyCBORStructure.has_value());
+	CHECK(b.PayloadCodec.isNull());
+
+	//the members that this redesign retired aren't special: they're extra fields
+	auto retired = ParsePTM(R"({"Analog": [{"Index": 1, "Template": "x", "Key": "k"}]})");
+	CHECK(retired.at({"",1,EventType::Analog}).ExtraFields.at("Template") == "x");
+	CHECK(retired.at({"",1,EventType::Analog}).PayloadCodec.isNull());
 }
 
 TEST_CASE(SUITE("Point map parsing - overrides"))
 {
-	auto base = ParsePTM(R"({"Analog": [{"Index": 1, "Template": "base"}, {"Index": 2, "Template": "base2"}]})");
+	auto base = ParsePTM(R"({"Analog": [{"Index": 1, "PayloadCodec": "base"}, {"Index": 2, "PayloadCodec": "base2"}]})");
 
 	auto overridden = base;
-	ParsePointTranslationMap(ParseJSON(R"({"Analog": [{"Index": 1, "Template": "over"}, {"Index": 9, "Template": "new"}]})"), overridden, true, false, "opendatacon");
+	ParsePointTranslationMap(ParseJSON(R"({"Analog": [{"Index": 1, "PayloadCodec": "over"}, {"Index": 9, "PayloadCodec": "new"}]})"), overridden, true, false, "opendatacon");
 	CHECK(overridden.size() == 2);
-	CHECK(overridden.at({"",1,EventType::Analog}).Template == "over");
+	CHECK(overridden.at({"",1,EventType::Analog}).PayloadCodec.asString() == "over");
 	CHECK(overridden.at({"",1,EventType::Analog}).override);
 	CHECK_FALSE(overridden.at({"",2,EventType::Analog}).override);
 
 	overridden = base;
-	ParsePointTranslationMap(ParseJSON(R"({"Analog": [{"Index": 9, "Template": "new"}]})"), overridden, true, true, "opendatacon");
+	ParsePointTranslationMap(ParseJSON(R"({"Analog": [{"Index": 9, "PayloadCodec": "new"}]})"), overridden, true, true, "opendatacon");
 	CHECK(overridden.size() == 3);
 }
 
@@ -363,44 +283,123 @@ TEST_CASE(SUITE("Engine - forward mapping"))
 {
 	TranslationSettings s;
 	s.DefaultChannel = "defchan";
-	s.DefaultKey = OctetStringBuffer(std::string("defkey"));
-	s.DefaultTemplate = "d:<INDEX>=<PAYLOAD>";
-	auto ptm = ParsePTM(R"({"Analog": [{"Index": 5, "Channel": "x", "Key": "pointkey", "Template": "p:<INDEX>=<PAYLOAD>"}]})");
+	s.Codecs["default"] = Tmpl("d:<INDEX>=<PAYLOAD>");
+	s.Codecs["point"] = Tmpl("p:<INDEX>=<PAYLOAD>");
+	s.DefaultPayloadCodec = "default";
+	s.DefaultKeyCodec = ParseJSON(R"({"Type": "Literal", "Value": "defkey"})");
+	auto ptm = ParsePTM(R"({"Analog": [{"Index": 5, "Channel": "x", "PayloadCodec": "point", "KeyCodec": {"Type": "Literal", "Value": "pointkey"}}]})",
+		[](const std::string& m, const Json::Value& e, PointTranslationEntry& pte){ if(m=="Channel"){pte.Channel=e[m].asString(); return true;} return false; });
 
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Forward);
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Forward);
 
 	auto mapped = MakeAnalog(5, 1.5);
-	CHECK(engine->IsMapped(mapped, ""));
-	auto msg = engine->Serialise(mapped, "sender");
-	CHECK(msg.Channel == "defchan");
+	CHECK(engine.IsMapped(mapped, ""));
+	auto msg = engine.Serialise(mapped, "sender");
+	CHECK(msg.Channel == "x");
 	CHECK(Str(msg.Key) == "pointkey");
-	CHECK(Str(msg.Value) == "p:5=1.500000");
+	CHECK(Str(msg.Value) == "p:5=1.5");
 
 	auto unmapped = MakeAnalog(6, 2.5);
-	CHECK_FALSE(engine->IsMapped(unmapped, ""));
-	msg = engine->Serialise(unmapped, "sender");
+	CHECK_FALSE(engine.IsMapped(unmapped, ""));
+	msg = engine.Serialise(unmapped, "sender");
 	CHECK(msg.Channel == "defchan");
 	CHECK(Str(msg.Key) == "defkey");
-	CHECK(Str(msg.Value) == "d:6=2.500000");
+	CHECK(Str(msg.Value) == "d:6=2.5");
+}
+
+TEST_CASE(SUITE("Engine - default codecs"))
+{
+	//no codec set: the default template, and an empty key
+	TranslationSettings s;
+	TestEngine engine(s, {}, TranslationEngine::Direction::Forward);
+	auto msg = engine.Serialise(MakeAnalog(1, 1.5), "");
+	CHECK(msg.Key.empty());
+	CHECK(Str(msg.Value).find("\"Index\": 1,") != std::string::npos);
+}
+
+TEST_CASE(SUITE("Engine - codec references"))
+{
+	TranslationSettings s;
+	s.Codecs["site"] = ParseJSON(R"({"Type": "Template", "Template": "<PARAM:Site>:<INDEX>", "RequiredParams": ["Site"]})");
+	s.Codecs["withdefault"] = ParseJSON(R"({"Type": "Template", "Template": "<PARAM:Site>:<INDEX>", "Params": {"Site": "DEF"}})");
+
+	SECTION("a name, with the parameters from the reference")
+	{
+		s.DefaultPayloadCodec = ParseJSON(R"({"Codec": "site", "Params": {"Site": "S1"}})");
+		TestEngine engine(s, {}, TranslationEngine::Direction::Forward);
+		CHECK(Str(engine.Serialise(MakeAnalog(4, 1), "").Value) == "S1:4");
+	}
+	SECTION("a parameter that's required, and wasn't given")
+	{
+		s.DefaultPayloadCodec = "site";
+		CHECK_THROWS_WITH(TranslationEngine::Create(s, {}, TranslationEngine::Direction::Forward), Catch::Contains("Site"));
+	}
+	SECTION("the reference overrides the definition's default")
+	{
+		s.DefaultPayloadCodec = "withdefault";
+		TestEngine def(s, {}, TranslationEngine::Direction::Forward);
+		CHECK(Str(def.Serialise(MakeAnalog(4, 1), "").Value) == "DEF:4");
+		s.DefaultPayloadCodec = ParseJSON(R"({"Codec": "withdefault", "Params": {"Site": "OVER"}})");
+		TestEngine over(s, {}, TranslationEngine::Direction::Forward);
+		CHECK(Str(over.Serialise(MakeAnalog(4, 1), "").Value) == "OVER:4");
+	}
+	SECTION("parameters from the port")
+	{
+		s.DefaultPayloadCodec = "site";
+		s.PortParams["Site"] = std::string("PORT");
+		TestEngine engine(s, {}, TranslationEngine::Direction::Forward);
+		CHECK(Str(engine.Serialise(MakeAnalog(4, 1), "").Value) == "PORT:4");
+
+		//a name that the port and the config both give is an error
+		s.DefaultPayloadCodec = ParseJSON(R"({"Codec": "site", "Params": {"Site": "CONFIG"}})");
+		CHECK_THROWS_WITH(TranslationEngine::Create(s, {}, TranslationEngine::Direction::Forward), Catch::Contains("port"));
+	}
+	SECTION("an inline definition")
+	{
+		s.DefaultPayloadCodec = ParseJSON(R"({"Type": "Template", "Template": "inline <INDEX>"})");
+		TestEngine engine(s, {}, TranslationEngine::Direction::Forward);
+		CHECK(Str(engine.Serialise(MakeAnalog(4, 1), "").Value) == "inline 4");
+	}
+	SECTION("a codec that doesn't exist, and a reference that makes no sense")
+	{
+		s.DefaultPayloadCodec = "nothing";
+		CHECK_THROWS_WITH(TranslationEngine::Create(s, {}, TranslationEngine::Direction::Forward), Catch::Contains("nothing"));
+		s.DefaultPayloadCodec = 5;
+		CHECK_THROWS(TranslationEngine::Create(s, {}, TranslationEngine::Direction::Forward));
+	}
+	SECTION("a codec of a type that doesn't exist")
+	{
+		s.DefaultPayloadCodec = ParseJSON(R"({"Type": "Fax"})");
+		CHECK_THROWS_WITH(TranslationEngine::Create(s, {}, TranslationEngine::Direction::Forward), Catch::Contains("Fax"));
+	}
+	SECTION("the built in codecs")
+	{
+		s.DefaultPayloadCodec = "builtin:default-cbor";
+		TestEngine cbor(s, {}, TranslationEngine::Direction::Forward);
+		CHECK((Hex(cbor.Serialise(MakeAnalog(4, 1), "").Value)).substr(0, 2) == "aa"); //a map of 10 members (the default layout has 11, but the point has no Name for the Description)
+	}
 }
 
 TEST_CASE(SUITE("Engine - point lookup source"))
 {
 	TranslationSettings s;
-	s.DefaultTemplate = "default";
+	s.Codecs["default"] = Tmpl("default");
+	s.Codecs["fromA"] = Tmpl("from A");
+	s.DefaultPayloadCodec = "default";
 	s.PointTranslationSource = SourceLookupMethod::SenderName;
-	auto ptm = ParsePTM(R"({"Analog": [{"Index": 1, "Source": "A", "Template": "from A"}]})");
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Forward);
-	auto event = MakeAnalog(1, 1);
-	CHECK(engine->IsMapped(event, "A"));
-	CHECK_FALSE(engine->IsMapped(event, "B"));
-	CHECK(Str(engine->Serialise(event, "A").Value) == "from A");
-	CHECK(Str(engine->Serialise(event, "B").Value) == "default");
-
+	auto ptm = ParsePTM(R"({"Analog": [{"Index": 1, "Source": "A", "PayloadCodec": "fromA"}]})");
+	{
+		TestEngine engine(s, ptm, TranslationEngine::Direction::Forward);
+		auto event = MakeAnalog(1, 1);
+		CHECK(engine.IsMapped(event, "A"));
+		CHECK_FALSE(engine.IsMapped(event, "B"));
+		CHECK(Str(engine.Serialise(event, "A").Value) == "from A");
+		CHECK(Str(engine.Serialise(event, "B").Value) == "default");
+	}
 	s.PointTranslationSource = SourceLookupMethod::SourcePort;
-	engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Forward);
-	CHECK(engine->IsMapped(MakeAnalog(1, 1, "A"), "whatever"));
-	CHECK_FALSE(engine->IsMapped(MakeAnalog(1, 1, "B"), "A"));
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Forward);
+	CHECK(engine.IsMapped(MakeAnalog(1, 1, "A"), "whatever"));
+	CHECK_FALSE(engine.IsMapped(MakeAnalog(1, 1, "B"), "A"));
 }
 
 TEST_CASE(SUITE("Engine - channels"))
@@ -409,28 +408,29 @@ TEST_CASE(SUITE("Engine - channels"))
 	s.DefaultChannel = "d";
 	auto ptm = ParsePTM(R"({"Analog": [{"Index": 1, "Channel": "c1"}, {"Index": 2, "Channel": "c2"}, {"Index": 3}]})",
 		[](const std::string& m, const Json::Value& e, PointTranslationEntry& pte){ if(m=="Channel"){pte.Channel=e[m].asString(); return true;} return false; });
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Both);
-	CHECK(engine->Channels() == std::set<std::string>{"d","c1","c2"});
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Both);
+	CHECK(engine.Channels() == std::set<std::string>{"d","c1","c2"});
 }
 
 TEST_CASE(SUITE("Engine - static key template, reverse lookup with hint"))
 {
 	TranslationSettings s;
 	s.DefaultChannel = "chan";
-	s.KeyMethod = KeyTranslationMethod::Template;
-	s.DefaultKeyTemplate = "site/<EVENTTYPE>/<INDEX>/<POINT:Tag>";
+	s.Codecs["key"] = KeyTmpl("site/<EVENTTYPE>/<INDEX>/<POINT:Tag>");
+	s.DefaultKeyCodec = "key";
 	//the payload only carries the value, the key says which point it is
-	s.DefaultTemplate = "<PAYLOAD>";
+	s.Codecs["value"] = Tmpl("<PAYLOAD>");
+	s.DefaultPayloadCodec = "value";
 	auto ptm = ParsePTM(R"({"Analog": [{"Range": {"Start": 1, "Stop": 3}, "Tag": "t"}]})");
 
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Both);
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Both);
 
-	auto msg = engine->Serialise(MakeAnalog(2, 77.25), "");
+	auto msg = engine.Serialise(MakeAnalog(2, 77.25), "");
 	CHECK(Str(msg.Key) == "site/Analog/2/t");
-	CHECK(Str(msg.Value) == "77.250000");
+	CHECK(Str(msg.Value) == "77.25");
 
 	bool matched = false;
-	auto event = engine->Deserialise("chan", msg.Key.data(), msg.Key.size(), msg.Value.data(), msg.Value.size(), &matched);
+	auto event = engine.Deserialise("chan", msg.Key.data(), msg.Key.size(), msg.Value.data(), msg.Value.size(), &matched);
 	CHECK(matched);
 	REQUIRE(event);
 	CHECK(event->GetEventType() == EventType::Analog);
@@ -439,11 +439,11 @@ TEST_CASE(SUITE("Engine - static key template, reverse lookup with hint"))
 
 	//unknown key
 	std::string other = "site/Analog/9/t";
-	event = engine->Deserialise("chan", Bytes(other), other.size(), msg.Value.data(), msg.Value.size(), &matched);
+	event = engine.Deserialise("chan", RawBytes(other), other.size(), msg.Value.data(), msg.Value.size(), &matched);
 	CHECK_FALSE(matched);
 	CHECK(event == nullptr);
 	//right key, wrong channel
-	event = engine->Deserialise("nochan", msg.Key.data(), msg.Key.size(), msg.Value.data(), msg.Value.size(), &matched);
+	event = engine.Deserialise("nochan", msg.Key.data(), msg.Key.size(), msg.Value.data(), msg.Value.size(), &matched);
 	CHECK_FALSE(matched);
 }
 
@@ -451,19 +451,20 @@ TEST_CASE(SUITE("Engine - CBOR key"))
 {
 	TranslationSettings s;
 	s.DefaultChannel = "chan";
-	s.TranslationMethod = EventTranslationMethod::CBOR;
-	s.DefaultCBORStructure = R"(["PAYLOAD"])";
-	s.KeyMethod = KeyTranslationMethod::CBOR;
-	s.DefaultKeyCBORStructure = R"(["EVENTTYPE_RAW","INDEX"])";
+	s.Codecs["value"] = ParseJSON(R"({"Type": "CBOR", "Item": ["<PAYLOAD>"]})");
+	s.Codecs["key"] = ParseJSON(R"({"Type": "CBOR", "Item": ["<EVENTTYPE>", "<INDEX>"], "Fields": [{"$Field": "<EVENTTYPE>", "$As": "Integer"}]})");
+	s.DefaultPayloadCodec = "value";
+	s.DefaultKeyCodec = "key";
 	auto ptm = ParsePTM(R"({"Analog": [{"Range": {"Start": 1, "Stop": 3}}]})");
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Both);
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Both);
 
-	auto msg1 = engine->Serialise(MakeAnalog(1, 1.5), "");
-	auto msg2 = engine->Serialise(MakeAnalog(2, 1.5), "");
+	auto msg1 = engine.Serialise(MakeAnalog(1, 1.5), "");
+	auto msg2 = engine.Serialise(MakeAnalog(2, 1.5), "");
 	CHECK(msg1.Key != msg2.Key);
-	CHECK(msg1.Key == engine->Serialise(MakeAnalog(1, 9.5, "other", 5), "").Key); //static
+	CHECK(msg1.Key == engine.Serialise(MakeAnalog(1, 9.5, "other", 5), "").Key); //static
+	CHECK(Hex(msg2.Key) == "820302");
 
-	auto event = engine->Deserialise("chan", msg2.Key.data(), msg2.Key.size(), msg2.Value.data(), msg2.Value.size());
+	auto event = engine.Deserialise("chan", msg2.Key.data(), msg2.Key.size(), msg2.Value.data(), msg2.Value.size());
 	REQUIRE(event);
 	CHECK(event->GetIndex() == 2);
 	CHECK(event->GetPayload<EventType::Analog>() == 1.5);
@@ -472,8 +473,8 @@ TEST_CASE(SUITE("Engine - CBOR key"))
 TEST_CASE(SUITE("Engine - non-static keys"))
 {
 	TranslationSettings s;
-	s.KeyMethod = KeyTranslationMethod::Template;
-	s.DefaultKeyTemplate = "k/<INDEX>/<TIMESTAMP>";
+	s.Codecs["key"] = KeyTmpl("k/<INDEX>/<TIMESTAMP>");
+	s.DefaultKeyCodec = "key";
 	auto ptm = ParsePTM(R"({"Analog": [{"Index": 1}]})");
 
 	SECTION("WARN rejects")
@@ -490,20 +491,31 @@ TEST_CASE(SUITE("Engine - non-static keys"))
 	SECTION("DYNAMIC evaluates per event")
 	{
 		s.ClashDetection = KeyClashDetection::Dynamic;
-		s.DefaultTemplate = "<PAYLOAD>";
-		auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Forward);
-		CHECK(Str(engine->Serialise(MakeAnalog(1, 1, "s", 100), "").Key) == "k/1/100");
-		CHECK(Str(engine->Serialise(MakeAnalog(1, 1, "s", 200), "").Key) == "k/1/200");
+		s.Codecs["value"] = Tmpl("<PAYLOAD>");
+		s.DefaultPayloadCodec = "value";
+		TestEngine engine(s, ptm, TranslationEngine::Direction::Forward);
+		CHECK(Str(engine.Serialise(MakeAnalog(1, 1, "s", 100), "").Key) == "k/1/100");
+		CHECK(Str(engine.Serialise(MakeAnalog(1, 1, "s", 200), "").Key) == "k/1/200");
 		//also for points that aren't mapped
-		CHECK(Str(engine->Serialise(MakeAnalog(8, 1, "s", 300), "").Key) == "k/8/300");
+		CHECK(Str(engine.Serialise(MakeAnalog(8, 1, "s", 300), "").Key) == "k/8/300");
 	}
+}
+
+TEST_CASE(SUITE("Engine - parameters make static keys"))
+{
+	TranslationSettings s;
+	s.Codecs["key"] = ParseJSON(R"({"Type": "Template", "Template": "<PARAM:Site>/<INDEX>", "RequiredParams": ["Site"]})");
+	s.DefaultKeyCodec = ParseJSON(R"({"Codec": "key", "Params": {"Site": "S1"}})");
+	auto ptm = ParsePTM(R"({"Analog": [{"Index": 1}]})");
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Forward);
+	CHECK(Str(engine.Serialise(MakeAnalog(1, 1), "").Key) == "S1/1");
 }
 
 TEST_CASE(SUITE("Engine - sender/source placeholders in keys"))
 {
 	TranslationSettings s;
-	s.KeyMethod = KeyTranslationMethod::Template;
-	s.DefaultKeyTemplate = "<SENDERNAME>/<INDEX>";
+	s.Codecs["key"] = KeyTmpl("<SENDERNAME>/<INDEX>");
+	s.DefaultKeyCodec = "key";
 	auto ptm = ParsePTM(R"({"Analog": [{"Index": 1, "Source": "Snd"}]})");
 
 	s.PointTranslationSource = SourceLookupMethod::None;
@@ -511,27 +523,29 @@ TEST_CASE(SUITE("Engine - sender/source placeholders in keys"))
 	s.PointTranslationSource = SourceLookupMethod::SourcePort;
 	CHECK_THROWS(TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Forward));
 	s.PointTranslationSource = SourceLookupMethod::SenderName;
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Forward);
-	CHECK(Str(engine->Serialise(MakeAnalog(1, 1), "Snd").Key) == "Snd/1");
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Forward);
+	CHECK(Str(engine.Serialise(MakeAnalog(1, 1), "Snd").Key) == "Snd/1");
 }
 
 TEST_CASE(SUITE("Engine - key clashes"))
 {
 	TranslationSettings s;
 	s.DefaultChannel = "c";
-	s.DefaultKey = OctetStringBuffer(std::string("shared"));
-	s.DefaultTemplate = "A:<INDEX>,<EVENTTYPE>,<PAYLOAD>";
+	s.DefaultKeyCodec = ParseJSON(R"({"Type": "Literal", "Value": "shared"})");
+	s.Codecs["a"] = Tmpl("A:<INDEX>,<EVENTTYPE>,<PAYLOAD>");
+	s.Codecs["b"] = Tmpl("B:<INDEX>,<EVENTTYPE>,<PAYLOAD>");
+	s.DefaultPayloadCodec = "a";
 	//two points share a key, but have different deserialisers
-	auto ptm = ParsePTM(R"({"Analog": [{"Index": 1}, {"Index": 2, "Template": "B:<INDEX>,<EVENTTYPE>,<PAYLOAD>"}]})");
+	auto ptm = ParsePTM(R"({"Analog": [{"Index": 1}, {"Index": 2, "PayloadCodec": "b"}]})");
 
 	SECTION("WARN - first wins")
 	{
 		s.ClashDetection = KeyClashDetection::Warn;
-		auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Reverse);
+		TestEngine engine(s, ptm, TranslationEngine::Direction::Reverse);
 		std::string a = "A:1,Analog,5", b = "B:2,Analog,5";
 		auto key = std::string("shared");
-		CHECK(engine->Deserialise("c", Bytes(key), key.size(), Bytes(a), a.size()) != nullptr);
-		CHECK(engine->Deserialise("c", Bytes(key), key.size(), Bytes(b), b.size()) == nullptr);
+		CHECK(engine.Deserialise("c", RawBytes(key), key.size(), RawBytes(a), a.size()) != nullptr);
+		CHECK(engine.Deserialise("c", RawBytes(key), key.size(), RawBytes(b), b.size()) == nullptr);
 	}
 	SECTION("STRICT - error")
 	{
@@ -550,15 +564,16 @@ TEST_CASE(SUITE("Engine - key clashes"))
 
 TEST_CASE(SUITE("Engine - literal keys never give a hint"))
 {
-	//Existing behaviour: with a literal key, the payload says which point it is
+	//with a literal key, the payload says which point it is
 	TranslationSettings s;
 	s.DefaultChannel = "c";
-	s.DefaultKey = OctetStringBuffer(std::string("k"));
-	s.DefaultTemplate = "<INDEX>,<EVENTTYPE>,<PAYLOAD>";
+	s.DefaultKeyCodec = ParseJSON(R"({"Type": "Literal", "Value": "k"})");
+	s.Codecs["value"] = Tmpl("<INDEX>,<EVENTTYPE>,<PAYLOAD>");
+	s.DefaultPayloadCodec = "value";
 	auto ptm = ParsePTM(R"({"Analog": [{"Index": 5}]})");
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Reverse);
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Reverse);
 	std::string key = "k", val = "7,Analog,1.5";
-	auto event = engine->Deserialise("c", Bytes(key), key.size(), Bytes(val), val.size());
+	auto event = engine.Deserialise("c", RawBytes(key), key.size(), RawBytes(val), val.size());
 	REQUIRE(event);
 	CHECK(event->GetIndex() == 7);
 }
@@ -568,76 +583,84 @@ TEST_CASE(SUITE("Engine - DYNAMIC falls back to the default deserialiser"))
 	TranslationSettings s;
 	s.DefaultChannel = "c";
 	s.ClashDetection = KeyClashDetection::Dynamic;
-	s.KeyMethod = KeyTranslationMethod::Template;
-	s.DefaultKeyTemplate = "k/<TIMESTAMP>";
-	s.DefaultTemplate = "<INDEX>,<EVENTTYPE>,<PAYLOAD>";
+	s.Codecs["key"] = KeyTmpl("k/<TIMESTAMP>");
+	s.Codecs["value"] = Tmpl("<INDEX>,<EVENTTYPE>,<PAYLOAD>");
+	s.DefaultKeyCodec = "key";
+	s.DefaultPayloadCodec = "value";
 	auto ptm = ParsePTM(R"({"Analog": [{"Index": 5}]})");
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Both);
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Both);
 
 	std::string key = "k/12345", val = "7,Analog,1.5";
 	bool matched = false;
-	auto event = engine->Deserialise("anything", Bytes(key), key.size(), Bytes(val), val.size(), &matched);
+	auto event = engine.Deserialise("anything", RawBytes(key), key.size(), RawBytes(val), val.size(), &matched);
 	CHECK(matched);
 	REQUIRE(event);
 	CHECK(event->GetIndex() == 7);
 }
 
-TEST_CASE(SUITE("Engine - unavailable Lua"))
+TEST_CASE(SUITE("Engine - a codec type that no plugin has added"))
 {
 	TranslationSettings s;
-	s.TranslationMethod = EventTranslationMethod::Lua;
-	s.DefaultLua = "function serialise() end";
+	s.DefaultPayloadCodec = ParseJSON(R"({"Type": "Lua", "Code": "function serialise(context) end"})");
 	PointTranslationMap ptm;
-	if(!TranslationFactory::IsAvailable(EventTranslationMethod::Lua))
-		CHECK_THROWS(TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Forward));
-
-	//no code or file at all
-	s.DefaultLua = "";
-	CHECK_THROWS(TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Forward));
-}
-
-TEST_CASE(SUITE("Engine - Lua is loaded when needed"))
-{
-	TranslationSettings s;
-	s.TranslationMethod = EventTranslationMethod::Lua;
-	s.DefaultLua = "function serialise(event) return 'lua:'..event.Index end";
-	if(!TranslationFactory::IsAvailable(EventTranslationMethod::Lua))
-	{
-		WARN("The LuaWrappers library isn't available, so the lazy loading of Lua translation wasn't tested");
-		CHECK_THROWS_WITH(TranslationEngine::Create(s, PointTranslationMap(), TranslationEngine::Direction::Forward), Catch::Contains("LuaWrappers"));
-		return;
-	}
-	//nothing in this executable links to LuaWrappers or registers it, so the factory must have loaded it
-	auto engine = TranslationEngine::Create(s, PointTranslationMap(), TranslationEngine::Direction::Forward);
-	CHECK(Str(engine->Serialise(MakeAnalog(3, 1), "").Value) == "lua:3");
+	CHECK_THROWS_WITH(TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Forward), Catch::Contains("no codec type 'Lua'"));
 }
 
 namespace
 {
-//a trivial 'scripted' method, to test the registration hook
-class UpperSerialiser: public ISerialiser
+//a trivial codec type, to test the registration hook
+class IndexSerialiser: public SyncSerialiser
 {
-public:
-	std::vector<uint8_t> Serialise(const std::shared_ptr<const EventInfo>& event, const std::string&, const ExtraPointFields&) const override
+protected:
+	std::optional<std::vector<uint8_t>> Serialise(const SerialiseContext& ctx) const override
 	{
-		auto str = "IDX" + std::to_string(event->GetIndex());
+		auto str = "IDX" + std::to_string(ctx.Event->GetIndex()) + (ctx.Variant.empty() ? "" : "/" + ctx.Variant);
 		return std::vector<uint8_t>(str.begin(), str.end());
 	}
+	std::set<std::string> VariantNames() const override { return {"v"}; }
 };
 }
 
-TEST_CASE(SUITE("Factory - registered method"))
+TEST_CASE(SUITE("Factory - registered codec type"))
 {
-	TranslationFactory::Register(EventTranslationMethod::Lua,
-		[](const TranslationFactory::Spec&, const TranslationConfig&, TranslationRole){ return std::make_shared<UpperSerialiser>(); },
-		[](const TranslationFactory::Spec&, const TranslationConfig&)->std::shared_ptr<IDeserialiser> { return nullptr; });
+	TranslationFactory::Register("TestIndex",
+		[](const Json::Value&, const CodecEnv&)->std::shared_ptr<ISerialiser> { return std::make_shared<IndexSerialiser>(); },
+		[](const Json::Value&, const CodecEnv&)->std::shared_ptr<IDeserialiser> { return nullptr; });
+	CHECK(TranslationFactory::IsRegistered("TestIndex"));
+	CHECK_FALSE(TranslationFactory::IsRegistered("NotRegistered"));
 
 	TranslationSettings s;
-	s.TranslationMethod = EventTranslationMethod::Lua;
-	s.DefaultLua = "anything";
-	PointTranslationMap ptm;
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Forward);
-	CHECK(Str(engine->Serialise(MakeAnalog(3, 1), "").Value) == "IDX3");
+	s.DefaultPayloadCodec = ParseJSON(R"({"Type": "TestIndex"})");
+	TestEngine engine(s, {}, TranslationEngine::Direction::Forward);
+	CHECK(Str(engine.Serialise(MakeAnalog(3, 1), "").Value) == "IDX3");
+	//the variant is passed on
+	CHECK(Str(engine.Serialise(MakeAnalog(3, 1), "", "v").Value) == "IDX3/v");
+	//and a port can ask what a point's codecs have
+	CHECK(engine.Engine->PayloadVariants({"", 3, EventType::Analog}) == std::set<std::string>{"v"});
+}
+
+TEST_CASE(SUITE("Engine - variants"))
+{
+	TranslationSettings s;
+	s.Codecs["spb"] = ParseJSON(R"({"Type": "Template", "Template": "base <INDEX>", "Variants": {"birth": {"Template": "birth <INDEX>"}, "data": {}}})");
+	s.Codecs["topic"] = ParseJSON(R"({"Type": "Template", "Template": "t/<INDEX>", "Variants": {"birth": {"Template": "t/birth/<INDEX>"}}})");
+	s.DefaultPayloadCodec = "spb";
+	s.DefaultKeyCodec = "topic";
+	auto ptm = ParsePTM(R"({"Analog": [{"Index": 1}]})");
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Forward);
+
+	CHECK(engine.Engine->PayloadVariants({"", 1, EventType::Analog}) == std::set<std::string>{"birth", "data"});
+	CHECK(engine.Engine->KeyVariants({"", 1, EventType::Analog}) == std::set<std::string>{"birth"});
+	//an unmapped point has the default codecs
+	CHECK(engine.Engine->PayloadVariants({"", 9, EventType::Binary}) == std::set<std::string>{"birth", "data"});
+
+	CHECK(Str(engine.Serialise(MakeAnalog(1, 1), "").Value) == "base 1");
+	CHECK(Str(engine.Serialise(MakeAnalog(1, 1), "", "birth").Value) == "birth 1");
+	//a variant that the codec hasn't got uses the base layout
+	CHECK(Str(engine.Serialise(MakeAnalog(1, 1), "", "nothing").Value) == "base 1");
+	//the key has the variant too, if its codec has it
+	CHECK(Str(engine.Serialise(MakeAnalog(1, 1), "", "birth").Key) == "t/birth/1");
+	CHECK(Str(engine.Serialise(MakeAnalog(1, 1), "", "data").Key) == "t/1");
 }
 
 TEST_CASE(SUITE("Engine - point identified by a <POINT:> field"))
@@ -645,18 +668,19 @@ TEST_CASE(SUITE("Engine - point identified by a <POINT:> field"))
 	TranslationSettings s;
 	s.DefaultChannel = "c";
 	s.PointTranslationSource = SourceLookupMethod::SourcePort;
-	s.DefaultTemplate = R"({"Id":"<POINT:Id>","Val":<PAYLOAD>,"TS":<TIMESTAMP>})";
+	s.Codecs["value"] = Tmpl(R"({"Id":"<POINT:Id>","Val":<PAYLOAD>,"TS":<TIMESTAMP>})");
+	s.DefaultPayloadCodec = "value";
 	auto ptm = ParsePTM(R"({"Analog": [
 		{"Index": 0, "Source": "ES1", "Id": "ES1.SetPoint"},
 		{"Index": 7, "Source": "ES1", "Id": "ES1.Power"},
 		{"Index": 0, "Source": "ES2", "Id": "ES2.SetPoint"}
 	]})");
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Both);
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Both);
 
 	//no key, so all the points share (channel, "")
 	std::string msg = R"({"Id":"ES1.Power","Val":12.5,"TS":99})";
 	bool matched = false;
-	auto event = engine->Deserialise("c", nullptr, 0, Bytes(msg), msg.size(), &matched);
+	auto event = engine.Deserialise("c", nullptr, 0, RawBytes(msg), msg.size(), &matched);
 	CHECK(matched);
 	REQUIRE(event);
 	CHECK(event->GetEventType() == EventType::Analog);
@@ -666,19 +690,20 @@ TEST_CASE(SUITE("Engine - point identified by a <POINT:> field"))
 	CHECK(event->GetTimestamp() == 99);
 
 	msg = R"({"Id":"ES2.SetPoint","Val":1,"TS":1})";
-	event = engine->Deserialise("c", nullptr, 0, Bytes(msg), msg.size());
+	event = engine.Deserialise("c", nullptr, 0, RawBytes(msg), msg.size());
 	REQUIRE(event);
 	CHECK(event->GetIndex() == 0);
 	CHECK(event->GetSourcePort() == "ES2");
 
 	//unknown id, and nothing else says which point it is
 	msg = R"({"Id":"nope","Val":1,"TS":1})";
-	CHECK(engine->Deserialise("c", nullptr, 0, Bytes(msg), msg.size()) == nullptr);
+	CHECK(engine.Deserialise("c", nullptr, 0, RawBytes(msg), msg.size()) == nullptr);
+	CHECK_FALSE(engine.Errors.empty());
 
 	//round trip from the serialising side
-	auto out = engine->Serialise(MakeAnalog(7, 3.5, "ES1", 5), "");
-	CHECK(Str(out.Value) == R"({"Id":"ES1.Power","Val":3.500000,"TS":5})");
-	event = engine->Deserialise("c", nullptr, 0, out.Value.data(), out.Value.size());
+	auto out = engine.Serialise(MakeAnalog(7, 3.5, "ES1", 5), "");
+	CHECK(Str(out.Value) == R"({"Id":"ES1.Power","Val":3.5,"TS":5})");
+	event = engine.Deserialise("c", nullptr, 0, out.Value.data(), out.Value.size());
 	REQUIRE(event);
 	CHECK(event->GetIndex() == 7);
 }
@@ -687,14 +712,15 @@ TEST_CASE(SUITE("Engine - point identified by several <POINT:> fields, with rege
 {
 	TranslationSettings s;
 	s.DefaultChannel = "c";
-	s.DefaultTemplate = R"({"Id":"<POINT:Site>.<POINT:Name>","Val":<PAYLOAD>})";
+	s.Codecs["value"] = Tmpl(R"({"Id":"<POINT:Site>.<POINT:Name>","Val":<PAYLOAD>})");
+	s.DefaultPayloadCodec = "value";
 	auto ptm = ParsePTM(R"({"Analog": [
 		{"Index": 1, "Site": "A", "Name": "BC"},
 		{"Index": 2, "Site": "AB", "Name": "C"},
 		{"Index": 3, "Site": "A", "Name": "Other"}
 	]})");
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Reverse);
-	auto get = [&](const std::string& msg){ return engine->Deserialise("c", nullptr, 0, Bytes(msg), msg.size()); };
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Reverse);
+	auto get = [&](const std::string& msg){ return engine.Deserialise("c", nullptr, 0, RawBytes(msg), msg.size()); };
 
 	//the captures are lazy, so the split is at the first '.', and the tuple is hashed as a whole
 	auto event = get(R"({"Id":"A.BC","Val":1})");
@@ -711,19 +737,46 @@ TEST_CASE(SUITE("Engine - point identified by several <POINT:> fields, with rege
 	CHECK(get(R"({"Id":"a.BC","Val":1})") == nullptr);
 }
 
+TEST_CASE(SUITE("Engine - alternative point identities"))
+{
+	TranslationSettings s;
+	s.DefaultChannel = "c";
+	s.Codecs["value"] = ParseJSON(R"({"Type": "JSON", "Item": {"alias": "<POINT:Alias>", "name": "<POINT:Name>", "v": "<PAYLOAD>"},
+		"PointIdentities": [["Alias"], ["Name"]]})");
+	s.DefaultPayloadCodec = "value";
+	auto ptm = ParsePTM(R"({"Analog": [
+		{"Index": 1, "Alias": "10", "Name": "One"},
+		{"Index": 2, "Name": "Two"}
+	]})");
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Reverse);
+	auto get = [&](const std::string& msg){ return engine.Deserialise("c", nullptr, 0, RawBytes(msg), msg.size()); };
+
+	//the first list that the message has all of
+	auto event = get(R"({"alias": 10, "v": 1.5})");
+	REQUIRE(event);
+	CHECK(event->GetIndex() == 1);
+	event = get(R"({"name": "Two", "v": 1.5})");
+	REQUIRE(event);
+	CHECK(event->GetIndex() == 2);
+	//when there's an alias, it's the one that's used (even if the name would find another point)
+	CHECK(get(R"({"alias": 99, "name": "Two", "v": 1.5})") == nullptr);
+	CHECK(get(R"({"v": 1.5})") == nullptr);
+}
+
 TEST_CASE(SUITE("Engine - <POINT:> field clashes"))
 {
 	TranslationSettings s;
 	s.DefaultChannel = "c";
-	s.DefaultTemplate = R"({"Id":"<POINT:Id>","Val":<PAYLOAD>})";
+	s.Codecs["value"] = Tmpl(R"({"Id":"<POINT:Id>","Val":<PAYLOAD>})");
+	s.DefaultPayloadCodec = "value";
 	auto ptm = ParsePTM(R"({"Analog": [{"Index": 1, "Id": "x"}, {"Index": 2, "Id": "x"}, {"Index": 3, "Id": "y"}]})");
 
 	SECTION("WARN - first wins")
 	{
 		s.ClashDetection = KeyClashDetection::Warn;
-		auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Reverse);
+		TestEngine engine(s, ptm, TranslationEngine::Direction::Reverse);
 		std::string msg = R"({"Id":"x","Val":1})";
-		auto event = engine->Deserialise("c", nullptr, 0, Bytes(msg), msg.size());
+		auto event = engine.Deserialise("c", nullptr, 0, RawBytes(msg), msg.size());
 		REQUIRE(event);
 		CHECK(event->GetIndex() == 1);
 	}
@@ -739,19 +792,20 @@ TEST_CASE(SUITE("Engine - <POINT:> lookup precedence"))
 {
 	TranslationSettings s;
 	s.DefaultChannel = "c";
-	s.DefaultTemplate = R"(<EVENTTYPE>|<INDEX>|<POINT:Id>|<PAYLOAD>)";
+	s.Codecs["value"] = Tmpl(R"(<EVENTTYPE>|<INDEX>|<POINT:Id>|<PAYLOAD>)");
+	s.DefaultPayloadCodec = "value";
 	auto ptm = ParsePTM(R"({"Analog": [{"Index": 1, "Id": "x"}]})");
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Reverse);
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Reverse);
 
 	//the payload's own identity wins over the lookup
 	std::string msg = "Analog|9|x|1.5";
-	auto event = engine->Deserialise("c", nullptr, 0, Bytes(msg), msg.size());
+	auto event = engine.Deserialise("c", nullptr, 0, RawBytes(msg), msg.size());
 	REQUIRE(event);
 	CHECK(event->GetIndex() == 9);
 
-	//and an unresolvable <POINT:> is fine when the payload has its own identity (existing behaviour)
+	//and an unresolvable <POINT:> is fine when the payload has its own identity
 	msg = "Analog|4|unknown|1.5";
-	event = engine->Deserialise("c", nullptr, 0, Bytes(msg), msg.size());
+	event = engine.Deserialise("c", nullptr, 0, RawBytes(msg), msg.size());
 	REQUIRE(event);
 	CHECK(event->GetIndex() == 4);
 }
@@ -760,13 +814,14 @@ TEST_CASE(SUITE("Engine - key wins over <POINT:> lookup"))
 {
 	TranslationSettings s;
 	s.DefaultChannel = "c";
-	s.KeyMethod = KeyTranslationMethod::Template;
-	s.DefaultKeyTemplate = "k<INDEX>";
-	s.DefaultTemplate = R"(<POINT:Id>=<PAYLOAD>)";
+	s.Codecs["key"] = KeyTmpl("k<INDEX>");
+	s.Codecs["value"] = Tmpl("<POINT:Id>=<PAYLOAD>");
+	s.DefaultKeyCodec = "key";
+	s.DefaultPayloadCodec = "value";
 	auto ptm = ParsePTM(R"({"Analog": [{"Index": 1, "Id": "x"}, {"Index": 2, "Id": "y"}]})");
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Reverse);
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Reverse);
 	std::string key = "k2", msg = "x=1.5";
-	auto event = engine->Deserialise("c", Bytes(key), key.size(), Bytes(msg), msg.size());
+	auto event = engine.Deserialise("c", RawBytes(key), key.size(), RawBytes(msg), msg.size());
 	REQUIRE(event);
 	CHECK(event->GetIndex() == 2);
 }
@@ -775,17 +830,17 @@ TEST_CASE(SUITE("Engine - CBOR point identified by a <POINT:> field"))
 {
 	TranslationSettings s;
 	s.DefaultChannel = "c";
-	s.TranslationMethod = EventTranslationMethod::CBOR;
 	s.PointTranslationSource = SourceLookupMethod::SourcePort;
-	s.DefaultCBORStructure = R"({"Id":"POINT:Id","Val":"PAYLOAD"})";
+	s.Codecs["value"] = ParseJSON(R"({"Type": "CBOR", "Item": {"Id": "<POINT:Id>", "Val": "<PAYLOAD>"}})");
+	s.DefaultPayloadCodec = "value";
 	auto ptm = ParsePTM(R"({"Analog": [
 		{"Index": 3, "Source": "S", "Id": "p3"},
 		{"Index": 4, "Source": "S", "Id": "p4"}
 	]})");
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Both);
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Both);
 
-	auto out = engine->Serialise(MakeAnalog(4, 6.25, "S"), "");
-	auto event = engine->Deserialise("c", nullptr, 0, out.Value.data(), out.Value.size());
+	auto out = engine.Serialise(MakeAnalog(4, 6.25, "S"), "");
+	auto event = engine.Deserialise("c", nullptr, 0, out.Value.data(), out.Value.size());
 	REQUIRE(event);
 	CHECK(event->GetEventType() == EventType::Analog);
 	CHECK(event->GetIndex() == 4);
@@ -798,15 +853,14 @@ TEST_CASE(SUITE("Engine - template for an externally defined message with an id"
 	TranslationSettings s;
 	s.DefaultChannel = "c";
 	s.PointTranslationSource = SourceLookupMethod::SourcePort;
-	//(%e - milliseconds - is only supported as a suffix, so no trailing 'Z' or microseconds)
-	s.Config.DateTimeFormat = "%Y-%m-%dT%H:%M:%S.%e";
-	s.Config.DateTimeIsUTC = true;
-	s.DefaultTemplate = R"({"Id":"<POINT:Id>","Val":<PAYLOAD>,"TS":"<DATETIME>"})";
+	s.Config.DateTime = DateTimeOptions{"UTC", "%FT%T", DateTimeFormatStyle::Chrono};
+	s.Codecs["value"] = Tmpl(R"({"Id":"<POINT:Id>","Val":<PAYLOAD>,"TS":"<DT>"})", datetime_field);
+	s.DefaultPayloadCodec = "value";
 	auto ptm = ParsePTM(R"({"Analog": [{"Index": 0, "Source": "ES00000001", "Id": "ES00000001.BatterySetPoint"}]})");
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Both);
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Both);
 
 	std::string msg = R"({"Id":"ES00000001.BatterySetPoint","Val":100,"TS":"2026-11-11T06:24:08.563"})";
-	auto event = engine->Deserialise("c", nullptr, 0, Bytes(msg), msg.size());
+	auto event = engine.Deserialise("c", nullptr, 0, RawBytes(msg), msg.size());
 	REQUIRE(event);
 	CHECK(event->GetIndex() == 0);
 	CHECK(event->GetSourcePort() == "ES00000001");
@@ -819,78 +873,193 @@ TEST_CASE(SUITE("Engine - regex template handles trailing microseconds and Z"))
 	TranslationSettings s;
 	s.DefaultChannel = "c";
 	s.PointTranslationSource = SourceLookupMethod::SourcePort;
-	s.Config.DateTimeFormat = "%Y-%m-%dT%H:%M:%S.%e";
-	s.Config.DateTimeIsUTC = true;
+	s.Config.DateTime = DateTimeOptions{"UTC", "%FT%T", DateTimeFormatStyle::Chrono};
 	s.Config.RegexEscapeTemplates = false;
 	//the template is a regex now, so the literal braces need escaping, and the sub-millisecond digits and Z can be matched
-	s.DefaultTemplate = R"(\{"Id":"<POINT:Id>","Val":<PAYLOAD>,"TS":"<DATETIME>[0-9]{3}Z"\})";
+	s.Codecs["value"] = Tmpl(R"(\{"Id":"<POINT:Id>","Val":<PAYLOAD>,"TS":"<DT>[0-9]{3}Z"\})", datetime_field);
+	s.DefaultPayloadCodec = "value";
 	auto ptm = ParsePTM(R"({"Analog": [{"Index": 0, "Source": "ES00000001", "Id": "ES00000001.BatterySetPoint"}]})");
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Reverse);
+	TestEngine engine(s, ptm, TranslationEngine::Direction::Reverse);
 
 	std::string msg = R"({"Id":"ES00000001.BatterySetPoint","Val":100,"TS":"2026-11-11T06:24:08.563000Z"})";
-	auto event = engine->Deserialise("c", nullptr, 0, Bytes(msg), msg.size());
+	auto event = engine.Deserialise("c", RawBytes(msg), 0, RawBytes(msg), msg.size());
 	REQUIRE(event);
 	CHECK(event->GetIndex() == 0);
 	CHECK(event->GetPayload<EventType::Analog>() == 100.0);
 	CHECK(event->GetTimestamp() == 1794378248563ULL);
 }
 
-TEST_CASE(SUITE("CBOR - event type, index and ids after the payload"))
-{
-	TranslationConfig config;
-	auto ser = std::make_shared<const CBORSerialiser>(R"(["PAYLOAD","EVENTTYPE_RAW","INDEX","SOURCEPORT","TIMESTAMP","QUALITY_RAW"])", config);
-	CBORDeserialiser des(ser, config);
-
-	//scalar payload
-	auto event = MakeAnalog(5, 1.25, "src");
-	auto bytes = ser->Serialise(event, "", {});
-	CheckSameEvent(des.Deserialise(bytes.data(), bytes.size(), KeyContext()), event);
-
-	//array payloads: nested structures have to be skipped, then parsed
-	auto crob_event = std::make_shared<EventInfo>(EventType::ControlRelayOutputBlock, 9, "src", QualityFlags::ONLINE, 1700000000123);
-	ControlRelayOutputBlock crob;
-	crob.functionCode = ControlCode::LATCH_ON;
-	crob.count = 2;
-	crob.onTimeMS = 300;
-	crob.offTimeMS = 400;
-	crob.status = CommandStatus::SUCCESS;
-	crob_event->SetPayload<EventType::ControlRelayOutputBlock>(std::move(crob));
-	bytes = ser->Serialise(crob_event, "", {});
-	auto got = des.Deserialise(bytes.data(), bytes.size(), KeyContext());
-	REQUIRE(got);
-	CHECK(got->GetEventType() == EventType::ControlRelayOutputBlock);
-	CHECK(got->GetIndex() == 9);
-	CHECK(got->GetPayload<EventType::ControlRelayOutputBlock>().onTimeMS == 300);
-	CHECK(got->GetPayload<EventType::ControlRelayOutputBlock>().offTimeMS == 400);
-
-	//truncated
-	CHECK(des.Deserialise(bytes.data(), bytes.size()/2, KeyContext()) == nullptr);
-
-	//no type anywhere
-	auto ser2 = std::make_shared<const CBORSerialiser>(R"(["PAYLOAD","INDEX"])", config);
-	CBORDeserialiser des2(ser2, config);
-	bytes = ser2->Serialise(event, "", {});
-	CHECK(des2.Deserialise(bytes.data(), bytes.size(), KeyContext()) == nullptr);
-
-	//...unless the key says
-	KeyContext ctx;
-	ctx.Hint = PointIdentity{EventType::Analog, 5, std::nullopt};
-	got = des2.Deserialise(bytes.data(), bytes.size(), ctx);
-	REQUIRE(got);
-	CHECK(got->GetPayload<EventType::Analog>() == 1.25);
-}
-
-TEST_CASE(SUITE("Engine - CBOR with the <POINT:> id after the payload"))
+TEST_CASE(SUITE("Engine - FeedBatch and completion"))
 {
 	TranslationSettings s;
-	s.DefaultChannel = "c";
-	s.TranslationMethod = EventTranslationMethod::CBOR;
-	s.DefaultCBORStructure = R"({"Val":"PAYLOAD","Id":"POINT:Id"})";
-	auto ptm = ParsePTM(R"({"Analog": [{"Index": 3, "Id": "p3"}, {"Index": 4, "Id": "p4"}]})");
-	auto engine = TranslationEngine::Create(s, ptm, TranslationEngine::Direction::Both);
-	auto out = engine->Serialise(MakeAnalog(4, 6.25), "");
-	auto event = engine->Deserialise("c", nullptr, 0, out.Value.data(), out.Value.size());
-	REQUIRE(event);
-	CHECK(event->GetIndex() == 4);
-	CHECK(event->GetPayload<EventType::Analog>() == 6.25);
+	s.Codecs["batch"] = ParseJSON(R"({"Type": "JSON", "Envelope": {"n": "<ITEMCOUNT>", "p": "<ITEMS>"}, "Item": {"i": "<INDEX>"}})");
+	s.DefaultPayloadCodec = "batch";
+	TestEngine engine(s, {}, TranslationEngine::Direction::Forward);
+
+	bool done_ok = false;
+	engine.Engine->FeedBatch({MakeAnalog(1, 1), MakeAnalog(2, 2), MakeAnalog(3, 3)}, "", {}, "", nullptr, [&](bool ok){ done_ok = ok; });
+	engine.Drain();
+	REQUIRE(engine.Messages.size() == 1);
+	CHECK(Str(engine.Messages[0].Value) == R"({"n":3,"p":[{"i":1},{"i":2},{"i":3}]})");
+	CHECK(done_ok);
+
+	//a single event is a batch of one
+	engine.Messages.clear();
+	bool single_ok = false;
+	engine.Engine->Feed(MakeAnalog(7, 1), "", {}, "", nullptr, [&](bool ok){ single_ok = ok; });
+	engine.Drain();
+	REQUIRE(engine.Messages.size() == 1);
+	CHECK(Str(engine.Messages[0].Value) == R"({"n":1,"p":[{"i":7}]})");
+	CHECK(single_ok);
+
+	//the cookie comes back with the message
+	engine.Messages.clear();
+	auto cookie = std::make_shared<int>(5);
+	engine.Engine->Feed(MakeAnalog(7, 1), "", {}, "", cookie);
+	engine.Drain();
+	REQUIRE(engine.Messages.size() == 1);
+	CHECK(engine.Messages[0].Cookie == cookie);
+}
+
+TEST_CASE(SUITE("Engine - errors"))
+{
+	TranslationSettings s;
+	s.Codecs["strict"] = ParseJSON(R"({"Type": "JSON", "Item": {"s": {"$Field": "<POINT:Site>", "$IfAbsent": "Error"}}})");
+	s.DefaultPayloadCodec = "strict";
+	TestEngine engine(s, {}, TranslationEngine::Direction::Forward);
+
+	bool ok = true;
+	engine.Engine->Feed(MakeAnalog(1, 1), "Snd", {}, "", nullptr, [&](bool o){ ok = o; });
+	engine.Drain();
+	CHECK_FALSE(ok);
+	REQUIRE(engine.Errors.size() == 1);
+	//the error says which event
+	CHECK(engine.Errors[0].find("Analog(1)") != std::string::npos);
+	CHECK(engine.Errors[0].find("Snd") != std::string::npos);
+	CHECK(engine.Messages.empty());
+}
+
+TEST_CASE(SUITE("An engine built both ways keeps the variants of its points' codecs"))
+{
+	TranslationSettings s;
+	ParseTranslationSettings(ParseJSON(R"({"KeyClashDetection": "DYNAMIC", "Codecs": {"v": {"Type": "Template", "Template": "<INDEX>", "Variants": {"short": {"Template": "<INDEX>"}}}},
+		"DefaultPayloadCodec": "v"})"), s);
+	TestEngine engine(s, ParsePTM(R"({"Analog": [{"Index": 1}]})"), TranslationEngine::Direction::Both);
+	//(the reverse build used to wipe the payload codecs of the mapped points)
+	CHECK(engine.Engine->PayloadVariants({"", 1, EventType::Analog}) == std::set<std::string>{"short"});
+}
+
+TEST_CASE(SUITE("Feeding an event to an engine that only reads is an error"))
+{
+	TranslationSettings s;
+	ParseTranslationSettings(ParseJSON(R"({"KeyClashDetection": "DYNAMIC"})"), s);
+	TestEngine engine(s, {}, TranslationEngine::Direction::Reverse);
+	CHECK_THROWS(engine.Serialise(MakeAnalog(1, 1.0), ""));
+	REQUIRE(engine.Errors.size() == 1);
+	CHECK(engine.Errors[0].find("read messages only") != std::string::npos);
+}
+
+TEST_CASE(SUITE("A Range with an Increment of 0 is skipped, and one that ends at the last index stops"))
+{
+	auto ptm = ParsePTM(R"({"Analog": [{"Range": {"Start": 1, "Stop": 3, "Increment": 0}}, {"Range": {"Start": 2, "Stop": 7, "Increment": 2}}]})");
+	CHECK(ptm.size() == 3);
+	CHECK(ptm.count({"", 2, EventType::Analog}) == 1);
+	CHECK(ptm.count({"", 6, EventType::Analog}) == 1);
+	CHECK(ptm.count({"", 1, EventType::Analog}) == 0);
+	const auto last = std::to_string(std::numeric_limits<uint32_t>::max());
+	CHECK(ParsePTM(R"({"Analog": [{"Range": {"Start": )" + last + R"(, "Stop": )" + last + R"(}}]})").size() == 1);
+}
+
+TEST_CASE(SUITE("<ITEMS> and <ITEMCOUNT> can only be in an envelope"))
+{
+	CHECK_THROWS_WITH(SerialiserHarness(R"({"Type": "JSON", "Item": {"x": ["<ITEMS>", 1]}})"), Catch::Contains("only be in an Envelope"));
+	CHECK_THROWS(SerialiserHarness(R"({"Type": "JSON", "Item": {"n": "<ITEMCOUNT>"}})"));
+	CHECK_NOTHROW(SerialiserHarness(R"({"Type": "JSON", "Envelope": {"n": "<ITEMCOUNT>", "x": "<ITEMS>"}, "Item": {"i": "<INDEX>"}})"));
+}
+
+TEST_CASE(SUITE("The default point identities are one list for each layout, and leave out fields that only switch"))
+{
+	using Lists = std::vector<std::vector<std::string>>;
+	DeserialiserHarness json(R"({"Type": "JSON", "Item": {"a": "<POINT:Alias>"},
+		"Variants": {"birth": {"Item": {"n": "<POINT:Name>", "a": "<POINT:Alias>", "u": {"$Switch": "<POINT:Unit>", "$Cases": {"x": 1}}}}}})");
+	CHECK(json.Des->PointIdentities() == Lists{
+		{"Alias"}, {"Alias", "Name"}
+	});
+	DeserialiserHarness tmpl(R"({"Type": "Template", "Template": "<POINT:Alias>=<VALUE>", "Variants": {"birth": {"Template": "<POINT:Name>/<POINT:Alias>=<VALUE>"}}})");
+	CHECK(tmpl.Des->PointIdentities() == Lists{
+		{"Alias"}, {"Name", "Alias"}
+	});
+}
+
+TEST_CASE(SUITE("PublishSequenceGuarantee: the messages are in the order of the events, unless it's false"))
+{
+	constexpr size_t N = 2000;
+	for(const bool guarantee : {true, false})
+	{
+		INFO("PublishSequenceGuarantee " << guarantee);
+		TranslationConfig config;
+		config.PublishSequenceGuarantee = guarantee;
+		SerialiserHarness h(R"({"Type": "Template", "Template": "<INDEX>"})", config);
+		for(size_t i = 0; i < N; ++i)
+			h.Ser->Feed(h.Context(MakeAnalog(i, 1.0)));
+		DoneWaiter waiter;
+		h.Ser->Drain(waiter.Callback());
+		waiter.Wait();
+
+		std::scoped_lock lck(h.Mutex);
+		REQUIRE(h.Out.size() == N);
+		std::set<std::string> distinct;
+		size_t in_order = 0;
+		for(size_t i = 0; i < N; ++i)
+		{
+			const auto text = std::string(h.Out[i].Payload.begin(), h.Out[i].Payload.end());
+			distinct.insert(text);
+			in_order += text == std::to_string(i);
+		}
+		//none lost, none twice
+		CHECK(distinct.size() == N);
+		if(guarantee)
+			CHECK(in_order == N);
+	}
+}
+
+TEST_CASE(SUITE("A cookie comes back with its message or its events, and Drain waits for everything that was fed"))
+{
+	auto s = MakeSettings(R"({"KeyClashDetection": "DYNAMIC", "DefaultPayloadCodec": {"Type": "Template", "Template": "<EVENTTYPE>,<INDEX>,<PAYLOAD>"}})");
+	TestEngine engine(s, ParsePTM(R"({"Analog": [{"Index": 1}]})"), TranslationEngine::Direction::Both);
+	auto cookie = std::make_shared<int>(42);
+
+	DoneWaiter fed;
+	engine.Engine->Feed(MakeAnalog(1, 2.5), "", {}, "", cookie, fed.Callback());
+	CHECK(fed.Wait());
+	std::vector<TranslationEngine::Message> messages;
+	{
+		std::scoped_lock lck(engine.Mutex);
+		messages = engine.Messages;
+	}
+	REQUIRE(messages.size() == 1);
+	CHECK(messages[0].Cookie == cookie);
+
+	//and the same for the events of a message
+	DoneWaiter read;
+	CHECK(engine.Engine->FeedPayload(messages[0].Channel, messages[0].Key.data(), messages[0].Key.size(), messages[0].Value.data(), messages[0].Value.size(), "", cookie, read.Callback()));
+	CHECK(read.Wait());
+	{
+		std::scoped_lock lck(engine.Mutex);
+		REQUIRE(engine.Events.size() == 1);
+		CHECK(engine.Events[0].Cookie == cookie);
+		CHECK(engine.Events[0].Items.size() == 1);
+	}
+
+	//Drain: when it's done, the outputs of everything that was fed before are made
+	constexpr size_t N = 500;
+	{
+		std::scoped_lock lck(engine.Mutex);
+		engine.Messages.clear();
+	}
+	for(size_t i = 0; i < N; ++i)
+		engine.Engine->Feed(MakeAnalog(1, static_cast<double>(i)), "");
+	engine.Drain();
+	std::scoped_lock lck(engine.Mutex);
+	CHECK(engine.Messages.size() == N);
 }

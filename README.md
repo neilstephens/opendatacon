@@ -243,7 +243,7 @@ Ports are the interface between opendatacon and the outside world. A Port transl
 *   MD3 Master and Outstation ports
 *   File transfer port
 *   Python port - **DEPRECATED**. Still supported for legacy applications, but receives only critical fixes and may be removed in a future release. Use the Lua port (below) for new work
-*   Kafka producer and consumer ports
+*   Kafka producer and consumer ports; see [Event translation configuration](Code/Libs/ODC/TranslationConfig.md)
 *   GoModbus client and server ports (via C API)
 *   ICCP client and server ports (IEC 60870-6 TASE.2); see [ICCPPort documentation](Code/Ports/ICCPPort/README.md)
 *   Lua port
@@ -976,7 +976,7 @@ A port config that reuses it:
 { "Inherits": ["shared-datetime.json"] }
 ```
 
-Per-port options are used for `GetCurrentState()` timestamps in DNP3, JSON, ICCP and SimPort, and GoModbusServer state snapshots; FileTransfer filename and persisted file-modification timestamps; and Kafka translation timestamps. If a port config also defines `DateTimeOptions`, that port's object takes precedence over the inherited object. Existing translation `DateTimeFormat`/`DateTimeIsUTC` and FileTransfer `Filename.Date.Format` behavior remains available when no applicable `DateTimeOptions` is configured. If no options are configured, legacy behavior is unchanged. There is no dataconcentrator-wide datetime default.
+Per-port options are used for `GetCurrentState()` timestamps in DNP3, JSON, ICCP and SimPort, and GoModbusServer state snapshots; FileTransfer filename and persisted file-modification timestamps; and Kafka translation timestamps. If a port config also defines `DateTimeOptions`, that port's object takes precedence over the inherited object. FileTransfer `Filename.Date.Format` behavior remains available when no applicable `DateTimeOptions` is configured. Translation (Kafka) timestamps are RFC 3339 in UTC unless `DateTimeOptions` says otherwise. For everything else, if no options are configured, legacy behavior is unchanged. There is no dataconcentrator-wide datetime default.
 
 Log timestamps are configured separately with each sink's `UTC`/`LOCAL` selector (`LogUTC` and `ConsoleUTC` for the built-in file and console sinks); defaults remain host-local time. Log `Format` remains a spdlog pattern, not a `DateTimeOptions.Format` pattern.
 

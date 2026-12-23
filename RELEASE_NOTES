@@ -5,6 +5,12 @@
   * DNP3MasterPort: optional command batching:
     * Bursts of controls are sent as a single direct operate request
     * Saves round trips on high latency links (e.g. loading a schedule over cellular)
+  * Event translation ((de)serialisation) redesigned:
+    * **Breaking:** version <= 1.12.0 KafkaPort configs need updating.
+      * See the TLDR at the top of `Code/Libs/ODC/TranslationConfig.md`
+    * Named codecs w/ types: `Template`, `JSON`, `CBOR`, `Protobuf`, `Lua` and `Literal`
+    * Envelopes (batches), items and variants in a layout
+    * Conversions per field (`DateTime`, `Map`, `Scale`, ...); plugins and Lua scripts can add more
   * **Breaking:** the `Plugins` list loads more than UIs:
     * User interfaces,
     * Translation, and
