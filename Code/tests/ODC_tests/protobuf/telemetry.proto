@@ -1,0 +1,60 @@
+// opendatacon
+//
+//	Copyright (c) 2014:
+//
+//		DCrip3fJguWgVCLrZFfA7sIGgvx1Ou3fHfCxnrz4svAi
+//		yxeOtDhDCXf1Z4ApgXvX5ahqQmzRfJ2DoX8S05SqHA==
+//
+//	Licensed under the Apache License, Version 2.0 (the "License");
+//	you may not use this file except in compliance with the License.
+//	You may obtain a copy of the License at
+//
+//		http://www.apache.org/licenses/LICENSE-2.0
+//
+//	Unless required by applicable law or agreed to in writing, software
+//	distributed under the License is distributed on an "AS IS" BASIS,
+//	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//	See the License for the specific language governing permissions and
+//	limitations under the License.
+// telemetry.proto
+//
+//  Author: Neil Stephens
+
+syntax = "proto3";
+
+package acme.telemetry.v1;
+
+import "google/protobuf/timestamp.proto";
+
+enum Mode {
+	MODE_UNKNOWN = 0;
+	AUTO = 1;
+	MANUAL = 2;
+}
+
+message Point {
+	string site = 1;
+	string name = 2;
+}
+
+message Reading {
+	Point point = 1;
+	google.protobuf.Timestamp time = 2;
+	uint32 quality = 3;
+	optional uint64 seq = 4;
+	oneof value {
+		double analog_value = 5;
+		bool binary_value = 6;
+		string text_value = 8;
+	}
+	repeated string tags = 7;
+	sint32 delta = 9;
+	Mode mode = 10;
+	bytes raw = 11;
+	int32 count = 12;
+}
+
+message Batch {
+	uint64 batch_id = 1;
+	repeated Reading readings = 2;
+}

@@ -1,0 +1,72 @@
+// opendatacon
+//
+//
+//	Copyright (c) 2014:
+//
+//		DCrip3fJguWgVCLrZFfA7sIGgvx1Ou3fHfCxnrz4svAi
+//		yxeOtDhDCXf1Z4ApgXvX5ahqQmzRfJ2DoX8S05SqHA==
+//
+//	Licensed under the Apache License, Version 2.0 (the "License");
+//	you may not use this file except in compliance with the License.
+//	You may obtain a copy of the License at
+//
+//		http://www.apache.org/licenses/LICENSE-2.0
+//
+//	Unless required by applicable law or agreed to in writing, software
+//	distributed under the License is distributed on an "AS IS" BASIS,
+//	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//	See the License for the specific language governing permissions and
+//	limitations under the License.
+// kitchen.proto
+//
+//  Author: Neil Stephens
+
+syntax = "proto3";
+
+package lpb.test;
+
+enum Colour {
+	COLOUR_NONE = 0;
+	RED = 1;
+	GREEN = 2;
+}
+
+message Inner {
+	string label = 1;
+	sint64 offset = 2;
+}
+
+// one of everything the codec has to handle
+message Kitchen {
+	double d = 1;
+	float f = 2;
+	int32 i32 = 3;
+	int64 i64 = 4;
+	uint32 u32 = 5;
+	uint64 u64 = 6;
+	sint32 s32 = 7;
+	sint64 s64 = 8;
+	fixed32 fx32 = 9;
+	fixed64 fx64 = 10;
+	sfixed32 sfx32 = 11;
+	sfixed64 sfx64 = 12;
+	bool flag = 13;
+	string text = 14;
+	bytes blob = 15;
+	Colour colour = 16;
+	Inner inner = 17;
+	repeated int32 packed_ints = 18;
+	repeated double packed_doubles = 19;
+	repeated bool packed_flags = 20;
+	repeated int32 unpacked_ints = 21 [packed = false];
+	repeated Inner inners = 22;
+	repeated string names = 23;
+	repeated Colour colours = 24;
+	map<string, int32> counts = 25;
+	oneof choice {
+		uint32 pick_u32 = 26;
+		string pick_text = 27;
+		Inner pick_inner = 28;
+	}
+	optional int32 opt = 29;
+}

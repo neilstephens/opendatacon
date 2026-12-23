@@ -9,6 +9,8 @@
     * **Breaking:** version <= 1.12.0 KafkaPort configs need updating.
       * See the TLDR at the top of `Code/Libs/ODC/TranslationConfig.md`
     * Named codecs w/ types: `Template`, `JSON`, `CBOR`, `Protobuf`, `Lua` and `Literal`
+      * Protobuf from descriptor sets made by `protoc`, with no code generation
+      * Built-in codecs, including Sparkplug B
     * Envelopes (batches), items and variants in a layout
     * Conversions per field (`DateTime`, `Map`, `Scale`, ...); plugins and Lua scripts can add more
   * **Breaking:** the `Plugins` list loads more than UIs:
