@@ -28,6 +28,23 @@
 
 #define SUITE(name) "DNP3PortEndToEndTestSuite - " name
 
+//checks one snapshot of both statuses
+static void RequireLinksUp(const std::shared_ptr<DataPort>& master, const std::shared_ptr<DataPort>& outstation)
+{
+	const std::string up = "Port enabled - link up (unreset)";
+	std::string master_status, outstation_status;
+	for(unsigned int count = 0; count < 20000; count++)
+	{
+		master_status = master->GetStatus()["Result"].asString();
+		outstation_status = outstation->GetStatus()["Result"].asString();
+		if(master_status == up && outstation_status == up)
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	REQUIRE(master_status == up);
+	REQUIRE(outstation_status == up);
+}
+
 TEST_CASE(SUITE("TCP link"))
 {
 	TestSetup();
@@ -67,19 +84,10 @@ TEST_CASE(SUITE("TCP link"))
 		OPUT->Enable();
 		MPUT->Enable();
 
-		//TODO: write a better way to wait for GetStatus
-		unsigned int count = 0;
-		while((MPUT->GetStatus()["Result"].asString() == "Port enabled - link down" || OPUT->GetStatus()["Result"].asString() == "Port enabled - link down") && count < 20000)
-		{
-			std::this_thread::sleep_for(std::chrono::milliseconds(1));
-			count++;
-		}
-
-		REQUIRE(MPUT->GetStatus()["Result"].asString() == "Port enabled - link up (unreset)");
-		REQUIRE(OPUT->GetStatus()["Result"].asString() == "Port enabled - link up (unreset)");
+		RequireLinksUp(MPUT, OPUT);
 
 		//wait to actually recieve something
-		count = 0;
+		unsigned int count = 0;
 		while(MPUT->GetStatistics()["transport"]["numTransportRx"].asUInt() == 0 && count < 20000)
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -153,19 +161,10 @@ static void TestUDP(const bool connectionless, const uint16_t osUDPListenPort, c
 		OPUT->Enable();
 		MPUT->Enable();
 
-		//TODO: write a better way to wait for GetStatus
-		unsigned int count = 0;
-		while((MPUT->GetStatus()["Result"].asString() == "Port enabled - link down" || OPUT->GetStatus()["Result"].asString() == "Port enabled - link down") && count < 20000)
-		{
-			std::this_thread::sleep_for(std::chrono::milliseconds(1));
-			count++;
-		}
-
-		REQUIRE(MPUT->GetStatus()["Result"].asString() == "Port enabled - link up (unreset)");
-		REQUIRE(OPUT->GetStatus()["Result"].asString() == "Port enabled - link up (unreset)");
+		RequireLinksUp(MPUT, OPUT);
 
 		//wait to actually recieve something
-		count = 0;
+		unsigned int count = 0;
 		while(MPUT->GetStatistics()["transport"]["numTransportRx"].asUInt() == 0 && count < 20000)
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -267,19 +266,10 @@ TEST_CASE(SUITE("Serial link"))
 			OPUT->Enable();
 			MPUT->Enable();
 
-			//TODO: write a better way to wait for GetStatus
-			unsigned int count = 0;
-			while((MPUT->GetStatus()["Result"].asString() == "Port enabled - link down" || OPUT->GetStatus()["Result"].asString() == "Port enabled - link down") && count < 20000)
-			{
-				std::this_thread::sleep_for(std::chrono::milliseconds(1));
-				count++;
-			}
-
-			REQUIRE(MPUT->GetStatus()["Result"].asString() == "Port enabled - link up (unreset)");
-			REQUIRE(OPUT->GetStatus()["Result"].asString() == "Port enabled - link up (unreset)");
+			RequireLinksUp(MPUT, OPUT);
 
 			//wait to actually recieve something
-			count = 0;
+			unsigned int count = 0;
 			while(MPUT->GetStatistics()["transport"]["numTransportRx"].asUInt() == 0 && count < 20000)
 			{
 				std::this_thread::sleep_for(std::chrono::milliseconds(1));
