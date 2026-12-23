@@ -19,15 +19,18 @@
  */
 
 #include "LuaLogSink.h"
+#include <opendatacon/ConfigParser.h>
 #include <json/json.h>
 
-extern "C" LuaLogSink* new_LuaLogSink(const std::string& Name, const std::string& LuaFile, const Json::Value& Config)
+extern "C" spdlog::sinks::sink* new_LuaLoggingSink(const std::string& Name, const std::string& File, const Json::Value& Overrides)
 {
-	return new LuaLogSink(Name,LuaFile,Config);
+	FlatConfig conf(File,Overrides);
+	if(!conf.Config.isMember("LuaFile"))
+		throw std::runtime_error("LuaLogging needs a 'LuaFile'");
+	return new LuaLogSink(Name,conf.Config["LuaFile"].asString(),conf.Config);
 }
 
-extern "C" void delete_LuaLogSink(LuaLogSink* pLuaLogSink)
+extern "C" void delete_LuaLoggingSink(spdlog::sinks::sink* pSink)
 {
-	delete pLuaLogSink;
-	return;
+	delete pSink;
 }

@@ -33,7 +33,6 @@
 #include <opendatacon/InterfaceCollection.h>
 #include <opendatacon/Platform.h>
 #include <opendatacon/ConfigParser.h>
-#include <opendatacon/TCPstringbuf.h>
 #include <opendatacon/spdlog.h>
 #include <opendatacon/util.h>
 #include <opendatacon/IUI.h>
@@ -89,10 +88,8 @@ private:
 	std::atomic_bool shut_down;
 	static size_t reload_disable_delay_s;
 
-	//ostream for spdlog logging sink
-	std::unordered_map<std::string, TCPstringbuf> TCPbufs;
-	std::unordered_map<std::string, std::unique_ptr<std::ostream>> pTCPostreams;
-
+	std::set<std::string> TranslationPlugins; //these stay loaded
+	std::set<std::string> LogSinkPlugins;
 	std::vector<std::string> ConfigLogSinkNames;
 	std::unordered_map<std::string, spdlog::sink_ptr> LogSinks;
 	inline void ListLogSinks(Json::Value& out);

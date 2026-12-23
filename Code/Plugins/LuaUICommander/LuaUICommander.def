@@ -19,5 +19,5 @@
  ; 
 LIBRARY ConsoleUI
 EXPORTS
-	new_LuaUICommanderPlugin
-	delete_LuaUICommanderPlugin
+	new_LuaUICommanderController
+	delete_LuaUICommanderController

@@ -5,6 +5,12 @@
   * DNP3MasterPort: optional command batching:
     * Bursts of controls are sent as a single direct operate request
     * Saves round trips on high latency links (e.g. loading a schedule over cellular)
+  * **Breaking:** the `Plugins` list loads more than UIs:
+    * User interfaces,
+    * Translation, and
+    * Log sinks
+    * Now plugins: `LuaCodecs`, `LuaLogging`, `TCPLogging` and `SyslogLogging`
+      * The main config's `LuaLog`, `TCPLog` and `SyslogLog` are gone**: use a `Plugins` entry or `add_logsink`
 
 ## 1.12.0
   * New ICCPPort for IEC 60870-6 TASE.2

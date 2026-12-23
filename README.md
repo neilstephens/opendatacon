@@ -131,7 +131,7 @@ Plugin specific dependencies:
 * ModbusPort: libmodbus http://libmodbus.org/
     * available in most linux repos (try install libmodbus-dev or libmodbus-devel)
     * download and build yourself for windows - or search the net for binaries
-* LuaPort, LuaTransform, LuaLogSink, LuaUICommander
+* LuaPort, LuaTransform, LuaLogging, LuaUICommander, LuaCodecs
     * Lua! did you guess? http://www.lua.org
 
 ### CMake options
@@ -269,7 +269,25 @@ Custom Transforms can be implemented in Lua (see example configs in the repo). A
 
 ### Plugins
 
-Plugins don't form a component of the data/event processing path. They're separate modules that use the user interface API to control the other components.
+Plugins don't form a component of the data/event processing path. They're separate modules, listed in the main config's `Plugins`, with a `Name`, a `Type` and a `ConfFilename` (and optionally a `Library` and `ConfOverrides`), like the other components. The library is `lib<Type>`, unless `Library` is given. What it is depends on what it exports for its `Type`. A library can be more than one of these:
+
+| Kind | Entry points (C++) | What it does |
+|---|---|---|
+| User interface (ConsoleUI, WebUI, LuaUICommander) | `new_<Type>Controller`, `delete_<Type>Controller` | Uses the user interface API to control the other components. |
+| Translation | `init_<Type>Translation` | Adds codec types and conversions for event translation (`LuaCodecs` has the Lua codec). They're loaded before any port is built, and stay loaded. See [translation plugins](Code/Libs/ODC/TranslationConfig.md#translation-plugins). |
+| Log sink | `new_<Type>Sink`, `delete_<Type>Sink` | Adds a log sink (`LuaLogging`, `TCPLogging`, `SyslogLogging`). The `ConfOverrides` (or the file) have the sink's own settings, and `LogLevel` (default `"info"`), `Format` and `UTC`. Like a sink from `add_logsink`, it starts after start-up, so it doesn't get the first messages. |
+
+Plugins are C++ only: a C library can be a port or a connector's transform (see the [C API](#c-api-odc_c_apih)), but not a plugin.
+
+Settings of the log sink plugins:
+
+| Type | Settings |
+|---|---|
+| `LuaLogging` | `LuaFile` (a script with a `LogSink(time, logger, level, message)` function), `NetEnabled` |
+| `TCPLogging` | `IP`, `Port`, `TCPClientServer` (`CLIENT` or `SERVER`) |
+| `SyslogLogging` | `Host`; `Port` (514), `LocalHost` ("-"), `AppName` ("opendatacon"), `MsgCategory` ("-") |
+
+The same sinks can be added at run time with `add_logsink <name> <level> LUA|TCP|SYSLOG ...`. The `LuaLog`, `TCPLog` and `SyslogLog` members of the main config don't exist any more: they're reported as errors and ignored.
 
 ### Extensibility
 

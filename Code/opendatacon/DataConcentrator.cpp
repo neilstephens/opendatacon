@@ -27,18 +27,15 @@
 #include "DataConcentrator.h"
 #include "NullPort.h"
 #include "CAPI/C_Port.h"
-#include "CAPI/C_UI.h"
 #include "CAPI/C_Transform.h"
 #include <opendatacon/IOTypesJSON.h>
 #include <opendatacon/asio.h>
-#include <opendatacon/asio_syslog_spdlog_sink.h>
 #include <opendatacon/filter_spdlog_sink.h>
 #include <opendatacon/spdlog.h>
 #include <opendatacon/util.h>
 #include <opendatacon/version.h>
 #include <spdlog/async.h>
 #include <spdlog/pattern_formatter.h>
-#include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/fmt/ostr.h>
@@ -49,8 +46,6 @@ size_t DataConcentrator::reload_disable_delay_s = 5;
 
 using filter_file_sink = odc::filter_spdlog_sink_mt<spdlog::sinks::rotating_file_sink_mt>;
 using filter_console_sink = odc::filter_spdlog_sink_mt<spdlog::sinks::stdout_color_sink_mt>;
-using filter_syslog_sink = odc::filter_spdlog_sink_mt<odc::asio_syslog_spdlog_sink_mt>;
-using filter_tcp_sink = odc::filter_spdlog_sink_mt<spdlog::sinks::ostream_sink_mt>;
 
 // Apply an spdlog pattern formatter to a sink. No-op when fmt is empty (preserves spdlog default).
 inline std::pair<bool,std::string> ApplySinkFormat(const spdlog::sink_ptr& sink, const std::string& fmt, const bool use_utc = false)
@@ -217,9 +212,6 @@ void DataConcentrator::PrepInterface(std::shared_ptr<IUI> interface)
 			for(const auto& port : DataPorts)
 				if(auto cPort = dynamic_cast<odc::C_Port*>(port.second.get()))
 					cPort->AddModuleVersion(modules);
-			for(const auto& ui : Interfaces)
-				if(auto cUI = dynamic_cast<odc::C_UI*>(ui.second.get()))
-					cUI->AddModuleVersion(modules);
 			for(const auto& connector : DataConnectors)
 				for(const auto& sender : connector.second->SenderTransforms)
 					for(const auto& transform : sender.second)
@@ -505,23 +497,34 @@ Json::Value DataConcentrator::ListLogFilters()
 	return result;
 }
 
-inline std::shared_ptr<spdlog::sinks::sink> MakeLuaLogSink(const std::string& Name, const std::string& LuaFile, const Json::Value& Config)
+//A loaded module reference, released with the last copy
+using ModuleRef = std::shared_ptr<void>;
+static ModuleRef HoldModule(module_ptr lib)
 {
-	std::string libfilename(GetLibFileName("LuaLogSink"));
-	auto LuaLogLib = LoadModule(libfilename);
-	if(!LuaLogLib)
-		throw std::runtime_error("Failed to load Lua library.");
+	return ModuleRef(lib, [](void* m) { UnLoadModule(static_cast<module_ptr>(m)); });
+}
 
-	auto new_lua_sink = reinterpret_cast<spdlog::sinks::sink*(*)(const std::string& Name, const std::string& LuaFile, const Json::Value& Config)>(LoadSymbol(LuaLogLib, "new_LuaLogSink"));
-	auto del_lua_sink = reinterpret_cast<void (*)(spdlog::sinks::sink* pLuaLogSink)>(LoadSymbol(LuaLogLib, "delete_LuaLogSink"));
+//A log sink from a module exporting new_<Type>Sink() and delete_<Type>Sink() (null if absent). The sink holds the module
+static std::shared_ptr<spdlog::sinks::sink> MakeLogSink(const ModuleRef& lib, const std::string& type, const std::string& name, const std::string& file, const Json::Value& overrides)
+{
+	auto handle = static_cast<module_ptr>(lib.get());
+	auto make = reinterpret_cast<spdlog::sinks::sink*(*)(const std::string&, const std::string&, const Json::Value&)>(LoadSymbol(handle, "new_"+type+"Sink"));
+	auto destroy = reinterpret_cast<void (*)(spdlog::sinks::sink*)>(LoadSymbol(handle, "delete_"+type+"Sink"));
+	if(!make || !destroy)
+		return nullptr;
+	return std::shared_ptr<spdlog::sinks::sink>(make(name, file, overrides), [destroy, lib](spdlog::sinks::sink* p) { destroy(p); });
+}
 
-	auto cleanup = [=](spdlog::sinks::sink* pLuaSink)
-			   {
-				   del_lua_sink(pLuaSink);
-				   UnLoadModule(LuaLogLib);
-			   };
-
-	return std::shared_ptr<spdlog::sinks::sink>(new_lua_sink(Name, LuaFile, Config),[=](spdlog::sinks::sink* pLuaLogSink){cleanup(pLuaLogSink);});
+//Sink modules are named for the sink type (add_logsink's TCP, SYSLOG and LUA)
+static std::shared_ptr<spdlog::sinks::sink> LoadLogSink(const std::string& module, const std::string& name, const Json::Value& overrides)
+{
+	auto lib = LoadModule(GetLibFileName(module));
+	if(!lib)
+		throw std::runtime_error("Failed to load '" + GetLibFileName(module) + "': " + LastSystemError());
+	auto sink = MakeLogSink(HoldModule(lib), module, name, "", overrides);
+	if(!sink)
+		throw std::runtime_error("'" + GetLibFileName(module) + "' isn't a log sink");
+	return sink;
 }
 
 Json::Value DataConcentrator::AddLogSink(std::stringstream& ss, bool doReload)
@@ -536,6 +539,30 @@ Json::Value DataConcentrator::AddLogSink(std::stringstream& ss, bool doReload)
 		{
 			std::stringstream level_params;
 			level_params << sinkname << " " << sinklevel;
+
+			//the module makes the sink from the command's config; an optional format follows
+			auto add_sink = [&](const std::string& module, const Json::Value& conf, bool has_format) -> Json::Value
+					    {
+						    try
+						    {
+							    auto sink = LoadLogSink(module, sinkname, conf);
+							    sink->set_level(spdlog::level::off);
+							    std::string fmt;
+							    if(has_format && extract_delimited_string("\"'`/",ss,fmt))
+							    {
+								    bool use_utc = extract_UTC_LOCAL(ss);
+								    auto [success,err_str] = ApplySinkFormat(sink, fmt, use_utc);
+								    if(!success)
+									    return IUIResponder::GenerateResult(err_str);
+							    }
+							    LogSinks[sinkname] = sink;
+						    }
+						    catch(const std::exception& e)
+						    {
+							    return IUIResponder::GenerateResult("Failed to create "+sinktype+" log sink: "+e.what());
+						    }
+						    return Json::Value::nullSingleton();
+					    };
 
 			if(sinktype == "SYSLOG")
 			{
@@ -552,20 +579,15 @@ Json::Value DataConcentrator::AddLogSink(std::stringstream& ss, bool doReload)
 							if(ss>>app)
 								ss>>category;
 
-					auto syslog_sink = std::make_shared<filter_syslog_sink>(
-						*pIOS,host,port,1,local_host,app,category);
-					syslog_sink->set_level(spdlog::level::off);
-
-					std::string fmt;
-					if(extract_delimited_string("\"'`/",ss,fmt))
-					{
-						bool use_utc = extract_UTC_LOCAL(ss);
-						auto [success,err_str] = ApplySinkFormat(syslog_sink, fmt, use_utc);
-						if(!success)
-							return IUIResponder::GenerateResult(err_str);
-					}
-
-					LogSinks[sinkname] = syslog_sink;
+					Json::Value conf;
+					conf["Host"] = host;
+					conf["Port"] = port;
+					conf["LocalHost"] = local_host;
+					conf["AppName"] = app;
+					conf["MsgCategory"] = category;
+					auto result = add_sink("SyslogLogging", conf, true);
+					if(!result.isNull())
+						return result;
 				}
 				else
 				{
@@ -579,25 +601,13 @@ Json::Value DataConcentrator::AddLogSink(std::stringstream& ss, bool doReload)
 				std::string client_server;
 				if (ss >> host && ss >> tcp_port && ss >> client_server)
 				{
-					TCPbufs[sinkname].Init(pIOS, client_server == "CLIENT" ? false : true, host, tcp_port);
-					pTCPostreams[sinkname] = std::make_unique<std::ostream>(&TCPbufs[sinkname]);
-
-					if(pTCPostreams[sinkname])
-					{
-						auto tcp = std::make_shared<filter_tcp_sink>(*pTCPostreams[sinkname], true);
-						tcp->set_level(spdlog::level::off);
-
-						std::string fmt;
-						if(extract_delimited_string("\"'`/",ss,fmt))
-						{
-							bool use_utc = extract_UTC_LOCAL(ss);
-							auto [success,err_str] = ApplySinkFormat(tcp, fmt, use_utc);
-							if(!success)
-								return IUIResponder::GenerateResult(err_str);
-						}
-
-						LogSinks[sinkname] = tcp;
-					}
+					Json::Value conf;
+					conf["IP"] = host;
+					conf["Port"] = tcp_port;
+					conf["TCPClientServer"] = client_server;
+					auto result = add_sink("TCPLogging", conf, true);
+					if(!result.isNull())
+						return result;
 				}
 				else
 				{
@@ -643,16 +653,11 @@ Json::Value DataConcentrator::AddLogSink(std::stringstream& ss, bool doReload)
 				std::string filename;
 				if(extract_delimited_string("\"'`",ss,filename))
 				{
-					try
-					{
-						auto lualog_sink = MakeLuaLogSink(sinkname, filename, Json::Value(Json::objectValue));
-						lualog_sink->set_level(spdlog::level::off);
-						LogSinks[sinkname] = lualog_sink;
-					}
-					catch(const std::exception& e)
-					{
-						return IUIResponder::GenerateResult("Failed to create Lua log sink: "+std::string(e.what()));
-					}
+					Json::Value conf;
+					conf["LuaFile"] = filename;
+					auto result = add_sink("LuaLogging", conf, false);
+					if(!result.isNull())
+						return result;
 				}
 				else
 				{
@@ -686,10 +691,12 @@ Json::Value DataConcentrator::AddLogSink(std::stringstream& ss, bool doReload)
 Json::Value DataConcentrator::DeleteLogSink(std::stringstream& ss)
 {
 	std::string sinkname;
+	spdlog::sink_ptr removed;
 	if(ss>>sinkname)
 	{
 		if(LogSinks.find(sinkname) != LogSinks.end())
 		{
+			removed = LogSinks.at(sinkname);
 			LogSinks.erase(sinkname);
 		}
 		else
@@ -705,26 +712,23 @@ Json::Value DataConcentrator::DeleteLogSink(std::stringstream& ss)
 	}
 
 	ReloadLogSinks(LogSinks,log_flush_period);
+	removed.reset(); //after the loggers reload: destruction can wait for io
 	return IUIResponder::GenerateResult("Success");
 }
 
 std::pair<spdlog::level::level_enum,spdlog::level::level_enum> DataConcentrator::ConfigureLogSinks(const Json::Value& JSONRoot)
 {
 	//delete old ones in case this is a re-load
+	std::vector<spdlog::sink_ptr> removed;
 	for(const auto& sinkname : ConfigLogSinkNames)
-		LogSinks.erase(sinkname);
+		if(auto it = LogSinks.find(sinkname); it != LogSinks.end())
+		{
+			removed.push_back(it->second);
+			LogSinks.erase(it);
+		}
 
-	//reload now to release holds on underlying objects for TCP sinks
 	ReloadLogSinks(LogSinks);
-	//now remove underlying TCP objects
-	for(const auto& sinkname : ConfigLogSinkNames)
-	{
-		auto tcp_buf_it = TCPbufs.find(sinkname);
-		if(tcp_buf_it != TCPbufs.end())
-			tcp_buf_it->second.DeInit();
-		pTCPostreams.erase(sinkname);
-		TCPbufs.erase(sinkname);
-	}
+	removed.clear();
 	ConfigLogSinkNames.clear();
 
 	//setup log sinks
@@ -785,127 +789,16 @@ std::pair<spdlog::level::level_enum,spdlog::level::level_enum> DataConcentrator:
 			temp_logger->error(err);
 	}
 
-	//TODO: document these config options
-	if(JSONRoot.isMember("SyslogLog"))
-	{
-		const std::vector<spdlog::sink_ptr> sink_vec = GetAllSinks(LogSinks);
-		auto temp_logger = std::make_shared<spdlog::logger>("init", begin(sink_vec), end(sink_vec));
-
-		auto SyslogJSON = JSONRoot["SyslogLog"];
-		if(!SyslogJSON.isMember("Host"))
-		{
-			temp_logger->error("Invalid SyslogLog config: need at least 'Host': \n'{}\n' : ignoring", SyslogJSON.toStyledString());
-		}
-		else
-		{
-			auto host = SyslogJSON["Host"].asString();
-			auto port = SyslogJSON.isMember("Port") ? SyslogJSON["Port"].asString() : "514";
-			auto local_host = SyslogJSON.isMember("LocalHost") ? SyslogJSON["LocalHost"].asString() : "-";
-			auto app = SyslogJSON.isMember("AppName") ? SyslogJSON["AppName"].asString() : "opendatacon";
-			auto category = SyslogJSON.isMember("MsgCategory") ? SyslogJSON["MsgCategory"].asString() : "-";
-			auto syslog_level_name = SyslogJSON.isMember("LogLevel") ? SyslogJSON["LogLevel"].asString() : "";
-			auto syslog_format = SyslogJSON.isMember("Format") ? SyslogJSON["Format"].asString() : "";
-			auto syslog_utc = SyslogJSON.isMember("UTC") ? SyslogJSON["UTC"].asBool() : false;
-
-			auto syslog_level = spdlog::level::from_str(syslog_level_name);
-			//check for no match and set defaults
-			if(syslog_level == spdlog::level::off && syslog_level_name != "off")
-				syslog_level = log_level;
-
-			auto syslog_sink = std::make_shared<filter_syslog_sink>(
-				*pIOS,host,port,1,local_host,app,category);
-			syslog_sink->set_level(syslog_level);
-			auto [success,err_str] = ApplySinkFormat(syslog_sink, syslog_format, syslog_utc);
-			if(!success)
-				temp_logger->error("SyslogLog Format: {}",err_str);
-			LogSinks["syslog"] = syslog_sink;
-			ConfigLogSinkNames.push_back("syslog");
-		}
-	}
-
-	//TODO: document these config options
-	if(JSONRoot.isMember("LuaLog"))
-	{
-		const std::vector<spdlog::sink_ptr> sink_vec = GetAllSinks(LogSinks);
-		auto temp_logger = std::make_shared<spdlog::logger>("init", begin(sink_vec), end(sink_vec));
-
-		if(!JSONRoot["LuaLog"].isMember("LuaFile"))
-		{
-			temp_logger->error("LuaLog needs a 'LuaFile' field. Ignoring: ", JSONRoot["LuaLog"].toStyledString());
-		}
-		else
-		{
-			auto lualog_level_name = JSONRoot["LuaLog"].isMember("LogLevel") ? JSONRoot["LuaLog"]["LogLevel"].asString() : "";
-
-			auto lualog_level = spdlog::level::from_str(lualog_level_name);
-			//check for no match and set defaults
-			if(lualog_level == spdlog::level::off && lualog_level_name != "off")
-				lualog_level = log_level;
-
-			try
-			{
-				auto lualog_sink = MakeLuaLogSink("lualog", JSONRoot["LuaLog"]["LuaFile"].asString(), JSONRoot["LuaLog"]);
-				lualog_sink->set_level(lualog_level);
-				LogSinks["lualog"] = lualog_sink;
-				ConfigLogSinkNames.push_back("lualog");
-			}
-			catch(const std::exception& e)
-			{
-				temp_logger->error("{}",e.what());
-			}
-		}
-	}
-
-	//TODO: document these config options
-	std::string tcp_level_name = "";
-	std::string tcp_format = "";
-	bool tcp_utc = false;
-	if(JSONRoot.isMember("TCPLog"))
-	{
-		const std::vector<spdlog::sink_ptr> sink_vec = GetAllSinks(LogSinks);
-		auto temp_logger = std::make_shared<spdlog::logger>("init", begin(sink_vec), end(sink_vec));
-
-		auto TCPLogJSON = JSONRoot["TCPLog"];
-		if(!TCPLogJSON.isMember("IP") || !TCPLogJSON.isMember("Port") || !TCPLogJSON.isMember("TCPClientServer"))
-		{
-			temp_logger->error("Invalid TCPLog config: need at least IP, Port, TCPClientServer: \n'{}\n' : ignoring", TCPLogJSON.toStyledString());
-		}
-		else
-		{
-			bool isServer = true;
-
-			if(TCPLogJSON["TCPClientServer"].asString() == "CLIENT")
-				isServer = false;
-			else if(TCPLogJSON["TCPClientServer"].asString() != "SERVER")
-				temp_logger->error("Invalid TCPLog TCPClientServer setting '{}'. Choose CLIENT or SERVER. Defaulting to SERVER.", TCPLogJSON["TCPClientServer"].asString());
-
-			TCPbufs["tcp"].Init(pIOS, isServer, TCPLogJSON["IP"].asString(), TCPLogJSON["Port"].asString());
-			pTCPostreams["tcp"] = std::make_unique<std::ostream>(&TCPbufs["tcp"]);
-			tcp_level_name = TCPLogJSON.isMember("LogLevel") ? TCPLogJSON["LogLevel"].asString() : "";
-			tcp_format = TCPLogJSON.isMember("Format") ? TCPLogJSON["Format"].asString() : "";
-			tcp_utc = TCPLogJSON.isMember("UTC") ? TCPLogJSON["UTC"].asBool() : false;
-		}
-	}
-
-	if(pTCPostreams.find("tcp") != pTCPostreams.end())
-	{
-		auto tcp_level = spdlog::level::from_str(tcp_level_name);
-		//check for no match and set defaults
-		if(tcp_level == spdlog::level::off && tcp_level_name != "off")
-			tcp_level = log_level;
-
-		auto tcp = std::make_shared<filter_tcp_sink>(*pTCPostreams["tcp"], true);
-		tcp->set_level(tcp_level);
-		auto [success,err_str] = ApplySinkFormat(tcp, tcp_format, tcp_utc);
-		if(!success)
+	for(const auto& [old_name,replacement] : {std::pair{"SyslogLog","a SyslogLogging plugin or add_logsink ... SYSLOG"},
+	                                          std::pair{"LuaLog","a LuaLogging plugin or add_logsink ... LUA"},
+	                                          std::pair{"TCPLog","a TCPLogging plugin or add_logsink ... TCP"}
+	    })
+		if(JSONRoot.isMember(old_name))
 		{
 			const std::vector<spdlog::sink_ptr> sink_vec = GetAllSinks(LogSinks);
 			auto temp_logger = std::make_shared<spdlog::logger>("init", begin(sink_vec), end(sink_vec));
-			temp_logger->error("TCPLog Format: {}",err_str);
+			temp_logger->error("{} isn't supported any more: ignoring it. Use {} (see the README)", old_name, replacement);
 		}
-		LogSinks["tcp"] = tcp;
-		ConfigLogSinkNames.push_back("tcp");
-	}
 
 	if(JSONRoot.isMember("LogSinkAdditions"))
 	{
@@ -989,7 +882,7 @@ void DataConcentrator::ProcessElements(const Json::Value& JSONRoot)
 	log->critical("Console level set to {}", spdlog::level::level_string_views[levels.second]);
 	log->info("Loading configuration... ");
 
-	//Configure the user interface
+	//plugins load before ports: codec types and conversions are global and must exist when ports are built
 	if(JSONRoot.isMember("Plugins"))
 		ProcessPlugins(JSONRoot["Plugins"]);
 
@@ -1213,6 +1106,7 @@ void DataConcentrator::ProcessPlugins(const Json::Value& Plugins)
 
 	log->info("Loading Plugins... ");
 
+	bool sinks_added = false;
 	for(Json::Value::ArrayIndex n = 0; n < Plugins.size(); ++n)
 	{
 		if(!Plugins[n].isMember("Type") || !Plugins[n].isMember("Name") || !Plugins[n].isMember("ConfFilename"))
@@ -1222,23 +1116,24 @@ void DataConcentrator::ProcessPlugins(const Json::Value& Plugins)
 		}
 
 		auto PluginName = Plugins[n]["Name"].asString();
-		if(Interfaces.count(PluginName) > 0)
+		if(Interfaces.count(PluginName) > 0 || LogSinkPlugins.count(PluginName) > 0)
 		{
 			log->error("Ignoring duplicate plugin name '{}'.", PluginName);
 			continue;
 		}
+		if(TranslationPlugins.count(PluginName) > 0)
+		{
+			log->warn("Translation plugin '{}' can't be changed while running: the change takes effect when opendatacon restarts.", PluginName);
+			continue;
+		}
+
+		const auto type = Plugins[n]["Type"].asString();
+		const auto conf_file = Plugins[n]["ConfFilename"].asString();
+		const auto& overrides = Plugins[n]["ConfOverrides"];
 
 		//Looks for a specific library (for libs that implement more than one class)
-		std::string libname;
-		if(Plugins[n].isMember("Library"))
-		{
-			libname = Plugins[n]["Library"].asString();
-		}
-		//Otherwise use the naming convention lib<Type>Plugin.so to find the default lib that implements a type of plugin
-		else
-		{
-			libname = Plugins[n]["Type"].asString();
-		}
+		//Otherwise use the naming convention lib<Type>.so to find the default lib that implements a type of plugin
+		const auto libname = Plugins[n].isMember("Library") ? Plugins[n]["Library"].asString() : type;
 		std::string libfilename = GetLibFileName(libname);
 
 		//try to load the lib
@@ -1250,53 +1145,73 @@ void DataConcentrator::ProcessPlugins(const Json::Value& Plugins)
 			log->error("{} : Dynamic library '{}' load failed skipping plugin...", PluginName, libfilename);
 			continue;
 		}
+		//the library is unloaded unless a plugin kind that stays loaded holds it
+		const auto lib = HoldModule(pluginlib);
 
-		//Check for C API library
-		auto c_api_version = reinterpret_cast<const char*(*)()>(LoadSymbol(pluginlib, "odc_c_api_version"));
-		if(c_api_version != nullptr)
+		//a library can provide more than one kind of plugin
+		size_t kinds = 0;
+		try
 		{
-			log->info("{} : Detected C API (v{}) plugin library — creating C_UI wrapper", PluginName, c_api_version());
 			//Create a logger if we haven't already
-			if(!odc::spdlog_get(libname))
-				AddLogger(libname, LogSinks);
-			auto plugin_cleanup = [pluginlib](IUI* plugin) { delete plugin; UnLoadModule(pluginlib);};
-			Interfaces.emplace(PluginName, std::shared_ptr<IUI>(
-				new odc::C_UI(Plugins[n]["Type"].asString(), PluginName, Plugins[n]["ConfFilename"].asString(),
-					Plugins[n]["ConfOverrides"], pluginlib, libname),
-				plugin_cleanup));
-			continue;
+			auto make_logger = [&]
+						 {
+							 if(!odc::spdlog_get(libname))
+								 AddLogger(libname, LogSinks);
+						 };
+
+			//Our API says the library should export a creation function: IUI* new_<Type>Controller(Name, Filename, Overrides)
+			//it should return a pointer to a heap allocated instance of a descendant of IUI
+			auto new_ui = reinterpret_cast<IUI*(*)(const std::string&, const std::string&, const Json::Value&)>(LoadSymbol(pluginlib, "new_"+type+"Controller"));
+			auto delete_ui = reinterpret_cast<void (*)(IUI*)>(LoadSymbol(pluginlib, "delete_"+type+"Controller"));
+			if(new_ui && delete_ui)
+			{
+				make_logger();
+				Interfaces.emplace(PluginName, std::shared_ptr<IUI>(new_ui(PluginName, conf_file, overrides), [delete_ui, lib](IUI* plugin) { delete_ui(plugin); }));
+				kinds++;
+			}
+
+			//void init_<Type>Translation(Name, Filename, Overrides): adds codec types and conversions; stays loaded
+			auto init_translation = reinterpret_cast<void (*)(const std::string&, const std::string&, const Json::Value&)>(LoadSymbol(pluginlib, "init_"+type+"Translation"));
+			if(init_translation)
+			{
+				make_logger();
+				init_translation(PluginName, conf_file, overrides);
+				TranslationPlugins.insert(PluginName);
+				LoadModule(libfilename);
+				kinds++;
+			}
+
+			//spdlog::sinks::sink* new_<Type>Sink(Name, Filename, Overrides), and delete_<Type>Sink(sink)
+			if(auto sink = MakeLogSink(lib, type, PluginName, conf_file, overrides))
+			{
+				const FlatConfig conf(conf_file, overrides);
+				const auto level = conf.Config.isMember("LogLevel") ? conf.Config["LogLevel"].asString() : "info";
+				sink->set_level(spdlog::level::off);
+				if(conf.Config.isMember("Format"))
+				{
+					auto [success,err_str] = ApplySinkFormat(sink, conf.Config["Format"].asString(), conf.Config.isMember("UTC") && conf.Config["UTC"].asBool());
+					if(!success)
+						log->error("{} : Format: {}", PluginName, err_str);
+				}
+				LogSinks[PluginName] = sink;
+				LogSinkPlugins.insert(PluginName);
+				std::stringstream level_params;
+				level_params << PluginName << " " << level;
+				SetLogLevel(level_params);
+				sinks_added = true;
+				kinds++;
+			}
 		}
-
-		//Our API says the library should export a creation function: IUI* new_<Type>Plugin(Name, Filename, Overrides)
-		//it should return a pointer to a heap allocated instance of a descendant of IUI
-		std::string new_funcname = "new_"+Plugins[n]["Type"].asString()+"Plugin";
-		auto new_plugin_func = reinterpret_cast<IUI*(*)(const std::string&, const std::string&, const Json::Value&)>(LoadSymbol(pluginlib, new_funcname));
-
-		std::string delete_funcname = "delete_"+Plugins[n]["Type"].asString()+"Plugin";
-		auto delete_plugin_func = reinterpret_cast<void (*)(IUI*)>(LoadSymbol(pluginlib, delete_funcname));
-
-		if(new_plugin_func == nullptr)
-			log->info("{} : Failed to load symbol '{}' from library '{}' - {}", PluginName, new_funcname, libfilename, LastSystemError());
-		if(delete_plugin_func == nullptr)
-			log->info("{} : Failed to load symbol '{}' from library '{}' - {}", PluginName, delete_funcname, libfilename, LastSystemError());
-		if(new_plugin_func == nullptr || delete_plugin_func == nullptr)
+		catch(const std::exception& e)
 		{
-			log->error("{} : Failed to load plugin, skipping...", PluginName);
+			log->error("{} : Failed to load plugin: {}", PluginName, e.what());
 			continue;
 		}
-		//Create a logger if we haven't already
-		if(!odc::spdlog_get(libname))
-			AddLogger(libname, LogSinks);
-
-		auto plugin_cleanup = [=](IUI* plugin)
-					    {
-						    delete_plugin_func(plugin);
-						    UnLoadModule(pluginlib);
-					    };
-
-		//call the creation function and wrap the returned pointer to a new plugin
-		Interfaces.emplace(PluginName, std::shared_ptr<IUI>(new_plugin_func(PluginName, Plugins[n]["ConfFilename"].asString(), Plugins[n]["ConfOverrides"]), plugin_cleanup));
+		if(kinds == 0)
+			log->error("{} : Library '{}' has no entry points for a plugin of type '{}' (a UI, translation or log sink; a C library can't be a plugin), skipping...", PluginName, libfilename, type);
 	}
+	if(sinks_added)
+		ReloadLogSinks(LogSinks,log_flush_period);
 }
 
 void DataConcentrator::Build()
@@ -1514,7 +1429,31 @@ Json::Value DataConcentrator::FindChangedConfs(const std::string& collection_nam
 		const auto old_object_it = OldObjects.find(name);
 		if(old_object_it != OldObjects.end())
 		{
-			std::function<bool(const std::string&, const std::string&)>
+			auto withoutInherits = [](Json::Value conf)
+						     {
+							     if(conf.isObject())
+								     conf.removeMember("Inherits");
+							     return conf;
+						     };
+			auto inheritsOf = [](const Json::Value& conf) -> Json::Value
+						{
+							if(conf.isObject() && conf.isMember("Inherits") && conf["Inherits"].isArray())
+								return conf["Inherits"];
+							return Json::Value(Json::arrayValue);
+						};
+			std::function<bool(const std::string&, const std::string&)> fileIsDifferent;
+			//compare the Inherits by position - the number of them, and then the contents of each pair of files
+			auto inheritsAreDifferent = [&](const Json::Value& old_conf, const Json::Value& new_conf)->bool
+							    {
+								    const auto old_inherits = inheritsOf(old_conf);
+								    const auto new_inherits = inheritsOf(new_conf);
+								    if(old_inherits.size() != new_inherits.size())
+									    return true;
+								    for(Json::ArrayIndex n = 0; n < new_inherits.size(); ++n)
+									    if(fileIsDifferent(old_inherits[n].asString(),new_inherits[n].asString()))
+										    return true;
+								    return false;
+							    };
 			fileIsDifferent = [&](const std::string& old_filename, const std::string& new_filename)->bool
 						{
 							auto file_cmp_result_it = file_cmp_cache.find(old_filename+"<=>"+new_filename);
@@ -1526,27 +1465,11 @@ Json::Value DataConcentrator::FindChangedConfs(const std::string& collection_nam
 								pOld = std::make_shared<Json::Value>();
 							auto pNew = RecallOrCreate(new_filename);
 
-							if(*pOld != *pNew)
-							{
-								file_cmp_cache[old_filename+"<=>"+new_filename] = false;
-								return true;
-							}
-
-							if(pNew->isMember("Inherits") && (*pNew)["Inherits"].isArray())
-							{
-								for(Json::ArrayIndex n = 0; n < (*pNew)["Inherits"].size(); ++n)
-								{
-									const auto& filename = (*pNew)["Inherits"][n].asString();
-									if(fileIsDifferent(filename,filename))
-									{
-										file_cmp_cache[old_filename+"<=>"+new_filename] = false;
-										return true;
-									}
-								}
-							}
-
+							//provisionally the same, so a loop in both configs ends the recursion
 							file_cmp_cache[old_filename+"<=>"+new_filename] = true;
-							return false;
+							const auto different = withoutInherits(*pOld) != withoutInherits(*pNew) || inheritsAreDifferent(*pOld,*pNew);
+							file_cmp_cache[old_filename+"<=>"+new_filename] = !different;
+							return different;
 						};
 			auto isDifferent = [&]() -> bool
 						 {
@@ -1554,7 +1477,11 @@ Json::Value DataConcentrator::FindChangedConfs(const std::string& collection_nam
 								 return true;
 							 if(old_object_it->second["Library"] != new_object["Library"])
 								 return true;
-							 if(old_object_it->second["ConfOverrides"] != new_object["ConfOverrides"])
+							 const auto& old_overrides = old_object_it->second["ConfOverrides"];
+							 const auto& new_overrides = new_object["ConfOverrides"];
+							 if(withoutInherits(old_overrides) != withoutInherits(new_overrides))
+								 return true;
+							 if(inheritsAreDifferent(old_overrides,new_overrides))
 								 return true;
 
 							 const auto& old_filename = old_object_it->second["ConfFilename"].asString();
@@ -1668,6 +1595,30 @@ bool DataConcentrator::ReloadConfig(const std::string &filename, const size_t di
 			log->info("Deleted UI: '{}'",del);
 	}
 
+	//deleted or changed log sink plugins go before the threads are parked: destruction can wait for io
+	{
+		std::vector<spdlog::sink_ptr> removed_sinks;
+		for(auto* names : {&deletedIUIs, &changedIUIs})
+			for(auto it = names->begin(); it != names->end();)
+			{
+				if(LogSinkPlugins.erase(*it))
+				{
+					removed_sinks.push_back(LogSinks.at(*it));
+					LogSinks.erase(*it);
+					if(names == &changedIUIs)
+						createdIUIs.insert(*it);
+					it = names->erase(it);
+				}
+				else
+					++it;
+			}
+		if(!removed_sinks.empty())
+		{
+			ReloadLogSinks(LogSinks,log_flush_period);
+			removed_sinks.clear();
+		}
+	}
+
 	//do log sinks first
 	before = msSinceEpoch();
 	std::pair<spdlog::level::level_enum,spdlog::level::level_enum> levels;
@@ -1748,7 +1699,7 @@ bool DataConcentrator::ReloadConfig(const std::string &filename, const size_t di
 	//check to make sure IUIs really got constructed, not just in the config
 	not_found.clear();
 	for(auto name : delete_or_changeIUIs)
-		if(Interfaces.find(name) == Interfaces.end())
+		if(Interfaces.find(name) == Interfaces.end() && TranslationPlugins.count(name) == 0)
 		{
 			Log.Warn("UI '{}' from old config not found.",name);
 			not_found.insert(name);
@@ -1876,6 +1827,8 @@ bool DataConcentrator::ReloadConfig(const std::string &filename, const size_t di
 		if(Interfaces.find(name) != Interfaces.end())
 			to_delete.push_back(Interfaces.at(name));
 		Interfaces.erase(name);
+		if(deletedIUIs.count(name) && TranslationPlugins.count(name))
+			Log.Warn("Translation plugin '{}' can't be removed while running: it's removed when opendatacon restarts.", name);
 	}
 
 	Log.Debug("Deleting old config objects.");
@@ -1899,6 +1852,10 @@ bool DataConcentrator::ReloadConfig(const std::string &filename, const size_t di
 		Log.Warn("Old config objects not deleted after {}ms - may be blocked. Trying again after asio un-parked",wait_count*5);
 
 	//create replacements and new
+	//plugins first: they add codec types and conversions that ports need
+	Log.Debug("Creating new and replacement Plugins.");
+	ProcessPlugins(changed_confs["Plugins"]);
+
 	Log.Debug("Creating new and replacement Ports.");
 	ProcessPorts(changed_confs["Ports"]);
 	for(auto name : changedIOHs)
@@ -1941,9 +1898,6 @@ bool DataConcentrator::ReloadConfig(const std::string &filename, const size_t di
 			throw std::runtime_error("Reload config failed terminally - connectors with dangling pointer");
 		}
 	}
-
-	Log.Debug("Creating new and replacement Plugins.");
-	ProcessPlugins(changed_confs["Plugins"]);
 
 	//superset for all changed and new
 	std::set<std::string> created_or_changeIOHs(createdIOHs);
@@ -2113,10 +2067,6 @@ void DataConcentrator::Shutdown()
 				user_sinks.clear();
 
 				Log.Info("Finishing asynchronous tasks...");
-
-				//shutdown tcp stream bufs so they don't keep the io_service going
-				for (auto it = TCPbufs.begin(); it != TCPbufs.end(); ++it)
-					it->second.DeInit();
 
 				ios_working.reset();
 			}

@@ -19,5 +19,5 @@
  ; 
 LIBRARY ConsoleUI
 EXPORTS
-	new_ConsoleUIPlugin
-	delete_ConsoleUIPlugin
+	new_ConsoleUIController
+	delete_ConsoleUIController

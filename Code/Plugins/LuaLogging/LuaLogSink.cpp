@@ -24,6 +24,7 @@
  *      Author: Neil Stephens
  */
 #include "LuaLogSink.h"
+#include <Lua/RawAccess.h>
 #include <Lua/Wrappers.h>
 #include <opendatacon/LogHelpers.h>
 #include <opendatacon/Platform.h>
@@ -39,11 +40,11 @@ LuaLogSink::LuaLogSink(const std::string& Name, const std::string& LuaFile, cons
 	lua_newtable(L);
 	{
 		lua_pushstring(L,Name.c_str());
-		lua_setfield(L,-2,"Name");
+		SetFieldRaw(L,-2,"Name");
 		PushJSON(L,Config);
-		lua_setfield(L,-2,"Config");
+		SetFieldRaw(L,-2,"Config");
 	}
-	lua_setglobal(L,"odc");
+	SetGlobalRaw(L,"odc");
 	ExportMetaTables(L);
 	ExportLogWrappers(L,Name,"opendatacon");
 	ExportUtilWrappers(L,pStrand,handler_tracker,Name,"opendatacon");
@@ -68,7 +69,7 @@ LuaLogSink::LuaLogSink(const std::string& Name, const std::string& LuaFile, cons
 		throw std::runtime_error("Failed to load LuaFile '"+LuaFile+"'. Error: "+err);
 	}
 
-	auto ret_type = lua_getglobal(L,"LogSink");
+	auto ret_type = GetGlobalRaw(L,"LogSink");
 	if(ret_type != LUA_TFUNCTION)
 		throw std::runtime_error("Lua code missing LogSink function");
 }
@@ -85,7 +86,7 @@ void LuaLogSink::sink_it_(const spdlog::details::log_msg &msg)
 
 	pStrand->post([this,t{std::move(time)},lg{std::move(logger)},l{msg.level},m{std::move(message)},h{handler_tracker}]()
 		{
-			lua_getglobal(L,"LogSink");
+			GetGlobalRaw(L,"LogSink");
 			lua_pushinteger(L, t);
 			lua_pushstring(L, lg.c_str());
 			lua_pushinteger(L, l);
