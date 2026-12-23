@@ -23,6 +23,8 @@
     * Uses the new translation codecs
     * `PublishSequenceGuarantee` and `MaxRecordsInFlight` options
     * Finishes translating and sending before it's disabled
+  * Lua
+    * The `odc` functions never raise a Lua error: they return `nil, err`
   * C API 2.0
     * **Breaking:** 1.x API modules won't load
     * A Port can access translation engine, the way a LuaPort does

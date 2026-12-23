@@ -25,6 +25,7 @@
  */
 
 #include <Lua/CLua.h>
+#include "LuaHelpers.h"
 #include <memory>
 #include <iostream>
 
@@ -37,7 +38,7 @@ extern "C" void ExportMetaTables(lua_State* const L)
 			std::destroy_at(ppWeakVoid);
 			return 0;
 		});
-	lua_setfield(L,-2,"__gc");
+	SetFieldRaw(L,-2,"__gc");
 
 	luaL_newmetatable(L,"std_shared_ptr_void");
 	lua_pushcfunction(L, [](lua_State* const L) -> int
@@ -46,7 +47,7 @@ extern "C" void ExportMetaTables(lua_State* const L)
 			std::destroy_at(ppSharedVoid);
 			return 0;
 		});
-	lua_setfield(L,-2,"__gc");
+	SetFieldRaw(L,-2,"__gc");
 
 	//pop the meta tables back off to return the stack to where it started
 	lua_pop(L,2);

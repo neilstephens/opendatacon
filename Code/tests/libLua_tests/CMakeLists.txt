@@ -19,13 +19,13 @@
  # 
 project(libLua_tests)
 
-set(${PROJECT_NAME}_SRC CatchTestStart.cpp Loading.cpp NetAccessTest.cpp LuaTranslation.cpp DateTimeWrappers.cpp JSONWrappersTest.cpp)
+set(${PROJECT_NAME}_SRC CatchTestStart.cpp Loading.cpp NetAccessTest.cpp LuaTranslation.cpp DateTimeWrappers.cpp JSONWrappersTest.cpp RawAccessTest.cpp)
 if(TARGET LuaTransform)
 	list(APPEND ${PROJECT_NAME}_SRC LuaTransformStateTest.cpp)
 endif()
 #the network objects in the Lua hosts other than LuaPort: each host is loaded from its library, as opendatacon does (only those that are built)
 set(LUA_HOSTS)
-foreach(host LuaTransform LuaLogSink LuaUICommander)
+foreach(host LuaTransform LuaLogging LuaUICommander)
 	if(TARGET ${host})
 		list(APPEND LUA_HOSTS ${host})
 	endif()
@@ -38,13 +38,16 @@ add_test_executable(${PROJECT_NAME} ${${PROJECT_NAME}_SRC})
 #DecideNetAccess() and NetObjectCount()
 target_link_libraries(${PROJECT_NAME} LuaWrappers)
 target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_DOE_SCHEDULE_SCRIPT="${CMAKE_SOURCE_DIR}/ExampleConfig/Kafka-DOE-DNP3/DOESchedule.lua")
-target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/Code/Libs/LuaWrappers)
+#Layout.h and Codecs.h of libODC (for the test helpers)
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/Code/Libs/LuaWrappers ${CMAKE_SOURCE_DIR}/Code/Libs/ODC)
+#the Lua codecs are loaded from their plugin, as opendatacon does
+add_dependencies(${PROJECT_NAME} LuaCodecs)
 if(TARGET LuaTransform)
 	add_dependencies(${PROJECT_NAME} LuaTransform)
 endif()
 if(NUM_LUA_HOSTS EQUAL 3)
 	add_dependencies(${PROJECT_NAME} ${LUA_HOSTS})
-	target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/Code/Transforms/LuaTransform ${CMAKE_SOURCE_DIR}/Code/Plugins/LuaLogSink
+	target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/Code/Transforms/LuaTransform ${CMAKE_SOURCE_DIR}/Code/Plugins/LuaLogging
 		${CMAKE_SOURCE_DIR}/Code/Plugins/LuaUICommander)
 endif()
 

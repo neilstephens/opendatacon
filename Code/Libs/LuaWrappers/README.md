@@ -28,7 +28,7 @@ What every host has in common: the callbacks run on the script's strand, one at 
 |---|---|---|
 | LuaPort | `Disable()`: disabling the port does not close them for it | |
 | LuaTransform | `Disable()`, as a port | |
-| LuaLogSink | nowhere before the sink is destroyed (normally at shutdown): it has no other hook | What the sink's own network objects log starts with the sink's name, which the sink is never given, so a `LogSink()` that writes each line to a socket does not feed on itself. A `LogSink()` that logs is still a bad idea. |
+| LuaLogging | nowhere before the sink is destroyed (normally at shutdown): it has no other hook | What the sink's own network objects log starts with the sink's name, which the sink is never given, so a `LogSink()` that writes each line to a socket does not feed on itself. A `LogSink()` that logs is still a bad idea. |
 | LuaUICommander | `Cancel()`, called when the script is cancelled (`CancelExecution`, `ClearAll`) or the plugin is destroyed while it runs; and before the last return of `SendCommands()` (nil or a negative number) | A script that finishes without closing leaves its objects running, with their callbacks, until it is purged (at the next `ExecuteFile`/`Base64Execute`, `ClearAll` or shutdown), when they are torn down without a callback. Between calls of `SendCommands()` the strand is free for the callbacks. |
 
 ## Network objects: overview
@@ -47,7 +47,7 @@ Four complete example configurations that use them to carry ODC point events and
 
 **The rules every object follows.**
 
-* **Options** are one table. The constructor returns the object, or `nil, "<error string>"` (`invalid_options: <name>` names the first option that is wrong; an option it does not know is wrong too, so a typo is not ignored). Nothing is opened until `:open()` (sockets) or `:start()` (server); an HTTP client connects on its first request. Methods use `:`; those that can fail return `true` or `nil, error_string`.
+* **Options** are one table. The constructor returns the object, or `nil, "<error string>"` (`invalid_options: <name>` names the first option that is wrong; an option it does not know is wrong too, so a typo is not ignored). Nothing is opened until `:open()` (sockets) or `:start()` (server); an HTTP client connects on its first request. Methods use `:`; those that can fail return `true` or `nil, error_string`. **The bindings never raise a Lua error**: a bad argument, or a method called on something that isn't the object, is logged and returned as `nil, "invalid_options: <name>"`. They read the tables a script passes without running its metamethods.
 * **Callbacks** run on the script's strand, one at a time, in order, **never from inside the call that triggered them**. An error raised in a callback is caught, logged with the name of the port, transform, log sink or UI script, and does not stop other callbacks. Data is binary-safe Lua strings; times are milliseconds (`..._ms`) except where a name says `_s` or `Secs`; sizes are bytes.
 * **Lifetime.** An object keeps itself alive while it is open or has work in flight, so a script need not hold a reference: **collecting the last Lua reference to an open socket, a started server or a client with requests in flight does not close it.** It ends with `:close()` / `:stop()` or a failure it does not recover from. **A script closes what it opens**, where its host gives it the chance (see [The Lua hosts](#the-lua-hosts)): nothing is closed for it, so objects left open keep their sockets, listeners and callbacks running (while a port is disabled, say). When the host is **destroyed** (opendatacon shutting down, a finished UI script purged) whatever is still open is torn down and **no callback is made** (not even `on_close` or a request's `on_response`); the script has no chance to act then, so it is not a substitute for closing. A closed object that is collected is destroyed; the native object is never destroyed from inside one of its own callbacks.
 * **Errors are short stable strings** (the table below), derived from error codes and OpenSSL's own results, never from message text; where there is more to say it is a free-text `detail` as the next value, to log and not to compare.
@@ -155,7 +155,7 @@ The constructor returns the object, or `nil, "invalid_options: <option>"` (the f
 | Method | |
 |---|---|
 | `s:open()` | start connecting or listening. `true`, or `nil, "closed"` after `:close()` |
-| `s:write(data)` | queue data (a string; a number is converted, any other type raises a Lua error; an empty string is accepted and sends nothing). `true`, or `nil, "closed"` (not open, no connection up, or closing): a write is never kept for a later connection |
+| `s:write(data)` | queue data (a string; a number is converted, any other type gives `nil, "invalid_options: data"`; an empty string is accepted and sends nothing). `true`, or `nil, "closed"` (not open, no connection up, or closing): a write is never kept for a later connection |
 | `s:write_to(serial, data)` | like `write`, but only if `serial` is the current connection, else `nil, "closed"`: safe across reconnects |
 | `s:close()` | stop, and end the current connection once what was written has been sent. `true`. Idempotent |
 | `s:is_open()` | `true` while a connection is up |
@@ -547,6 +547,39 @@ end
 
 function Disable() end
 ```
+
+## Translation in a LuaPort
+
+The translation engine of the translation guide (`Code/Libs/ODC/TranslationConfig.md`: the point map, the codecs, the built in ones, `$As` conversions) for a LuaPort: what the C API's `translation_*` functions do, so a script can be a port that speaks a protocol the codecs describe. The port owns the engine, as a KafkaPort does, so the translation is in the port's config, and the script gets the results in global functions, as it gets events in `Event()`.
+
+```json
+"ConfOverrides" : { "LuaFile" : "port.lua", "DefaultChannel" : "chan", "Codecs" : { ... }, "DefaultPayloadCodec" : "...", "PointTranslationMap" : { "Analog" : [ {"Index" : 1} ] } }
+```
+
+```lua
+function Serialised(msg) end                                   -- events to messages
+function Deserialised(events, dynamic, cookie, callbacks) end  -- messages to events
+function TranslationError(err) end                             -- optional
+```
+
+* **The port has an engine** if its config has a `PointTranslationMap` or `DefaultPayloadCodec` (`"builtin:default-template"` for the default format with no point map), and the options of a port's translation config (`KeyClashDetection`, `PointTranslationSource`, a `Channel` in a point map entry, and the rest). It's built before the script's `Build()`, so `odc.TranslationChannels()` works there. The port fails to build if the config is invalid, or has an engine but the script has neither `Serialised` nor `Deserialised`.
+* **Which way** comes from which of those the script defines: `Serialised` for events to messages, `Deserialised` for messages to events, or both.
+* **`odc.Serialise(event [, sender [, dynamic [, variant [, cookie]]]])`** gives an event to the engine. `sender` is the name of the port it came from, `dynamic` a table for the `<DYN:name>` values, `variant` the layout to use (`""` for the base one) and `cookie` a nil, boolean, number or string that comes back in the `msg` of the message(s) from this event. Returns `true`, or `nil, error`: `invalid_options: <name>` for a wrong option, or why the engine can't (the port has no engine, or doesn't take serialised messages).
+* **`odc.Deserialise(channel, key, value [, variant [, cookie]])`** gives a message to the engine (`key` can be nil; a message of a variant that has only an envelope, like a Sparkplug death, is read with its variant and gives no events, only `dynamic`). The cookie (as for `Serialise()`) comes back as the third argument of `Deserialised`, so a script can tell which message the events are from. Returns `true` (the events, or an error, are on their way), or `false, "no_match"` if there's no deserialiser for the channel and key.
+* **`odc.IsMapped(event [, sender])`**, **`odc.TranslationChannels()`** (the default channel and any per point ones, as a list), **`odc.TranslationFlush()`** (the codecs that hold events back emit them).
+* **`Deserialised`'s fourth argument**, `callbacks`, is there when a codec waits for the result of an event (`on_status` in a Lua codec): `callbacks[i]` is a `function(status)` for `events[i]` (or nil), the same as `odc.PublishEvent(event, callback)` takes, so `odc.PublishEvent(events[i], callbacks[i])` gives the codec the result.
+* A codec of `Type` `Lua` inside the config is a script with the functions `serialise(context, done)`, `serialise_batch(items, envelope, variant, done)`, `serialise_key(context)`, `deserialise(payload, key, variant, done)` and `flush()`, giving results with `odc.emit_message{}` and `odc.emit_events{}` (an event can have `on_status`). A script that has `deserialise` and a serialiser is one codec for both directions. See the Lua section of the [translation guide](../ODC/TranslationConfig.md#lua-scripts).
+* **The globals** run on the script's strand, one at a time, in order, **never from inside the call that caused them**. `msg` has `channel`, `key`, `value` (binary strings), `variant` and `cookie` (`nil` if the message didn't come from a `Serialise()`, a Lua codec that emits later, say). `events` is a list of event tables (empty for a message that has only an envelope), in the order to publish them, and `dynamic` has the `<DYN:name>` values that the message had at its envelope level (a Sparkplug `seq`, say). An error in one is logged and doesn't stop the others. An input that fails (a message that can't be read, an event that can't be written) is logged, and goes to `TranslationError()` if the script has it.
+* **Disable:** the port drains the engine first (what was fed is serialised, and its messages are given to `Serialised()`), and then calls the script's `Disable()`. A script that has more to say (a goodbye message) serialises it in `Disable()` with a cookie, and finishes (closes its socket) in `Serialised()` when it sees the cookie.
+* **Threads:** the codecs work on the io service's threads, so the results arrive some time after the call. A Lua codec in the config has its own Lua state.
+
+## Protobuf: `pb`, `protoc` and the rest
+
+The modules of [lua-protobuf](https://github.com/starwing/lua-protobuf) (MIT) are in every Lua host, by `require`: `pb` (load descriptors, `pb.encode` and `pb.decode` with Lua tables, ...), `pb.io` (read and write files of bytes), `pb.conv`, `pb.slice`, `pb.buffer`, `pb.unsafe` and `protoc`, which parses `.proto` text (`require("protoc").new():load(text)`), so a script needs no `protoc` and no descriptor set. Nothing is loaded until a script asks. See that project's README for the API.
+
+* A script's descriptors are its own: they aren't shared with other scripts or with the [Protobuf codec](../ODC/TranslationConfig.md#protobuf) of a port's translation, which has its own schema from a descriptor set. (`pb.encode` makes the members of a table in no particular order, so the bytes aren't always the same ones; the codec writes them in field number order.)
+* `pb.io` and `protoc` read files like the `io` library does, with the permissions of opendatacon.
+* `protoc` has the limits of a parser that's written in Lua: imports are found with `protoc.paths`, and the well-known types need their `.proto` text.
 
 ## Moving ODC events over a network
 

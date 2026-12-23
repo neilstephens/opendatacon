@@ -25,12 +25,13 @@
  */
 
 #include <Lua/CLua.h>
+#include "LuaHelpers.h"
 #include <opendatacon/spdlog.h>
 #include <opendatacon/util.h>
 
 extern "C" void ExportLogWrappers(lua_State* const L, const std::string& Name, const std::string& LogName)
 {
-	lua_getglobal(L,"odc");
+	GetGlobalRaw(L,"odc");
 
 	//Make a table of log functions
 	lua_newtable(L);
@@ -59,7 +60,7 @@ extern "C" void ExportLogWrappers(lua_State* const L, const std::string& Name, c
 			}, 3);
 
 		//add key value pair to table
-		lua_settable(L, -3);
+		lua_rawset(L, -3);
 	}
 
 	//Table for log level enums
@@ -68,7 +69,7 @@ extern "C" void ExportLogWrappers(lua_State* const L, const std::string& Name, c
 		for(uint8_t i = 0; i < 7; i++)
 		{
 			lua_pushinteger(L,i);
-			lua_setfield(L,-2,spdlog::level::level_string_views[i].data());
+			SetFieldRaw(L,-2,spdlog::level::level_string_views[i].data());
 		}
 
 		lua_pushcfunction(L, [](lua_State* const L) -> int
@@ -82,7 +83,7 @@ extern "C" void ExportLogWrappers(lua_State* const L, const std::string& Name, c
 				lua_pushstring(L,spdlog::level::to_string_view(l).data());
 				return 1;
 			});
-		lua_setfield(L,-2,"ToString");
+		SetFieldRaw(L,-2,"ToString");
 
 		lua_pushstring(L, LogName.c_str());
 		lua_pushcclosure(L, [](lua_State* const L) -> int
@@ -103,9 +104,9 @@ extern "C" void ExportLogWrappers(lua_State* const L, const std::string& Name, c
 				lua_pushboolean(L,log->should_log(l));
 				return 1;
 			},1);
-		lua_setfield(L,-2,"ShouldLog");
+		SetFieldRaw(L,-2,"ShouldLog");
 	}
-	lua_setfield(L,-2,"level");
+	SetFieldRaw(L,-2,"level");
 
-	lua_setfield(L,-2,"log");
+	SetFieldRaw(L,-2,"log");
 }

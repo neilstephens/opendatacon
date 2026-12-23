@@ -36,7 +36,9 @@ extern "C" void ExportUtilWrappers(lua_State* const L,
 	std::shared_ptr<void> handler_tracker,
 	const std::string& Name,
 	const std::string& LogName);
-void PushJSON(lua_State* const L, const Json::Value& JSON);
+//A JSON null is the text "Json::nullValue", or nil
+void PushJSON(lua_State* const L, const Json::Value& JSON, bool nullAsText = true);
+bool LuaToJson(lua_State* L, int idx, Json::Value& out, std::string& why, int maxDepth = 32);
 inline constexpr lua_Integer JSON_DEFAULT_MAX_DEPTH = 128;
 Json::Value JSONFromLua(lua_State* const L, int idx, bool asKey = false, lua_Integer maxDepth = JSON_DEFAULT_MAX_DEPTH);
 

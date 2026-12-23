@@ -42,11 +42,6 @@ void ExportNetWrappers(lua_State* const L,
 	const std::string& Name,
 	const std::string& LogName);
 
-//Close every network object created through L, so there are no more callbacks and no more open sockets (nothing is reported to the script).
-//Must be called on the Lua strand. Afterwards objects can not be opened. Does nothing if ExportNetWrappers() was not called for L.
-//(The Lua hosts don't call this: a script closes its own objects, and what is left open when the host is destroyed is torn down with the Lua state.)
-void CloseNetObjects(lua_State* const L, bool permanent);
-
 //The number of native network objects that exist (created and not yet destroyed): for tests, to show that nothing is leaked.
 size_t NetObjectCount();
 

@@ -22,12 +22,11 @@
  *
  *      Author: Neil Stephens <dearknarl@gmail.com>
  *
- *  The network objects in the Lua hosts other than LuaPort (which has its own tests): LuaTransform, LuaLogSink and LuaUICommander, each loaded from
+ *  The network objects in the Lua hosts other than LuaPort (which has its own tests): LuaTransform, LuaLogging and LuaUICommander, each loaded from
  *  its library as opendatacon loads it. A script opens objects; the host is torn down with them open (no hang, the peer sees the connection end,
  *  nothing leaked), and NetEnabled decides whether the script has them at all. TCP ports 21050 to 21069.
  */
 #include "../ThreadPool.h"
-#include <LuaLogSink.h>
 #include <LuaTransform.h>
 #include <LuaUICommander.h>
 #include <NetWrappers.h>
@@ -360,17 +359,17 @@ TEST_CASE(SUITE("LuaTransform: NetEnabled false leaves the script without the ne
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// LuaLogSink
+// LuaLogging
 // ---------------------------------------------------------------------------------------------------------------
 
-TEST_CASE(SUITE("LuaLogSink: a sink that sends log lines over TCP, without its own lines coming back, torn down with the socket open"))
+TEST_CASE(SUITE("LuaLogging: a sink that sends log lines over TCP, without its own lines coming back, torn down with the socket open"))
 {
 	Logging logging;
 	ThreadPool pool(2);
 	TempDir dir;
-	Library lib("LuaLogSink");
-	auto make = lib.Symbol<spdlog::sinks::sink*(*)(const std::string&, const std::string&, const Json::Value&)>("new_LuaLogSink");
-	auto destroy = lib.Symbol<void (*)(spdlog::sinks::sink*)>("delete_LuaLogSink");
+	Library lib("LuaLogging");
+	auto make = lib.Symbol<spdlog::sinks::sink*(*)(const std::string&, const std::string&, const Json::Value&)>("new_LuaLoggingSink");
+	auto destroy = lib.Symbol<void (*)(spdlog::sinks::sink*)>("delete_LuaLoggingSink");
 
 	Listener peer(21055);
 	Json::Value config;
@@ -383,7 +382,8 @@ function LogSink(time, logger, level, msg)
 	if client:is_open() then client:write(msg.."\n") end
 end
 )lua");
-	std::shared_ptr<spdlog::sinks::sink> sink(make("NetSink",file,config),destroy);
+	config["LuaFile"] = file;
+	std::shared_ptr<spdlog::sinks::sink> sink(make("NetSink","",config),destroy);
 	REQUIRE(sink);
 	REQUIRE(WaitFor([&]{ return peer.Accepted() == 1; }));
 	std::this_thread::sleep_for(200ms); //(the script sees the connection up)
@@ -442,8 +442,8 @@ struct Commander
 	void (*destroy)(LuaUICommander*) = nullptr;
 	explicit Commander(const Json::Value& overrides)
 	{
-		auto make = lib.Symbol<LuaUICommander*(*)(const std::string&, const std::string&, const Json::Value&)>("new_LuaUICommanderPlugin");
-		destroy = lib.Symbol<void (*)(LuaUICommander*)>("delete_LuaUICommanderPlugin");
+		auto make = lib.Symbol<LuaUICommander*(*)(const std::string&, const std::string&, const Json::Value&)>("new_LuaUICommanderController");
+		destroy = lib.Symbol<void (*)(LuaUICommander*)>("delete_LuaUICommanderController");
 		cmdr = make("Commander","",overrides);
 		REQUIRE(cmdr);
 	}
