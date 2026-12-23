@@ -43,7 +43,15 @@ public:
 	NullPort(const std::string& aName, const std::string& aConfFilename, const Json::Value& aConfOverrides):
 		DataPort(aName, aConfFilename, aConfOverrides),
 		pTimer(nullptr)
-	{}
+	{
+		//Read the config (and inherited files) like any other port, though the contents are ignored
+		try
+		{
+			ProcessFile();
+		}
+		catch(const std::exception&)
+		{}
+	}
 	void Enable() override
 	{
 		pTimer = pIOS->make_steady_timer(std::chrono::milliseconds(100));

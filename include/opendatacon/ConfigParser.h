@@ -31,6 +31,8 @@
 #include <opendatacon/Platform.h>
 #include <unordered_map>
 #include <memory>
+#include <string>
+#include <vector>
 
 class DataConcentrator;
 class ConfigParser
@@ -49,17 +51,36 @@ protected:
 	const Json::Value ConfOverrides;
 
 private:
-	void ProcessInherits(const std::string& FileName);
+	void ProcessInherits(const std::string& FileName, std::vector<std::string>& Path);
 
 	//static members
 	static std::shared_ptr<const Json::Value> RecallOrCreate(const std::string& FileName);
-	static void AddInherits(Json::Value& JSONRoot, const Json::Value& Inherits);
+	static void AddInherits(Json::Value& JSONRoot, const Json::Value& Inherits, std::vector<std::string>& Path);
+	static void EnterInherited(const std::string& FileName, std::vector<std::string>& Path);
 	static Json::Value GetConfiguration(const std::string& aConfFilename, const Json::Value& aConfOverrides);
 
 	//On windows we still need to decorate data member exports for DLL import
 	//All other symbols are exported/imported automatically using cmake WINDOWS_EXPORT_ALL_SYMBOLS
 	//JSONFileCache is used in the main exe - so we need to mark it
 	DllImport static std::unordered_map<std::string,std::shared_ptr<Json::Value>> JSONFileCache;
+};
+
+//Config for a plugin without its own structure: the file's members, then the overrides'
+class FlatConfig: public ConfigParser
+{
+public:
+	FlatConfig(const std::string& aConfFilename, const Json::Value& aConfOverrides): ConfigParser(aConfFilename,aConfOverrides)
+	{
+		ProcessFile();
+	}
+	Json::Value Config = Json::Value(Json::objectValue);
+private:
+	void ProcessElements(const Json::Value& JSONRoot) override
+	{
+		if(JSONRoot.isObject())
+			for(const auto& name : JSONRoot.getMemberNames())
+				Config[name] = JSONRoot[name];
+	}
 };
 
 #endif /* CONFIGPARSER_H_ */
