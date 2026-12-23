@@ -39,6 +39,8 @@ file(GLOB ${PROJECT_NAME}_SRC *.cpp *.h ../PortLoader.cpp ../PortLoader.h ConfSt
 add_test_executable(${PROJECT_NAME} ${${PROJECT_NAME}_SRC})
 #for NetObjectCount(): the tests of the network objects check that nothing is leaked
 target_link_libraries(${PROJECT_NAME} LuaWrappers)
+#the translation tests use the Lua codec, from its plugin
+add_dependencies(${PROJECT_NAME} LuaCodecs)
 #the documentation example is run by a test
 target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_NETWORK_README="${CMAKE_SOURCE_DIR}/Code/Libs/LuaWrappers/README.md")
 target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_LUA_NETWORK_EXAMPLE="${CMAKE_SOURCE_DIR}/ExampleConfig/Lua-Network/NetworkStatus.lua")

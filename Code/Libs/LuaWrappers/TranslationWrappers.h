@@ -18,11 +18,17 @@
  *	limitations under the License.
  */
 /*
+ * TranslationWrappers.h
+ *
+ *  Author: Neil Stephens
+ */
+/*
  *  TranslationWrappers.h
  *
  *  Both functions take the same trailing arguments, and raise a Lua error (rather than returning nil)
  *  if the template/structure is invalid or the event table can't be converted to an EventInfo.
- *  The extra_fields table supplies the values of <POINT:name> placeholders (or "POINT:name" CBOR strings).
+ *  The extra_fields table supplies the values of <POINT:name> placeholders.
+ *  The template and the CBOR layout have the syntax of a Template codec's Template, and of a CBOR codec's Item.
  *
  *  Exports the libODC translation facilities to Lua, as functions in the 'odc' table:
  *    odc.FillTemplate(template, event [, sender_name [, extra_fields]]) -> string
@@ -33,6 +39,10 @@
 
 #include <Lua/CLua.h>
 #include <opendatacon/Translation.h>
+
+//odc::Value <-> Lua value (nil, boolean, integer, number, string only; anything else is an empty Value)
+void PushFieldValue(lua_State* const L, const odc::Value& v);
+odc::Value FieldValueFromLua(lua_State* const L, int idx);
 
 //pConf is used for datetime/octet string formatting. It must outlive the lua_State.
 //	If null, the defaults are used.

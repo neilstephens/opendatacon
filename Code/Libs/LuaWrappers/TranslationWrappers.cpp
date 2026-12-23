@@ -18,14 +18,64 @@
  *	limitations under the License.
  */
 /*
+ * TranslationWrappers.cpp
+ *
+ *  Author: Neil Stephens
+ */
+/*
  *  TranslationWrappers.cpp
  */
 
 #include "TranslationWrappers.h"
+#include "LuaHelpers.h"
 #include "IOTypeWrappers.h"
-#include <opendatacon/TemplateTranslation.h>
-#include <opendatacon/CBORTranslation.h>
+#include <opendatacon/Translation.h>
+#include <memory>
+#include <sstream>
 #include <string>
+
+void PushFieldValue(lua_State* const L, const odc::Value& v)
+{
+	std::visit([&](const auto& x)
+		{
+			using T = std::decay_t<decltype(x)>;
+			if constexpr (std::is_same_v<T,std::monostate>)
+				lua_pushnil(L);
+			else if constexpr (std::is_same_v<T,bool>)
+				lua_pushboolean(L,x);
+			else if constexpr (std::is_same_v<T,int64_t> || std::is_same_v<T,uint64_t>)
+				lua_pushinteger(L,static_cast<lua_Integer>(x));
+			else if constexpr (std::is_same_v<T,double> || std::is_same_v<T,float>)
+				lua_pushnumber(L,static_cast<lua_Number>(x));
+			else if constexpr (std::is_same_v<T,std::string>)
+				lua_pushlstring(L,x.data(),x.size());
+			else if constexpr (std::is_same_v<T,odc::Bytes>)
+				lua_pushlstring(L,reinterpret_cast<const char*>(x.data()),x.size());
+			else if constexpr (std::is_same_v<T,odc::EnumValue>)
+				lua_pushinteger(L,static_cast<lua_Integer>(x.Num)); //odc.EventType, odc.ControlCode etc. value
+			else
+				lua_pushinteger(L,static_cast<lua_Integer>(x.Ms));
+		}, v);
+}
+
+odc::Value FieldValueFromLua(lua_State* const L, int idx)
+{
+	switch(lua_type(L,idx))
+	{
+		case LUA_TBOOLEAN: return static_cast<bool>(lua_toboolean(L,idx));
+		case LUA_TNUMBER:
+			if(lua_isinteger(L,idx))
+				return static_cast<int64_t>(lua_tointeger(L,idx));
+			return lua_tonumber(L,idx);
+		case LUA_TSTRING:
+		{
+			size_t len;
+			auto str = lua_tolstring(L,idx,&len);
+			return std::string(str,len);
+		}
+		default: return {};
+	}
+}
 
 namespace
 {
@@ -53,35 +103,58 @@ odc::ExtraPointFields ExtraFieldsFromLua(lua_State* const L, int idx)
 
 enum class Kind { Template, CBOR };
 
-//Does the work, and returns false (with an error message) rather than throwing, because
-//	the caller has to raise the Lua error outside the scope of any C++ objects
+//Pushes the result, or returns false with the error message
 bool Translate(lua_State* const L, Kind kind, std::string& err)
 {
 	try
 	{
 		auto pConf = static_cast<const odc::TranslationConfig*>(lua_touserdata(L, lua_upvalueindex(1)));
+		if(lua_type(L, 1) != LUA_TSTRING)
+		{
+			err = "The first argument has to be the template or layout, as a string";
+			return false;
+		}
+		if(!lua_isnoneornil(L, 3) && lua_type(L, 3) != LUA_TSTRING)
+		{
+			err = "The sender name has to be a string";
+			return false;
+		}
 		size_t spec_len;
-		const char* spec = luaL_checklstring(L, 1, &spec_len);
+		const char* spec = lua_tolstring(L, 1, &spec_len);
+		const char* sender = lua_isnoneornil(L, 3) ? "" : lua_tostring(L, 3);
 		auto event = EventInfoFromLua(L, "odc translation wrapper", pConf->LogName, 2);
 		if(!event)
 		{
 			err = "The event argument is not a valid EventInfo";
 			return false;
 		}
-		const char* sender = luaL_optstring(L, 3, "");
 		auto extra = ExtraFieldsFromLua(L, 4);
 
+		Json::Value def(Json::objectValue);
 		if(kind == Kind::Template)
 		{
-			auto str = odc::TemplateSerialiser::Fill(std::string(spec, spec_len), event, sender, extra, pConf->GetDateTimeOptions(), pConf->OctetStringFormat);
-			lua_pushlstring(L, str.data(), str.size());
+			def["Type"] = "Template";
+			def["Template"] = std::string(spec, spec_len);
 		}
 		else
 		{
-			odc::CBORSerialiser ser(std::string(spec, spec_len), *pConf);
-			auto bytes = ser.Serialise(event, sender, extra);
-			lua_pushlstring(L, reinterpret_cast<const char*>(bytes.data()), bytes.size());
+			def["Type"] = "CBOR";
+			Json::CharReaderBuilder builder;
+			std::string errs;
+			std::istringstream ss(std::string(spec, spec_len));
+			if(!Json::parseFromStream(builder, ss, &def["Item"], &errs))
+				throw odc::TranslationError("The CBOR layout isn't valid JSON: " + errs);
 		}
+		odc::CodecEnv env;
+		env.Config = *pConf;
+		env.Origin = "odc translation wrapper";
+		auto pSer = odc::TranslationFactory::CreateSerialiser(def, env);
+		odc::SerialiseContext ctx;
+		ctx.Event = event;
+		ctx.SenderName = sender;
+		ctx.PointFields = pSer->TypePointFields(extra);
+		auto bytes = pSer->SerialiseNow(ctx);
+		lua_pushlstring(L, reinterpret_cast<const char*>(bytes.data()), bytes.size());
 		return true;
 	}
 	catch(const std::exception& e)
@@ -94,13 +167,11 @@ bool Translate(lua_State* const L, Kind kind, std::string& err)
 template <Kind K>
 int LuaTranslate(lua_State* L)
 {
-	{
-		std::string err;
-		if(Translate(L, K, err))
-			return 1;
-		lua_pushstring(L, err.c_str());
-	}
-	return lua_error(L);
+	std::string err;
+	if(Translate(L, K, err))
+		return 1;
+	auto pConf = static_cast<const odc::TranslationConfig*>(lua_touserdata(L, lua_upvalueindex(1)));
+	return ReturnError(L, pConf->LogName, err);
 }
 
 }
@@ -111,12 +182,12 @@ void ExportTranslationWrappers(lua_State* const L, const odc::TranslationConfig*
 	if(!pConf)
 		pConf = &default_config;
 
-	lua_getglobal(L,"odc");
+	GetGlobalRaw(L,"odc");
 	lua_pushlightuserdata(L, const_cast<odc::TranslationConfig*>(pConf));
 	lua_pushcclosure(L, LuaTranslate<Kind::Template>, 1);
-	lua_setfield(L,-2,"FillTemplate");
+	SetFieldRaw(L,-2,"FillTemplate");
 	lua_pushlightuserdata(L, const_cast<odc::TranslationConfig*>(pConf));
 	lua_pushcclosure(L, LuaTranslate<Kind::CBOR>, 1);
-	lua_setfield(L,-2,"CBOREncode");
+	SetFieldRaw(L,-2,"CBOREncode");
 	lua_pop(L,1);
 }

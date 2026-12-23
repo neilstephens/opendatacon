@@ -25,6 +25,7 @@
  */
 
 #include "LuaPort.h"
+#include <Lua/RawAccess.h>
 #include "LuaPortConf.h"
 #include "Log.h"
 #include <Lua/CLua.h>
@@ -41,6 +42,8 @@ LuaPort::LuaPort(const std::string& aName, const std::string& aConfFilename, con
 
 LuaPort::~LuaPort()
 {
+	if(pTranslation)
+		pTranslation->Close();
 	//Wait for outstanding handlers
 	std::weak_ptr<void> tracker = handler_tracker;
 	handler_tracker.reset();
@@ -53,16 +56,43 @@ LuaPort::~LuaPort()
 //only called on Lua sync strand
 void LuaPort::Enable_()
 {
+	if(disabling)
+	{
+		enable_pending = true;
+		return;
+	}
 	CallLuaGlobalVoidVoidFunc("Enable");
 }
 //only called on Lua sync strand
 void LuaPort::Disable_(const std::shared_ptr<void>& tracker)
 {
+	enable_pending = false;
+	if(disabling)
+		return;
+	if(!pTranslation)
+	{
+		FinishDisable_(tracker);
+		return;
+	}
+	//the engine finishes serialising and emitting before the script is told
+	disabling = true;
+	pTranslation->Drain([this,tracker](bool)
+		{
+			pLuaSyncStrand->post([this,tracker]() { FinishDisable_(tracker); });
+		});
+}
+
+//only called on Lua sync strand
+void LuaPort::FinishDisable_(const std::shared_ptr<void>& tracker)
+{
+	disabling = false;
 	CallLuaGlobalVoidVoidFunc("Disable");
 	//Force garbage collection. Lingering shared_ptr finalizers can block shutdown etc
 	//post() just in case anything is queued on the strand
 	//(the tracker comes from the handler that is running: the member may have been reset by the destructor already, and the destructor must wait for this one)
 	this->pLuaSyncStrand->post([this,h{tracker}](){lua_gc(LuaState,LUA_GCCOLLECT);});
+	if(std::exchange(enable_pending,false))
+		CallLuaGlobalVoidVoidFunc("Enable");
 }
 
 //Build is called while there's only one active thread, so we don't need to sync access to LuaState here
@@ -73,13 +103,13 @@ void LuaPort::Build()
 	{
 		//Export our name
 		lua_pushstring(LuaState,Name.c_str());
-		lua_setfield(LuaState,-2,"Name");
+		SetFieldRaw(LuaState,-2,"Name");
 
 		//Export our JSON config
 		PushJSON(LuaState,JSONConf);
-		lua_setfield(LuaState,-2,"Config");
+		SetFieldRaw(LuaState,-2,"Config");
 	}
-	lua_setglobal(LuaState,"odc");
+	SetGlobalRaw(LuaState,"odc");
 
 	luaL_openlibs(LuaState);
 	auto pConf = static_cast<LuaPortConf*>(this->pConf.get());
@@ -91,6 +121,7 @@ void LuaPort::Build()
 	ExportWrappersToLua(LuaState,pLuaSyncStrand,handler_tracker,Name,"LuaPort",net.allowed);
 	ExportLuaPublishEvent();
 	ExportLuaInDemand();
+	ExportPortTranslation(LuaState,&pTranslation,Name,"LuaPort");
 
 	//load the lua code
 	auto ret = luaL_dofile(LuaState, pConf->LuaFile.c_str());
@@ -102,22 +133,87 @@ void LuaPort::Build()
 
 	for(const auto& func_name : {"Enable","Disable","Build","Event"})
 	{
-		lua_getglobal(LuaState, func_name);
+		GetGlobalRaw(LuaState, func_name);
 		if(!lua_isfunction(LuaState, -1))
 			throw std::runtime_error(Name+": Lua code doesn't have '"+func_name+"' function.");
 	}
 
+	BuildTranslation();
 	CallLuaGlobalVoidVoidFunc("Build");
+}
+
+bool LuaPort::LuaHasGlobal(const char* FnName)
+{
+	GetGlobalRaw(LuaState,FnName);
+	const bool has = lua_isfunction(LuaState,-1);
+	lua_pop(LuaState,1);
+	return has;
+}
+
+//Makes the engine if the config has translation members; the script's globals say which direction (so channels are known in Build())
+void LuaPort::BuildTranslation()
+{
+	PortTranslation::Outputs outputs;
+	if(LuaHasGlobal("Serialised"))
+		outputs.Messages = [this](TranslationEngine::Message&& msg)
+					 {
+						 CallLuaGlobal("Serialised",[&](lua_State* L) { return PushTranslationMessage(L,msg); });
+					 }
+	;
+	if(LuaHasGlobal("Deserialised"))
+		outputs.Events = [this](EventsOut&& events)
+				     {
+					     CallLuaGlobal("Deserialised",[&](lua_State* L) { return PushTranslationEvents(L,events); });
+				     }
+	;
+	outputs.Errors = [this](const std::string& err)
+			     {
+				     Log.Error("{}: Translation: {}",Name,err);
+				     CallLuaGlobal("TranslationError",[&](lua_State* L) { lua_pushlstring(L,err.data(),err.size()); return 1; });
+			     };
+	try
+	{
+		pTranslation = PortTranslation::Create(JSONConf,std::move(outputs),pLuaSyncStrand,tracker_weak);
+	}
+	catch(const std::exception& e)
+	{
+		throw std::runtime_error(Name+": Failed to build the translation: "+e.what());
+	}
+}
+
+//Must only be called from the the LuaState sync strand
+template<typename F>
+bool LuaPort::CallLuaGlobal(const char* FnName, F&& push)
+{
+	const int top = lua_gettop(LuaState);
+	GetGlobalRaw(LuaState,FnName);
+	if(!lua_isfunction(LuaState,-1))
+	{
+		lua_settop(LuaState,top);
+		return false;
+	}
+	const int argc = push(LuaState);
+	if(lua_pcall(LuaState,argc,0,0) != LUA_OK)
+	{
+		Log.Error("{}: Lua {}() call error: {}",Name,FnName,lua_isstring(LuaState,-1) ? lua_tostring(LuaState,-1) : "(error object is not a string)");
+	}
+	lua_settop(LuaState,top);
+	return true;
 }
 
 //only called on Lua sync strand
 void LuaPort::Event_(std::shared_ptr<const EventInfo> event, const std::string& SenderName, SharedStatusCallback_t pStatusCallback)
 {
+	if(disabling)
+	{
+		(*pStatusCallback)(CommandStatus::UNDEFINED);
+		return;
+	}
 	if(Log.ShouldLog(spdlog::level::trace))
 		Log.Trace("{}: {} event from {}", Name, ToString(event->GetEventType()), SenderName);
 
 	//Get ready to call the lua function
-	lua_getglobal(LuaState, "Event");
+	GetGlobalRaw(LuaState, "Event");
 
 	//first arg
 	PushEventInfo(LuaState,event);
@@ -166,7 +262,7 @@ void LuaPort::ProcessElements(const Json::Value& JSONRoot)
 //This is only called from Build(), so no sync required.
 void LuaPort::ExportLuaPublishEvent()
 {
-	lua_getglobal(LuaState,"odc");
+	GetGlobalRaw(LuaState,"odc");
 	//push closure with one upvalue (to capture 'this')
 	lua_pushlightuserdata(LuaState, this);
 	lua_pushcclosure(LuaState, [](lua_State* const L) -> int
@@ -217,13 +313,13 @@ void LuaPort::ExportLuaPublishEvent()
 			lua_pushboolean(L, true);
 			return 1; //number of lua ret vals pushed onto the stack
 		}, 1);
-	lua_setfield(LuaState,-2,"PublishEvent");
+	SetFieldRaw(LuaState,-2,"PublishEvent");
 }
 
 //This is only called from Build(), so no sync required.
 void LuaPort::ExportLuaInDemand()
 {
-	lua_getglobal(LuaState,"odc");
+	GetGlobalRaw(LuaState,"odc");
 	//push closure with one upvalue (to capture 'this')
 	lua_pushlightuserdata(LuaState, this);
 	lua_pushcclosure(LuaState, [](lua_State* const L) -> int
@@ -234,13 +330,13 @@ void LuaPort::ExportLuaInDemand()
 			lua_pushboolean(L, in_demand);
 			return 1;
 		}, 1);
-	lua_setfield(LuaState,-2,"InDemand");
+	SetFieldRaw(LuaState,-2,"InDemand");
 }
 
 //Must only be called from the the LuaState sync strand
 void LuaPort::CallLuaGlobalVoidVoidFunc(const std::string& FnName)
 {
-	lua_getglobal(LuaState, FnName.c_str());
+	GetGlobalRaw(LuaState, FnName.c_str());
 
 	//no args, so just call it
 	const int argc = 0; const int retc = 0;

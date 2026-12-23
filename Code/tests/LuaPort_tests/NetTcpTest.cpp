@@ -1019,3 +1019,28 @@ TEST_CASE(SUITE("The example in the network objects documentation runs"))
 	CHECK(h.capture->Has("PortUnderTest: client received: hello"));
 	h.Disable();
 }
+
+TEST_CASE(SUITE("Bad arguments are returned as errors, never raised"))
+{
+	Json::Value conf;
+	conf["port"] = 20699;
+	LuaHarness h(R"lua(
+function Enable()
+	local hostile = setmetatable({}, { __index = function() error("boom") end })
+	local s, err = odc.TCPSocket(hostile)
+	report("hostile_options", tostring(s)..":"..tostring(err))
+	local sock = odc.TCPSocket{ host = "127.0.0.1", port = odc.Config.port }
+	local ok, e = sock.write(42, "x")
+	report("wrong_self", tostring(ok)..":"..tostring(e))
+	ok, e = sock:write({})
+	report("bad_data", tostring(ok)..":"..tostring(e))
+	ok, e = sock:on({}, function() end)
+	report("bad_event", tostring(ok)..":"..tostring(e))
+end
+)lua",conf);
+	h.Enable();
+	CHECK(h.Expect("hostile_options") == "nil:invalid_options: host");
+	CHECK(h.Expect("wrong_self") == "nil:invalid_options: the first argument is not a socket");
+	CHECK(h.Expect("bad_data") == "nil:invalid_options: data");
+	CHECK(h.Expect("bad_event") == "nil:invalid_options: event");
+}

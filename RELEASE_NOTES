@@ -24,6 +24,13 @@
     * `PublishSequenceGuarantee` and `MaxRecordsInFlight` options
     * Finishes translating and sending before it's disabled
   * Lua
+    * **Breaking:** Lua (de)serialisation (codec) API has changed:
+      * `serialise`, `serialise_batch`, `serialise_key` and `deserialise`,
+        * with async `odc.emit_message` and `odc.emit_events`
+      * A codec can wait for the result of a published event (status response or feedback event)
+        * See `ExampleConfig/Kafka-DOE-DNP3`
+    * LuaPort can access translation engine, so it can speak any protocol the codecs describe
+    * The `pb` and `protoc` (lua-protobuf) modules are available by `require`
     * The `odc` functions never raise a Lua error: they return `nil, err`
   * C API 2.0
     * **Breaking:** 1.x API modules won't load
@@ -49,8 +56,8 @@
     * Generate message keys per point using templates, CBOR or Lua
     * Consumers can use the key to identify a point without index and event type in the payload
     * New `KeyClashDetection` option: `WARN` (default), `STRICT`, `DYNAMIC`
-    * A deserialiser can produce several events from one message, published in order: a Lua `deserialise()` returns a list of event tables
-    * A Lua `serialise()` can return `nil` to defer the message, so a script can batch events into one message
+    * A deserialiser can produce several events from one message, published in order
+    * A Lua codec can hold messages back (and emit them later), so a script can batch events into one message
     * Example: `ExampleConfig/Kafka-DOE-DNP3` turns a dynamic operating envelope into IEEE 1815.2 schedule writes
   * C API 1.2
     * Translation and datetime options functions added to `C_ODC_HostAPI`

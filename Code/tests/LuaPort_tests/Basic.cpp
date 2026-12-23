@@ -56,7 +56,9 @@ TEST_CASE(SUITE("ConstructBuildEnableDisableDestroy"))
 		auto work = ios->make_work();
 		std::thread t([ios](){ios->run();});
 
+		CHECK_FALSE(PUT->Enabled());
 		PUT->Enable();
+		CHECK(PUT->Enabled());
 		Null.Enable();
 		auto event = std::make_shared<EventInfo>(EventType::OctetString,123);
 		event->SetPayload<EventType::OctetString>(OctetStringBuffer(std::string("test event")));
@@ -65,6 +67,7 @@ TEST_CASE(SUITE("ConstructBuildEnableDisableDestroy"))
 		event2->SetPayload<EventType::ControlRelayOutputBlock>(ControlRelayOutputBlock());
 		PUT->Event(event2,"test_harness",std::make_shared<std::function<void (CommandStatus)>>([] (CommandStatus){}));
 		PUT->Disable();
+		CHECK_FALSE(PUT->Enabled());
 
 		work.reset();
 		ios->run();

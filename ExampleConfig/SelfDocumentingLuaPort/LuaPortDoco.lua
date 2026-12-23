@@ -245,6 +245,43 @@ function do_example_stuff()
   odc.log.info("Here's everything under 'odc' for good measure: "..odc.EncodeJSON(odc));
   odc.log.info("...Plus all the default payloads from odc.MakePayload(): "..dump_default_payloads_json());
 
+  translation_example();
+end
+
+-- Event translation
+-- A message that the engine made from an event (odc.Serialise()). A port that has these (and the config) gets an engine.
+function Serialised(msg)
+  odc.log.info("Translation message on "..msg.channel..": "..msg.value);
+  -- and back; the cookie returns with the events
+  local ok, err = odc.Deserialise(msg.channel, msg.key, msg.value, nil, "my cookie");
+  if not ok then odc.log.error("Deserialise: "..tostring(err)) end
+end
+
+-- Events read from a message (odc.Deserialise()); publish them with odc.PublishEvent() if wanted
+function Deserialised(events, dynamic, cookie)
+  odc.log.info("Translation events: "..#events.." ("..tostring(cookie)..")");
+end
+
+-- Optional: an input failed. (It's logged anyway.)
+function TranslationError(err)
+  odc.log.error("Translation: "..err)
+end
+
+function translation_example()
+  local AnEvent = { EventType = odc.EventType.Analog, Index = 3, Payload = 230.5 };
+  -- one-off formatting of an event with a template, or a CBOR layout (given as JSON text)
+  odc.log.info("FillTemplate: "..odc.FillTemplate("<EVENTTYPE> <INDEX> = <PAYLOAD>", AnEvent));
+  odc.log.info("CBOREncode: "..odc.String2Hex(odc.CBOREncode('["<INDEX>", "<PAYLOAD>"]', AnEvent)));
+
+  -- the port's translation engine, made from the port's config ("Codecs", "DefaultChannel"),
+  -- and results come to Serialised() and Deserialised() later (never from inside the call), on this script's strand
+  assert(odc.Serialise(AnEvent));
+
+  -- the lua-protobuf modules: pb (descriptors, encode, decode), pb.io, pb.conv, pb.slice, pb.buffer and protoc (parses .proto text)
+  local pb, protoc = require "pb", require "protoc";
+  assert(protoc.new():load('syntax = "proto3"; message Reading { int32 index = 1; double value = 2; }'));
+  local bytes = pb.encode("Reading", { index = 3, value = 230.5 });
+  odc.log.info("Protobuf: "..pb.tohex(bytes).." decodes to value "..pb.decode("Reading", bytes).value);
 end
    
 function open_for_business_example()

@@ -30,6 +30,7 @@
 #include <Lua/DynamicSymbols.h>
 #include <Lua/CLua.h>
 #include <opendatacon/DataPort.h>
+#include <opendatacon/PortTranslation.h>
 
 using namespace odc;
 
@@ -41,11 +42,13 @@ public:
 
 	void Enable() override
 	{
+		enabled = true;
 		pLuaSyncStrand->post([this,h{handler_tracker}](){Enable_();});
 	}
 
 	void Disable() override
 	{
+		enabled = false;
 		pLuaSyncStrand->post([this,h{handler_tracker}](){Disable_(h);});
 	}
 
@@ -71,11 +74,24 @@ private:
 	//synchronised versions of pubil counterparts above
 	void Enable_();
 	void Disable_(const std::shared_ptr<void>& tracker);
+	void FinishDisable_(const std::shared_ptr<void>& tracker);
+
+	//Lua strand only: translation is draining before Disable(); a meanwhile Enable() waits
+	bool disabling = false;
+	bool enable_pending = false;
 	void Event_(std::shared_ptr<const EventInfo> event, const std::string& SenderName, SharedStatusCallback_t pStatusCallback);
 
 	void ExportLuaPublishEvent();
 	void ExportLuaInDemand();
 	void CallLuaGlobalVoidVoidFunc(const std::string& FnName);
+	//Calls the script's global function if present, with the arguments push pushes (returns the count)
+	template<typename F>
+	bool CallLuaGlobal(const char* FnName, F&& push);
+	bool LuaHasGlobal(const char* FnName);
+	void BuildTranslation();
+
+	//The engine, if the config has translation members (the Lua functions get a pointer to it)
+	std::unique_ptr<PortTranslation> pTranslation;
 
 	lua_State* LuaState = luaL_newstate();
 	Json::Value JSONConf;

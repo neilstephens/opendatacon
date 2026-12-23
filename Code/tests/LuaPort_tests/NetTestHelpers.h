@@ -255,7 +255,7 @@ public:
 			t.join();
 		threads.clear();
 	}
-	//Destroys the port (as when ODC shuts down) and checks that every network object it made has been destroyed
+	//Destroys the port (as when ODC shuts down) and checks that every network and translation object it made has been destroyed
 	void Destroy()
 	{
 		if(!PUT)
