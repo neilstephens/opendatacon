@@ -262,18 +262,23 @@ msSinceEpoch_t ParseDate(std::string text, const DateTimeOptions& options)
 		GetZone(text.substr(text.size()-6));
 	}
 
-	WallTime wall{};
+	//Parse at nanosecond precision so %S and %T accept up to 9 fractional digits (or none), then truncate to ms
+	//	(parsing straight to ms only accepts 3 digits).
+	//	Date and time of day are read separately: nanosecond times only span 1677 to 2262.
+	dt::fields<nanoseconds> parsed;
+	parsed.has_tod = true;
 	minutes offset = minutes::min();
 	std::istringstream input(text);
 	input.imbue(std::locale::classic());
-	input >> dt::parse(pattern,wall,offset);
+	input >> dt::parse(pattern,parsed,offset);
 
-	if(input.fail())
+	if(input.fail() || !parsed.ymd.ok() || !parsed.tod.in_conventional_range())
 		throw std::runtime_error("Invalid datetime");
 	input >> std::ws;
 	if(!input.eof())
 		throw std::runtime_error("Trailing datetime input");
 
+	WallTime wall = dt::local_days(parsed.ymd) + dt::floor<milliseconds>(parsed.tod.to_duration());
 	wall += fraction;
 	Instant instant;
 	if(offset != minutes::min())
