@@ -801,7 +801,7 @@ public:
 			case EventType::Binary:
 				return std::to_string(GetPayload<EventType::Binary>());
 			case EventType::Analog:
-				return std::to_string(GetPayload<EventType::Analog>());
+				return NumberToString(GetPayload<EventType::Analog>());
 			case EventType::Counter:
 				return std::to_string(GetPayload<EventType::Counter>());
 			case EventType::FrozenCounter:
@@ -809,7 +809,7 @@ public:
 			case EventType::BinaryOutputStatus:
 				return std::to_string(GetPayload<EventType::BinaryOutputStatus>());
 			case EventType::AnalogOutputStatus:
-				return std::to_string(GetPayload<EventType::AnalogOutputStatus>());
+				return NumberToString(GetPayload<EventType::AnalogOutputStatus>());
 			case EventType::ControlRelayOutputBlock:
 				return std::string(GetPayload<EventType::ControlRelayOutputBlock>());
 			case EventType::AnalogOutputInt16:
@@ -817,9 +817,9 @@ public:
 			case EventType::AnalogOutputInt32:
 				return std::to_string(GetPayload<EventType::AnalogOutputInt32>().first);
 			case EventType::AnalogOutputFloat32:
-				return std::to_string(GetPayload<EventType::AnalogOutputFloat32>().first);
+				return NumberToString(GetPayload<EventType::AnalogOutputFloat32>().first);
 			case EventType::AnalogOutputDouble64:
-				return std::to_string(GetPayload<EventType::AnalogOutputDouble64>().first);
+				return NumberToString(GetPayload<EventType::AnalogOutputDouble64>().first);
 			case EventType::OctetString:
 				return ToString(GetPayload<EventType::OctetString>(),D2S);
 			case EventType::BinaryQuality:
