@@ -41,6 +41,9 @@ public:
 		size_t index;
 		std::string source;
 		std::string sender;
+		//an OctetString's bytes, or the payload as text
+		std::string payload;
+		odc::QualityFlags quality;
 	};
 
 	RecordingPort(const std::string& aName, const std::string& aConfFilename, const Json::Value& aConfOverrides):
@@ -56,7 +59,15 @@ public:
 	{
 		{
 			std::lock_guard<std::mutex> lck(mtx);
-			records.push_back({event->GetEventType(), event->GetIndex(), event->GetSourcePort(), SenderName});
+			std::string payload;
+			if(event->GetEventType() == odc::EventType::OctetString)
+			{
+				auto buf = event->GetPayload<odc::EventType::OctetString>();
+				payload.assign(static_cast<const char*>(buf.data()), buf.size());
+			}
+			else if(event->HasPayload())
+				payload = event->GetPayloadString();
+			records.push_back({event->GetEventType(), event->GetIndex(), event->GetSourcePort(), SenderName, std::move(payload), event->GetQuality()});
 		}
 		(*pStatusCallback)(odc::CommandStatus::SUCCESS);
 	}
