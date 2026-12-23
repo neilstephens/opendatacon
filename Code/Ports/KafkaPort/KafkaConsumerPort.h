@@ -29,6 +29,8 @@
 
 #include "KafkaPort.h"
 #include <kafka/KafkaConsumer.h>
+#include <opendatacon/TranslationEngine.h>
+#include <atomic>
 
 using namespace odc;
 namespace KCC = kafka::clients::consumer;
@@ -55,16 +57,24 @@ protected:
 	void PortDown() override;
 
 private:
+	//The consumer and its polling are only used on the pStateSync strand (PortUp(), PortDown(), polling)
+	//	(The consumer can outlive the port's session while codecs finish: its callbacks only get a weak reference)
 	std::shared_ptr<KCC::KafkaConsumer> pKafkaConsumer = nullptr;
 	std::set<kafka::Topic> mTopics;
 	bool subscribed = false;
 	size_t PollBackoff_ms = 1;
+	//scheduled polls use this timer; when it's gone the chain stops
 	std::shared_ptr<asio::steady_timer> pPollTimer = nullptr;
+	//next offset per partition, from records fed to the codecs (committed on revoke)
+	kafka::TopicPartitionOffsets FedOffsets;
 	void BuildConsumer();
-	void RebalanceCallback(kafka::clients::consumer::RebalanceEventType et, const kafka::TopicPartitions& tps);
+	void RebalanceCallback(const std::weak_ptr<KCC::KafkaConsumer>& weak_consumer, kafka::clients::consumer::RebalanceEventType et, const kafka::TopicPartitions& tps);
 	void Subscribe();
 	void Poll(std::weak_ptr<asio::steady_timer> wTimer);
 	void ProcessRecord(const KCC::ConsumerRecord& record);
+	void PublishEvents(EventsOut&& events);
+	//records fed to the codecs and not yet finished; polling backs off when there are too many
+	std::atomic<size_t> RecordsInFlight {0};
 };
 
 #endif // KAFKACONSUMERPORT_H

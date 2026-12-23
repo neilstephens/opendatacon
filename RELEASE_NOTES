@@ -19,6 +19,10 @@
     * Log sinks
     * Now plugins: `LuaCodecs`, `LuaLogging`, `TCPLogging` and `SyslogLogging`
       * The main config's `LuaLog`, `TCPLog` and `SyslogLog` are gone**: use a `Plugins` entry or `add_logsink`
+  * KafkaPort
+    * Uses the new translation codecs
+    * `PublishSequenceGuarantee` and `MaxRecordsInFlight` options
+    * Finishes translating and sending before it's disabled
 
 ## 1.12.0
   * New ICCPPort for IEC 60870-6 TASE.2

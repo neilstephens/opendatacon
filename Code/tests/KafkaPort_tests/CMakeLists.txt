@@ -22,3 +22,8 @@ project(KafkaPort_tests)
 file(GLOB ${PROJECT_NAME}_SRC *.cpp *.h ../PortLoader.cpp ../PortLoader.h)
 
 add_test_executable(${PROJECT_NAME} ${${PROJECT_NAME}_SRC})
+#the Lua codecs are loaded from their plugin
+if(TARGET LuaCodecs)
+	add_dependencies(${PROJECT_NAME} LuaCodecs)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_LUA_CODECS)
+endif()

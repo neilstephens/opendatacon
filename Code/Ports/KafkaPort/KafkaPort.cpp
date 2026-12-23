@@ -124,7 +124,7 @@ void KafkaPort::ProcessElements(const Json::Value& JSONRoot)
 				pConf->NativeKafkaProperties.put(memberName, JSONRoot["NativeKafkaProperties"][memberName].asString());
 			}
 			else
-				Log.Error("NativeKafkaProperties member '{}' is not a simple value; ignoring.", memberName);
+				throw std::runtime_error("NativeKafkaProperties member '" + memberName + "' has to be a string, number or boolean");
 		}
 	}
 	if(JSONRoot.isMember("ShareKafkaClient"))
@@ -140,13 +140,17 @@ void KafkaPort::ProcessElements(const Json::Value& JSONRoot)
 		else if(JSONRoot["ServerType"].asString() == "MANUAL")
 			pConf->ServerType = server_type_t::MANUAL;
 		else
-		{
-			Log.Warn("Invalid KafkaPort server type: '{}'.", JSONRoot["ServerType"].asString());
-		}
+			throw std::runtime_error("Invalid KafkaPort ServerType '" + JSONRoot["ServerType"].asString() + "': it can be ONDEMAND, PERSISTENT or MANUAL");
 	}
 	if(JSONRoot.isMember("SharedKafkaClientKey"))
 	{
 		pConf->SharedKafkaClientKey = JSONRoot["SharedKafkaClientKey"].asString();
+	}
+	if(JSONRoot.isMember("MaxRecordsInFlight"))
+	{
+		pConf->MaxRecordsInFlight = JSONRoot["MaxRecordsInFlight"].asUInt();
+		if(pConf->MaxRecordsInFlight == 0)
+			throw std::runtime_error("MaxRecordsInFlight has to be at least 1 (with 0 nothing would be read)");
 	}
 	if(JSONRoot.isMember("MaxPollIntervalms"))
 	{
@@ -157,7 +161,7 @@ void KafkaPort::ProcessElements(const Json::Value& JSONRoot)
 		pConf->Translation.DefaultChannel = JSONRoot["DefaultTopic"].asString();
 	}
 
-	//The payload/key translation options, ie. TranslationMethod, DefaultTemplate, DefaultKey, OctetStringFormat etc.
+	//Payload/key translation options: Codecs, DefaultPayloadCodec, DefaultKeyCodec, OctetStringFormat etc.
 	ParseTranslationSettings(JSONRoot, pConf->Translation);
 
 	if(JSONRoot.isMember("BlockUnknownPoints"))

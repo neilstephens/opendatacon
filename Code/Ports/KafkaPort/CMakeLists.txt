@@ -41,7 +41,6 @@ if(WIN32 AND ODC_ASIO_SSL)
 endif()
 
 target_link_libraries(${PROJECT_NAME} RdKafka::rdkafka)
-#Lua translation is provided by the LuaWrappers library, if it's built. It's loaded by libODC when needed.
 target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE
 	${CMAKE_SOURCE_DIR}/Code/submodules/modern-cpp-kafka/include)
 

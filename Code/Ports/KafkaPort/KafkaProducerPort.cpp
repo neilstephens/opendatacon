@@ -28,7 +28,7 @@
 #include "KafkaPort.h"
 #include "KafkaPortConf.h"
 #include "opendatacon/util.h"
-#include <opendatacon/TranslationEngine.h>
+#include <opendatacon/PortTranslation.h>
 #include <kafka/Types.h>
 #include <opendatacon/IOTypes.h>
 #include <opendatacon/asio.h>
@@ -43,10 +43,22 @@ void KafkaProducerPort::Build()
 	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
 
 	//resolve keys and build the serialisers
+	auto weak_self = weak_from_this();
+	PortTranslation::Outputs outputs;
+	outputs.Messages = [weak_self,this](TranslationEngine::Message&& msg)
+				 {
+					 if(auto self = weak_self.lock())
+						 Send(std::move(msg));
+				 };
+	outputs.Errors = [weak_self,this](const std::string& err)
+			     {
+				     if(auto self = weak_self.lock())
+					     Log.Error("{}: Failed to serialise an event: {}", Name, err);
+			     };
 	try
 	{
 		static const PointTranslationMap empty_ptm;
-		pConf->pEngine = TranslationEngine::Create(pConf->Translation, pConf->pPointMap ? *pConf->pPointMap : empty_ptm, TranslationEngine::Direction::Forward);
+		pConf->pEngine = PortTranslation::Create(pConf->Translation, pConf->pPointMap ? *pConf->pPointMap : empty_ptm, std::move(outputs));
 	}
 	catch(const std::exception& e)
 	{
@@ -67,16 +79,9 @@ void KafkaProducerPort::Build()
 			{
 				auto dummy_event = std::make_shared<EventInfo>(*init_events[source].back());
 				dummy_event->SetPayload();
-				try
-				{
-					auto msg = pConf->pEngine->Serialise(dummy_event, "");
-					if(!msg.Deferred)
-						Log.Trace("{} -> {}: {} {}: {}", source, Name, msg.Channel, std::string(msg.Key.begin(),msg.Key.end()), std::string(msg.Value.begin(),msg.Value.end()));
-				}
-				catch(const std::exception& e)
-				{
-					Log.Trace("{} -> {}: Failed to serialise: {}", source, Name, e.what());
-				}
+				auto pToken = std::make_shared<FeedToken>();
+				pToken->TraceSource = source;
+				pConf->pEngine->Feed(dummy_event, "", {}, "", pToken);
 			}
 		}
 	}
@@ -87,13 +92,23 @@ void KafkaProducerPort::Build()
 //only call this on the pStateSync strand
 void KafkaProducerPort::PortUp()
 {
-	if(pKafkaProducer) return;
+	if(pKafkaProducer)
+	{
+		//going down, still has its producer
+		if(ProducerClosing)
+		{
+			ProducerClosing = false;
+			PublishEvent(ConnectState::CONNECTED);
+		}
+		return;
+	}
 	PublishEvent(ConnectState::CONNECTED);
 	try
 	{
-		pKafkaProducer = KafkaPort::Build<KCP::KafkaProducer>("Producer");
-		if(!pKafkaProducer)
+		auto pProducer = KafkaPort::Build<KCP::KafkaProducer>("Producer");
+		if(!pProducer)
 			throw std::runtime_error(Name+": Failed to build KafkaProducer.");
+		std::atomic_store(&pKafkaProducer, pProducer);
 	}
 	catch(const std::exception& e)
 	{
@@ -105,9 +120,28 @@ void KafkaProducerPort::PortUp()
 //only call this on the pStateSync strand
 void KafkaProducerPort::PortDown()
 {
-	if(!pKafkaProducer) return;
+	if(!pKafkaProducer || ProducerClosing) return;
 	PublishEvent(ConnectState::DISCONNECTED);
-	pKafkaProducer.reset();
+	//what the serialisers were given is sent before the producer goes
+	ProducerClosing = true;
+	//(an earlier drain finishing after a down/up/down cycle mustn't drop the producer)
+	const auto epoch = ++CloseEpoch;
+	auto pProducer = pKafkaProducer;
+	auto weak_self = weak_from_this();
+	auto pConf = static_cast<KafkaPortConf*>(this->pConf.get());
+	pConf->pEngine->Drain([weak_self,this,pProducer,epoch](bool)
+		{
+			if(auto self = weak_self.lock())
+				pStateSync->post([weak_self,this,pProducer,epoch]()
+					{
+						if(auto self = weak_self.lock())
+							if(ProducerClosing && CloseEpoch == epoch && pKafkaProducer == pProducer)
+							{
+								ProducerClosing = false;
+								std::atomic_store(&pKafkaProducer, std::shared_ptr<KCP::KafkaProducer>());
+							}
+					});
+		});
 }
 
 
@@ -125,7 +159,7 @@ void KafkaProducerPort::Event(std::shared_ptr<const EventInfo> event, const std:
 		return;
 	}
 
-	if(!pKafkaProducer)
+	if(!std::atomic_load(&pKafkaProducer) || ProducerClosing)
 	{
 		(*pStatusCallback)(odc::CommandStatus::UNDEFINED);
 		return;
@@ -220,57 +254,66 @@ void KafkaProducerPort::Event(std::shared_ptr<const EventInfo> event, const std:
 		return;
 	}
 
-	TranslationEngine::Message msg;
-	try
-	{
-		msg = pConf->pEngine->Serialise(ultimate_event, SenderName);
-	}
-	catch(const std::exception& e)
-	{
-		Log.Error("{}: Failed to serialise event from {}(Source: {}): {}({}): {}",
-			Name, SenderName, ultimate_event->GetSourcePort(), ToString(ultimate_event->GetEventType()), ultimate_event->GetIndex(), e.what());
-		(*pStatusCallback)(odc::CommandStatus::NOT_SUPPORTED);
-		return;
-	}
-	if(msg.Deferred) //the serialiser is batching: the event is taken care of
-	{
-		(*pStatusCallback)(odc::CommandStatus::SUCCESS);
-		return;
-	}
-	Send(msg.Channel, OctetStringBuffer(std::move(msg.Key)), OctetStringBuffer(std::move(msg.Value)), pStatusCallback);
+	//the status callback runs once the event is translated and its messages delivered
+	auto pToken = std::make_shared<FeedToken>();
+	pToken->pStatusCallback = pStatusCallback;
+	pConf->pEngine->Feed(ultimate_event, SenderName, {}, "", pToken, [pToken](bool ok){ pToken->TranslationDone(ok); });
 }
 
-void KafkaProducerPort::Send(const kafka::Topic& topic, const OctetStringBuffer& key_buffer, const OctetStringBuffer& val_buffer, SharedStatusCallback_t pStatusCallback)
+void KafkaProducerPort::Send(TranslationEngine::Message&& msg)
 {
+	auto pToken = std::static_pointer_cast<FeedToken>(msg.Cookie);
+	if(!pToken)
+		pToken = std::make_shared<FeedToken>(); //emitted by a translator, not for an event
+	if(!pToken->TraceSource.empty())
+	{
+		Log.Trace("{} -> {}: {} {}: {}", pToken->TraceSource, Name, msg.Channel, std::string(msg.Key.begin(),msg.Key.end()), std::string(msg.Value.begin(),msg.Value.end()));
+		return;
+	}
+	Send(msg.Channel, OctetStringBuffer(std::move(msg.Key)), OctetStringBuffer(std::move(msg.Value)), pToken);
+}
+
+void KafkaProducerPort::Send(const kafka::Topic& topic, const OctetStringBuffer& key_buffer, const OctetStringBuffer& val_buffer, const std::shared_ptr<FeedToken>& pToken)
+{
+	auto pProducer = std::atomic_load(&pKafkaProducer);
+	if(!pProducer)
+	{
+		pToken->Failed = true;
+		return;
+	}
 	KCP::ProducerRecord record(topic, kafka::Key(key_buffer.data(),key_buffer.size()), kafka::Value(val_buffer.data(), val_buffer.size()));
 
-	auto deliveryCb = [this,key_buffer,val_buffer,pStatusCallback](const KCP::RecordMetadata& metadata, const kafka::Error& error)
+	++pToken->Pending;
+	//(the producer can outlive the port: only log while the port exists)
+	auto deliveryCb = [weak_self = weak_from_this(),this,key_buffer,val_buffer,pToken](const KCP::RecordMetadata& metadata, const kafka::Error& error)
 				{
+					auto self = weak_self.lock();
 					if (!error)
 					{
-						if(Log.ShouldLog(spdlog::level::trace))
+						if(self && Log.ShouldLog(spdlog::level::trace))
 							Log.Trace("{}: Message delivered: {}", Name, metadata.toString());
-						(*pStatusCallback)(odc::CommandStatus::SUCCESS);
+						pToken->Delivered(true);
 					}
 					else
 					{
-						Log.Error("{}: Message failed to be delivered: {}: {}", Name, metadata.toString(), error.toString());
-						(*pStatusCallback)(odc::CommandStatus::DOWNSTREAM_FAIL);
+						if(self)
+							Log.Error("{}: Message failed to be delivered: {}: {}", Name, metadata.toString(), error.toString());
+						pToken->Delivered(false);
 					}
 				};
 
 	kafka::Error err;
-	pKafkaProducer->send(record, deliveryCb, err);
+	pProducer->send(record, deliveryCb, err);
 	if(err)
 	{
 		Log.Error("{}: Failed to send message: {}", Name, err.toString());
-		(*pStatusCallback)(odc::CommandStatus::DOWNSTREAM_FAIL);
+		pToken->Delivered(false);
 	}
 
 	// Poll events (e.g. message delivery callback)
 	try
 	{
-		pKafkaProducer->pollEvents(std::chrono::milliseconds::zero());
+		pProducer->pollEvents(std::chrono::milliseconds::zero());
 	}
 	catch (const std::exception& e)
 	{
