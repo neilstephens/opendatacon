@@ -28,9 +28,14 @@ add_dependencies(${PROJECT_NAME} legacy_c_api_test)
 target_compile_definitions(${PROJECT_NAME} PRIVATE LEGACY_C_API_LIBRARY="$<TARGET_FILE:legacy_c_api_test>")
 target_link_libraries(${PROJECT_NAME} ODC CAPI ${DL})
 odc_apply_common_pch(${PROJECT_NAME})
+#a Lua codec is loaded from its plugin
+if(TARGET LuaCodecs)
+	add_dependencies(${PROJECT_NAME} LuaCodecs)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE ODC_LUA_CODECS)
+endif()
 
 # PCH is C++-only
-set_source_files_properties(mock_c_port.c mock_c_transform.c mock_c_ui.c PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+set_source_files_properties(mock_c_port.c mock_c_transform.c PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
 # Export symbols so GetCurrentModule() + LoadSymbol can find mock C API functions
 set_property(TARGET ${PROJECT_NAME} PROPERTY ENABLE_EXPORTS ON)

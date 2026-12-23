@@ -21,7 +21,7 @@
  * C_Port.cpp
  *
  *  Created on: 23/05/2026
- *      Author: C API auto-generated
+ *      Author: Neil Stephens
  */
 
 #include "CAPI/C_Port.h"
@@ -59,31 +59,14 @@ C_Port::C_Port(const std::string& aType, const std::string& aName,
 	const std::string& aConfFilename, const Json::Value& aConfOverrides,
 	module_ptr lib_handle, const std::string& aLoggerName):
 	DataPort(aName, aConfFilename, aConfOverrides),
-	Type(aType),
-	ModuleLog(aLoggerName.empty() ? aType+"Port" : aLoggerName),
-	ModuleVersion(aLoggerName.empty() ? aType+"Port" : aLoggerName),
-	c_inst(nullptr),
+	C_Instance("C_Port", aType, aName, lib_handle, aLoggerName, aType+"Port"),
 	p_create(nullptr), p_destroy(nullptr),
 	p_build(nullptr), p_enable(nullptr), p_disable(nullptr),
 	p_event(nullptr),
 	p_stats_json(nullptr), p_state_json(nullptr),
-	p_status_json(nullptr), p_free_str(nullptr)
+	p_status_json(nullptr), p_free_str(nullptr),
+	p_serialised(nullptr), p_deserialised(nullptr), p_translation_error(nullptr)
 {
-	// Check the API version matches
-	auto c_api_version = reinterpret_cast<decltype(&odc_c_api_version)>(LoadSymbol(lib_handle, "odc_c_api_version"));
-	if(!c_api_version)
-	{
-		if(auto log = odc::spdlog_get("opendatacon"))
-			log->error("C_Port '{}': missing C API version symbol", aName);
-		throw std::runtime_error("C_Port missing C API version symbol");
-	}
-	if(!odc::CAPIVersionCompatible(c_api_version()))
-	{
-		if(auto log = odc::spdlog_get("opendatacon"))
-			log->error("C_Port '{}': C API version mismatch (host is {}, library is {})", aName, ODC_C_API_VERSION, c_api_version());
-		throw std::runtime_error("C_Port C API version mismatch");
-	}
-
 	// Resolve required symbols — types derived from odc_c_api.h via decltype
 	p_create  = reinterpret_cast<decltype(p_create)>(LoadSymbol(lib_handle, "odc_port_create"));
 	p_destroy = reinterpret_cast<decltype(p_destroy)>(LoadSymbol(lib_handle, "odc_port_destroy"));
@@ -97,6 +80,9 @@ C_Port::C_Port(const std::string& aType, const std::string& aName,
 	p_state_json  = reinterpret_cast<decltype(p_state_json)>(LoadSymbol(lib_handle, "odc_port_state_json"));
 	p_status_json = reinterpret_cast<decltype(p_status_json)>(LoadSymbol(lib_handle, "odc_port_status_json"));
 	p_free_str    = reinterpret_cast<decltype(p_free_str)>(LoadSymbol(lib_handle, "odc_port_free_string"));
+	p_serialised  = reinterpret_cast<decltype(p_serialised)>(LoadSymbol(lib_handle, "odc_port_serialised"));
+	p_deserialised = reinterpret_cast<decltype(p_deserialised)>(LoadSymbol(lib_handle, "odc_port_deserialised"));
+	p_translation_error = reinterpret_cast<decltype(p_translation_error)>(LoadSymbol(lib_handle, "odc_port_translation_error"));
 
 	if(!p_create || !p_destroy || !p_build || !p_enable || !p_disable || !p_event)
 	{
@@ -105,54 +91,119 @@ C_Port::C_Port(const std::string& aType, const std::string& aName,
 		throw std::runtime_error("C_Port missing required C API symbols");
 	}
 
-	// Pass the host API vtable to the library — must happen before any
-	// odc_port_create() call so the library can use host services immediately.
-	{
-		auto p_lib_init = reinterpret_cast<void (*)(C_ODC_HostAPI*)>(
-			LoadSymbol(lib_handle, "odc_library_init"));
-		if(p_lib_init)
-			p_lib_init(&g_host_api);
-	}
-
-	c_inst = p_create(Type.c_str(), aName.c_str());
-	C_Port_instances[c_inst] = this;
-
 	ProcessFile();
-	ModuleVersion.Read(lib_handle);
+	Created(p_create(Type.c_str(), aName.c_str(), ConfigStr.c_str()), p_destroy);
 }
 
 C_Port::~C_Port()
 {
-	if(c_inst)
-	{
-		std::weak_ptr<void> tracker = handler_tracker;
-		handler_tracker.reset();
-		while(!tracker.expired() && !pIOS->stopped())
-			if(!pIOS->poll_one()) std::this_thread::yield();
-
-		if(p_destroy)
-			p_destroy(c_inst);
-
-		C_Port_instances.erase(c_inst);
-	}
+	//no more calls into the library
+	if(pTranslation)
+		pTranslation->Close();
+	Destroy();
 }
 
 void C_Port::Enable_()
 {
+	//an enable waits for the disable in progress
+	if(disabling)
+	{
+		enable_pending = true;
+		return;
+	}
 	if(p_enable)
-		p_enable(c_inst);
+		p_enable(GetCInst());
 }
 
 void C_Port::Disable_()
 {
-	if(p_disable)
-		p_disable(c_inst);
+	enable_pending = false;
+	if(disabling)
+		return;
+	if(!pTranslation)
+	{
+		p_disable(GetCInst());
+		return;
+	}
+	//fed input is processed and its outputs made before the library is told
+	disabling = true;
+	pTranslation->Drain([this,h{handler_tracker}](bool)
+		{
+			pSyncStrand->post([this,h]()
+				{
+					disabling = false;
+					p_disable(GetCInst());
+					if(std::exchange(enable_pending,false))
+						p_enable(GetCInst());
+				});
+		});
 }
 
 void C_Port::Build()
 {
+	PortTranslation::Outputs outputs;
+	if(p_serialised)
+		outputs.Messages = [this](TranslationEngine::Message&& msg) { Serialised_(std::move(msg)); }
+	;
+	if(p_deserialised)
+		outputs.Events = [this](EventsOut&& events) { Deserialised_(std::move(events)); }
+	;
+	outputs.Errors = [this](const std::string& err)
+			     {
+				     Log(C_LogLevel_Error, "Translation: "+err);
+				     if(p_translation_error)
+					     p_translation_error(GetCInst(), err.c_str());
+			     };
+	//channels are known once the library has built
+	try
+	{
+		pTranslation = PortTranslation::Create(configJSON, std::move(outputs), GetStrand(), GetHandlerTracker());
+	}
+	catch(const std::exception& e)
+	{
+		Log(C_LogLevel_Error, std::string("Failed to build the translation: ")+e.what());
+		throw;
+	}
 	if(p_build)
-		p_build(c_inst);
+		p_build(GetCInst());
+}
+
+void C_Port::Serialised_(TranslationEngine::Message&& msg)
+{
+	C_TranslationMessage out{};
+	out.channel = msg.Channel.c_str();
+	out.key = msg.Key.data();
+	out.key_size = msg.Key.size();
+	out.value = msg.Value.data();
+	out.value_size = msg.Value.size();
+	out.variant = msg.Variant.c_str();
+	out.cookie = msg.Cookie.get();
+	p_serialised(GetCInst(), &out);
+}
+
+void C_Port::Deserialised_(EventsOut&& events)
+{
+	std::vector<C_EventInfo> cevents(events.Items.size());
+	for(size_t i = 0; i < events.Items.size(); ++i)
+		EventToC(*events.Items[i].Event, cevents[i]);
+	std::vector<std::string> strings;
+	strings.reserve(events.Envelope.size());
+	std::vector<C_DynamicValue> dynamic;
+	for(const auto& d : events.Envelope)
+		dynamic.push_back(DynamicToC(d, strings));
+	//the library owns the callbacks it's given
+	std::vector<C_StatusCallback*> status_callbacks;
+	if(std::any_of(events.Items.begin(), events.Items.end(), [](const auto& i) { return bool(i.OnStatus); }))
+		for(const auto& item : events.Items)
+			status_callbacks.push_back(item.OnStatus ? new C_StatusCallback(std::make_shared<std::function<void (CommandStatus)>>(item.OnStatus)) : nullptr);
+	C_TranslationEvents out{};
+	out.cookie = events.Cookie.get();
+	out.event_count = cevents.size();
+	out.events = cevents.data();
+	out.dynamic_count = dynamic.size();
+	out.dynamic = dynamic.data();
+	out.status_callbacks = status_callbacks.empty() ? nullptr : status_callbacks.data();
+	p_deserialised(GetCInst(), &out);
 }
 
 void C_Port::ProcessElements(const Json::Value& JSONRoot)
@@ -171,41 +222,21 @@ void C_Port::ProcessElements(const Json::Value& JSONRoot)
 		}();
 	std::ostringstream ss;
 	writer->write(configJSON, &ss);
-	configJSONstr = ss.str();
-}
-
-void C_Port::Log(uint8_t level, const std::string& msg)
-{
-	if(auto log = ModuleLog.GetLog())
-		log->log(static_cast<spdlog::level::level_enum>(level), "{}: {}", Name, msg);
-}
-
-bool C_Port::ShouldLog(uint8_t level) const
-{
-	return ModuleLog.ShouldLog(static_cast<spdlog::level::level_enum>(level));
+	ConfigStr = ss.str();
 }
 
 void C_Port::Event_(std::shared_ptr<const EventInfo> event, const std::string& SenderName,
 	SharedStatusCallback_t pStatusCallback)
 {
-	if(!p_event)
+	if(!p_event || disabling)
 	{
 		if(pStatusCallback)
 			(*pStatusCallback)(CommandStatus::UNDEFINED);
 		return;
 	}
 
-	C_EventInfo cevt;
-	cevt.event_type  = static_cast<uint8_t>(event->GetEventType());
-	cevt.index       = event->GetIndex();
-	cevt.timestamp   = event->GetTimestamp();
-	cevt.quality     = static_cast<uint16_t>(event->GetQuality());
-	cevt.source_port = event->GetSourcePort().c_str();
-
-	// Zero union before serializing (safety)
-	memset(&cevt.payload, 0, sizeof(cevt.payload));
-	if(event->HasPayload())
-		SerializePayload(*event, &cevt.payload);
+	C_EventInfo cevt = C_EVENT_INFO_INIT;
+	EventToC(*event, cevt);
 
 	// Wrap the status callback
 	auto* cb_wrapper = pStatusCallback
@@ -213,14 +244,14 @@ void C_Port::Event_(std::shared_ptr<const EventInfo> event, const std::string& S
 		[pStatusCallback](CommandStatus s) { (*pStatusCallback)(s); }))
 	      : nullptr;
 
-	p_event(c_inst, &cevt, SenderName.c_str(), cb_wrapper);
+	p_event(GetCInst(), &cevt, SenderName.c_str(), cb_wrapper);
 }
 
 const Json::Value C_Port::GetStatistics_() const
 {
 	if(!p_stats_json)
 		return Json::Value();
-	const char* json_str = p_stats_json(c_inst);
+	const char* json_str = p_stats_json(GetCInst());
 	if(!json_str)
 		return Json::Value();
 	auto val = ParseJsonString(json_str);
@@ -233,7 +264,7 @@ const Json::Value C_Port::GetCurrentState_() const
 {
 	if(!p_state_json)
 		return Json::Value();
-	const char* json_str = p_state_json(c_inst);
+	const char* json_str = p_state_json(GetCInst());
 	if(!json_str)
 		return Json::Value();
 	auto val = ParseJsonString(json_str);
@@ -246,7 +277,7 @@ const Json::Value C_Port::GetStatus_() const
 {
 	if(!p_status_json)
 		return Json::Value();
-	const char* json_str = p_status_json(c_inst);
+	const char* json_str = p_status_json(GetCInst());
 	if(!json_str)
 		return Json::Value();
 	auto val = ParseJsonString(json_str);

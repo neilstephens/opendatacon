@@ -28,12 +28,10 @@
  *  the required odc_port_* symbols.
  *
  *  Key points:
- *    - odc_port_create() receives (type, name) — type comes from config
- *    - During odc_port_build(), call odc_GetConfigJSON(inst) to read
- *      the full resolved config JSON
- *    - Use odc_Log(inst, level, msg) for logging
- *    - Use odc_PublishEvent(inst, event, cb, handle) to publish events
- *    - Use odc_InvokeStatusCallback(&cb, status) to respond
+ *    - odc_port_create(type, name, config_json) returns a unique non-NULL
+ *      instance, which host calls take as their first argument
+ *    - Use the host API (c_odc->log, publish_event, ...) for host services
+ *    - Use c_odc->invoke_status_callback(&cb, status) to respond
  */
 
 #include <opendatacon/odc_c_api.h>
@@ -62,7 +60,7 @@ struct mock_port_state
 
 const char* odc_c_api_version(void)
 {
-	return "1.0";
+	return "2.0";
 }
 
 const char* odc_module_version(void)
@@ -70,8 +68,9 @@ const char* odc_module_version(void)
 	return "0.3.2";
 }
 
-void* odc_port_create(const char* type, const char* name)
+void* odc_port_create(const char* type, const char* name, const char* config_json)
 {
+	(void)config_json;
 	struct mock_port_state* state = (struct mock_port_state*)calloc(1, sizeof(struct mock_port_state));
 	if(state)
 	{
@@ -99,21 +98,51 @@ void odc_port_build(void* inst)
 	/* Demonstrate retrieving config JSON during build */
 	const char* json = c_odc ? c_odc->get_config_json(inst) : NULL;
 	if(json)
-		c_odc->log(inst, C_LOG_LEVEL_INFO, "mock_c_port: build with config available");
+		c_odc->log(inst, C_LogLevel_Info, "mock_c_port: build with config available");
 }
+
+void (*mock_enable_hook)(void* inst) = NULL;
 
 void odc_port_enable(void* inst)
 {
 	if(!inst)
 		return;
 	((struct mock_port_state*)inst)->enabled = 1;
+	if(mock_enable_hook)
+		mock_enable_hook(inst);
 }
+
+/* Hooks a test sets to observe translation outputs and disable */
+void (*mock_serialised_hook)(void* inst, const struct C_TranslationMessage* message) = NULL;
+void (*mock_deserialised_hook)(void* inst, const struct C_TranslationEvents* events) = NULL;
+void (*mock_translation_error_hook)(void* inst, const char* error) = NULL;
+void (*mock_disable_hook)(void* inst) = NULL;
 
 void odc_port_disable(void* inst)
 {
 	if(!inst)
 		return;
 	((struct mock_port_state*)inst)->enabled = 0;
+	if(mock_disable_hook)
+		mock_disable_hook(inst);
+}
+
+void odc_port_serialised(void* inst, const struct C_TranslationMessage* message)
+{
+	if(mock_serialised_hook)
+		mock_serialised_hook(inst, message);
+}
+
+void odc_port_deserialised(void* inst, const struct C_TranslationEvents* events)
+{
+	if(mock_deserialised_hook)
+		mock_deserialised_hook(inst, events);
+}
+
+void odc_port_translation_error(void* inst, const char* error)
+{
+	if(mock_translation_error_hook)
+		mock_translation_error_hook(inst, error);
 }
 
 void odc_port_event(void* inst, const struct C_EventInfo* event, const char* sender, C_StatusCallback* cb)

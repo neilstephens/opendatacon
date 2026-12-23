@@ -1,3 +1,28 @@
+/*	opendatacon
+ *
+ *	Copyright (c) 2014:
+ *
+ *		DCrip3fJguWgVCLrZFfA7sIGgvx1Ou3fHfCxnrz4svAi
+ *		yxeOtDhDCXf1Z4ApgXvX5ahqQmzRfJ2DoX8S05SqHA==
+ *
+ *	Licensed under the Apache License, Version 2.0 (the "License");
+ *	you may not use this file except in compliance with the License.
+ *	You may obtain a copy of the License at
+ *
+ *		http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *	Unless required by applicable law or agreed to in writing, software
+ *	distributed under the License is distributed on an "AS IS" BASIS,
+ *	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *	See the License for the specific language governing permissions and
+ *	limitations under the License.
+ */
+/*
+ * odc_c_api.h
+ *
+ *  Author: Neil Stephens
+ */
+
 #ifndef ODC_C_API_H
 #define ODC_C_API_H
 
@@ -9,25 +34,34 @@
 extern "C" {
 #endif
 
-/* Version is "major.minor".
-   A library can be loaded by a host if the major versions are equal, and the library's minor
-   version is not greater than the host's.
-     - minor is bumped for backward compatible additions (eg. new C_ODC_HostAPI members,
-       which are only ever appended to the end of the struct)
-     - major is bumped when something is removed, reordered or changes signature
-   1.1: translation functions added to C_ODC_HostAPI
-   1.2: datetime options added to C_ODC_HostAPI */
-#define ODC_C_API_VERSION "1.2"
-/* ------------------------------------------------------------------ */
-/*  Version detection                                                 */
-/*  If a shared library exports this symbol, the loader treats it     */
-/*  as a C API library and creates the appropriate C++ wrapper.       */
-/* ------------------------------------------------------------------ */
+/*
+ *
+ * Version is "major.minor".
+ * A library can be loaded by a host if the major versions are equal, and the library's minor
+ * version is not greater than the host's.
+ *   - minor is bumped for backward compatible additions (eg. new C_ODC_HostAPI members,
+ *     which are only ever appended to the end of the struct)
+ *   - major is bumped when structs change, something is removed, reordered or changes signature
+ *
+ * Vesion 2.0:
+ *      - Supports port or transform; C plugins (user interfaces) are gone: they were never fully supported.
+ *      - Transform event callback pattern changed to match port event status callbacks
+ *      - More consistent C_<Enum>_<Value> names.
+ *      - The datetime functions take C_DateTimeOptions instead of a format string.
+ *      - A port can translate: the host builds the engine from the port's config, and the port gets the results in
+ *        odc_port_serialised() and odc_port_deserialised(). Every call into a port or transform runs on its strand.
+ *
+ */
+#define ODC_C_API_VERSION "2.0"
+
+/* -------------------------------------------------------------------- */
+/*  Mandatory: C module returns which API version it was built against. */
+/* -------------------------------------------------------------------- */
 const char* odc_c_api_version(void);
 
-/* Optional module release version, for display in the version UI command.
-   If omitted (or if it returns NULL), the host reports "unknown".
-   The returned string must remain valid while the library is loaded. */
+/* -------------------------------------------------------------------- */
+/* Optional: C module version, for display in the version UI command.   */
+/* -------------------------------------------------------------------- */
 const char* odc_module_version(void);
 
 /* ------------------------------------------------------------------ */
@@ -117,27 +151,34 @@ enum C_ConnectState
 	C_ConnectState_UNDEFINED    = 4
 };
 
-/* Log levels — integer values match spdlog::level_enum                     */
-#define C_LOG_LEVEL_TRACE     0
-#define C_LOG_LEVEL_DEBUG     1
-#define C_LOG_LEVEL_INFO      2
-#define C_LOG_LEVEL_WARN      3
-#define C_LOG_LEVEL_ERROR     4
-#define C_LOG_LEVEL_CRITICAL  5
-#define C_LOG_LEVEL_OFF       6
+/* -------------------------------------------------------------------- */
+/* Log levels — values match spdlog::level_enum                         */
+/* -------------------------------------------------------------------- */
+enum C_LogLevel
+{
+	C_LogLevel_Trace    = 0,
+	C_LogLevel_Debug    = 1,
+	C_LogLevel_Info     = 2,
+	C_LogLevel_Warn     = 3,
+	C_LogLevel_Error    = 4,
+	C_LogLevel_Critical = 5,
+	C_LogLevel_Off      = 6
+};
 
-/* Convenience log macros for native C ports.
- * These assume the port stores its host API vtable pointer as 'odc'
- * (the conventional name set by odc_library_init).  A port that uses a
+/* Convenience log macros for native C modules.
+ * These assume the module stores its host API vtable pointer as 'odc'
+ * (the conventional name set by odc_library_init).  A module that uses a
  * different variable name can define its own equivalents. */
-#define odc_LogTrace(inst, msg)    odc->log((inst), C_LOG_LEVEL_TRACE,    (msg))
-#define odc_LogDebug(inst, msg)    odc->log((inst), C_LOG_LEVEL_DEBUG,    (msg))
-#define odc_LogInfo(inst, msg)     odc->log((inst), C_LOG_LEVEL_INFO,     (msg))
-#define odc_LogWarn(inst, msg)     odc->log((inst), C_LOG_LEVEL_WARN,     (msg))
-#define odc_LogError(inst, msg)    odc->log((inst), C_LOG_LEVEL_ERROR,    (msg))
-#define odc_LogCritical(inst, msg) odc->log((inst), C_LOG_LEVEL_CRITICAL, (msg))
+#define odc_LogTrace(inst, msg)    odc->log((inst), C_LogLevel_Trace,    (msg))
+#define odc_LogDebug(inst, msg)    odc->log((inst), C_LogLevel_Debug,    (msg))
+#define odc_LogInfo(inst, msg)     odc->log((inst), C_LogLevel_Info,     (msg))
+#define odc_LogWarn(inst, msg)     odc->log((inst), C_LogLevel_Warn,     (msg))
+#define odc_LogError(inst, msg)    odc->log((inst), C_LogLevel_Error,    (msg))
+#define odc_LogCritical(inst, msg) odc->log((inst), C_LogLevel_Critical, (msg))
 
-/* Bit flags — values match odc::QualityFlags */
+/* --------------------------------------------------------------------------------------------------- */
+/* Bit flags — values match odc::QualityFlags (the quality of an event is a uint16_t bitmask of these) */
+/* --------------------------------------------------------------------------------------------------- */
 enum C_QualityFlags
 {
 	C_QualityFlags_NONE          = 0,
@@ -166,8 +207,10 @@ struct C_ControlRelayOutputBlock
 	uint8_t status; /* C_CommandStatus */
 };
 
-/* Tagged union covering every EventType payload.
-   The tag is the C_EventType stored in C_EventInfo.event_type. */
+/* -------------------------------------------------------------------- */
+/* Tagged union covering every EventType payload.                       */
+/* The tag is the C_EventType stored in C_EventInfo.event_type.         */
+/* -------------------------------------------------------------------- */
 union C_Payload
 {
 	/* Binary, BinaryOutputStatus */
@@ -213,7 +256,7 @@ union C_Payload
 	uint16_t quality_val; /* C_QualityFlags */
 
 	/* ConnectState */
-	uint8_t connect_state; /* C_ConnectState */
+	int connect_state; /* C_ConnectState */
 
 	/* TimeSync */
 	struct { uint64_t abs_time_ms; int64_t sys_offset_ms; } time_sync;
@@ -232,148 +275,177 @@ struct C_EventInfo
 	union C_Payload payload;
 };
 
-/* Opaque status callback handle.
-   Created by the C++ wrapper, passed to C code in odc_port_event().
-   Must be invoked exactly once via odc_InvokeStatusCallback(),
-   then it is released and zeroed. */
+/* To make an event: struct C_EventInfo evt = C_EVENT_INFO_INIT; then set what it has */
+#define C_EVENT_INFO_INIT { 0, 0, 0, 0, NULL, { 0 }\
+}
+
+/* Opaque status callback handle, passed to odc_port_event().
+   Invoke exactly once via invoke_status_callback(); it is then released and zeroed. */
 typedef struct C_StatusCallback C_StatusCallback;
 
-/* Function pointer for status/timer callbacks.
-   status: a C_CommandStatus value.
-   handle: user-provided context pointer (passed through from the caller). */
+/* Status/timer callback. status: a C_CommandStatus. handle: the caller's context pointer. */
 typedef void (*C_StatusCallbackFunc_t)(uint8_t status, void* handle);
 
-/* Opaque pass context for transforms.
-   Created by the C++ wrapper, passed to C code in odc_transform_event(). */
-typedef struct C_PassContext C_PassContext;
+/* Opaque pass callback handle, passed to odc_transform_event().
+   Invoke exactly once via invoke_pass_callback(); it is then released and zeroed. */
+typedef struct C_PassCallback C_PassCallback;
 
-/* ------------------------------------------------------------------- */
-/*  Host API vtable                                                    */
-/*  Populated by the host (CAPI) and passed to each library via       */
-/*  odc_library_init().  Port code calls host services through this   */
-/*  struct; no link-time dependency on the host binary is required.   */
-/* ------------------------------------------------------------------- */
-
-/* Callback for repeating timers — return ms to wait before next call, or
-   a negative value to stop the repetition. */
+/* Repeating timer callback: returns ms until the next call, or negative to stop. */
 typedef int64_t (*C_RepeatingCallbackFunc_t)(void* handle);
 
 /* ------------------------------------------------------------------- */
 /*  Translation: (de)serialisation of events to/from keyed messages    */
-/*  (added in C API 1.1)                                               */
+/*  (a port's results go to its odc_port_serialised() and              */
+/*  odc_port_deserialised())                                           */
 /* ------------------------------------------------------------------- */
-
-/* Opaque translation engine. Created by translation_create(). */
-typedef struct C_TranslationEngine C_TranslationEngine;
-
-/* Which direction(s) an engine is built for (translation_create direction argument) */
-enum C_TranslationDirection
-{
-	C_TRANSLATION_FORWARD = 1, /* events -> messages (producing) */
-	C_TRANSLATION_REVERSE = 2, /* messages -> events (consuming) */
-	C_TRANSLATION_BOTH    = 3
-};
 
 /* translation_deserialise() results */
 enum C_TranslationResult
 {
-	C_TRANSLATION_OK       = 0,
-	C_TRANSLATION_NO_MATCH = 1, /* no deserialiser for the channel/key */
-	C_TRANSLATION_FAILED   = 2  /* a deserialiser was found, but it couldn't make an event */
+	C_TranslationResult_Ok      = 0, /* the events (or an error) go to odc_port_deserialised() (or odc_port_translation_error()) */
+	C_TranslationResult_NoMatch = 1  /* no deserialiser for the channel/key */
 };
 
-/* translation_serialise() results other than 0 (success) and 1 (failure) */
-enum C_TranslationSerialiseResult
+/* A per-message value for <DYN:name> placeholders */
+enum C_DynamicValueType
 {
-	C_TRANSLATION_DEFERRED = 2 /* no message: the serialiser kept the event for a later one. Nothing to free */
+	C_DynamicValueType_Bool = 1,
+	C_DynamicValueType_Int  = 2,
+	C_DynamicValueType_UInt = 3,
+	C_DynamicValueType_Double = 4,
+	C_DynamicValueType_Text = 5
+};
+struct C_DynamicValue
+{
+	const char* name;
+	int type; /* a C_DynamicValueType */
+	union
+	{
+		int boolean;
+		int64_t integer;
+		uint64_t unsigned_integer;
+		double real;
+		const char* text;
+	} value;
 };
 
-/* A serialised message. Release with translation_free_message(). */
+/* A serialised message. Only valid for the call to odc_port_serialised(). */
 struct C_TranslationMessage
 {
-	char* channel; /* eg. topic. NUL terminated */
-	uint8_t* key;
+	const char* channel; /* eg. topic. NUL terminated */
+	const uint8_t* key;
 	size_t key_size;
-	uint8_t* value;
+	const uint8_t* value;
 	size_t value_size;
+	const char* variant; /* NUL terminated, empty for the base layout */
+	/* the translation_serialise() cookie of the source event (NULL if it came later, eg. from a script) */
+	void* cookie;
+};
+
+/* Events from a message. Only valid for the call to odc_port_deserialised(). */
+struct C_TranslationEvents
+{
+	/* the translation_deserialise() cookie of the source message (NULL if it came later, eg. from a script) */
+	void* cookie;
+	size_t event_count;
+	/* in publish order; source_port and octet strings are borrowed */
+	const struct C_EventInfo* events;
+	/* the envelope's <DYN:> values */
+	size_t dynamic_count;
+	const struct C_DynamicValue* dynamic;
+	/* NULL, or event_count callbacks (an entry is NULL if its result isn't wanted). Each non-NULL one MUST be invoked
+	   exactly once via invoke_status_callback(), from any thread. The array is only valid for the call: copy the pointers. */
+	C_StatusCallback* const* status_callbacks;
 };
 
 enum C_DateTimeFormatStyle
 {
-	C_DATETIME_CHRONO = 0,
-	C_DATETIME_LEGACY = 1
+	C_DateTimeFormatStyle_Chrono = 0,
+	C_DateTimeFormatStyle_Legacy = 1
 };
 
 enum C_DateTimeAmbiguous
 {
-	C_DATETIME_REJECT = 0,
-	C_DATETIME_EARLIEST = 1,
-	C_DATETIME_LATEST = 2
+	C_DateTimeAmbiguous_Reject   = 0,
+	C_DateTimeAmbiguous_Earliest = 1,
+	C_DateTimeAmbiguous_Latest   = 2
 };
 
 /* NULL options select UTC and RFC 3339. Functions return 0 on success, -1 on failure. */
 struct C_DateTimeOptions
 {
-	size_t struct_size;
 	const char* zone;
 	const char* format;
-	int style;
-	int ambiguous;
+	int style;     /* a C_DateTimeFormatStyle */
+	int ambiguous; /* a C_DateTimeAmbiguous */
 };
 
-#define C_DATETIME_OPTIONS_INIT { sizeof(struct C_DateTimeOptions), NULL, NULL, C_DATETIME_CHRONO, C_DATETIME_REJECT }
+#define C_DATETIME_OPTIONS_INIT { NULL, NULL, C_DateTimeFormatStyle_Chrono, C_DateTimeAmbiguous_Reject }
 
-int odc_msSinceEpochToDateTimeEx(uint64_t ms, const struct C_DateTimeOptions* options, char* buf, size_t buflen);
-int odc_DateTimeToMsSinceEpochEx(const char* datetime, const struct C_DateTimeOptions* options, uint64_t* out_ms);
-
+/* ------------------------------------------------------------------- */
+/*  Host API vtable                                                    */
+/*  Populated by the host (CAPI) and passed to each library via        */
+/*  odc_library_init().  Module code calls host services through this  */
+/*  struct; no link-time dependency on the host binary is required.    */
+/*  inst is the pointer that the library's odc_<kind>_create() made.   */
+/*  Functions are safe to call from any thread, unless it says not.    */
+/* ------------------------------------------------------------------- */
 struct C_ODC_HostAPI
 {
-	/* Invoke a status callback exactly once (then nulls *cb). */
-	void (*invoke_status_callback)(C_StatusCallback** cb, uint8_t status);
 
-	/* Publish an event from this port to all subscribers. */
-	void (*publish_event)(void* inst, const struct C_EventInfo* event,
-		C_StatusCallbackFunc_t callback, void* handle);
+	/* ---- Any kind of module ---- */
 
-	/* Publish a connection-state change. */
-	void (*publish_connect_state)(void* inst, int state);
-
-	/* Retrieve the full resolved config JSON for a port instance.
-	   Returned string is owned by the host; valid for the port's lifetime. */
-	const char* (*get_config_json)(void* inst);
-
-	/* Log a message.  level: C_LOG_LEVEL_TRACE etc. */
-	void (*log)(void* inst, uint8_t level, const char* message);
+	/* Log a message.  level: a C_LogLevel. */
+	void (*log)(void* inst, int level, const char* message);
 
 	/* Returns non-zero if the given log level will produce output. */
-	int (*should_log)(void* inst, uint8_t level);
+	int (*should_log)(void* inst, int level);
 
-	/* Schedule a one-shot timer; returns opaque handle or NULL on error.
-	   Cancel with cancel_timer(). */
+	/* Retrieve the full resolved config JSON of an instance (what odc_<kind>_create() was given).
+	   Returned string is owned by the host; valid for the instance's lifetime. */
+	const char* (*get_config_json)(void* inst);
+
+	/* One-shot timer; returns a handle or NULL on error. callback gets C_CommandStatus_SUCCESS, in order with the instance's other calls. */
 	void* (*ms_timer_callback)(void* inst, uint64_t ms,
 		C_StatusCallbackFunc_t callback, void* handle);
 
-	/* Cancel a timer created by ms_timer_callback(). */
+	/* Cancel a timer created by ms_timer_callback() or ms_repeating_callback(). */
 	void (*cancel_timer)(void* timer_handle);
 
-	/* Schedule a repeating timer; returns opaque handle.
-	   Cancel with cancel_timer(). */
+	/* Repeating timer; returns a handle. */
 	void* (*ms_repeating_callback)(void* inst, uint64_t initial_ms,
 		C_RepeatingCallbackFunc_t callback, void* handle);
+
+	/* ---- Ports ---- */
+
+	/* Publish an event from this port to all subscribers. callback (can be NULL) gets the status. */
+	void (*publish_event)(void* inst, const struct C_EventInfo* event,
+		C_StatusCallbackFunc_t callback, void* handle);
+
+	/* Publish a connection-state change: a C_ConnectState. */
+	void (*publish_connect_state)(void* inst, int state);
 
 	/* Returns non-zero if the port has at least one event subscriber. */
 	int (*in_demand)(void* inst);
 
+	/* Invoke a status callback (once only); nulls *cb. */
+	void (*invoke_status_callback)(C_StatusCallback** cb, uint8_t status);
+
+	/* ---- Transforms ---- */
+
+	/* Invoke a pass callback (once only); nulls *cb. The event is copied; NULL drops it. */
+	void (*invoke_pass_callback)(C_PassCallback** cb, const struct C_EventInfo* event);
+
+	/* ---- Utilities ---- */
+
 	/* Current time as milliseconds since the Unix epoch. */
 	uint64_t (*ms_since_epoch)(void);
 
-	/* Convert ms-since-epoch to a datetime string (see odc_msSinceEpochToDateTime). */
-	int (*ms_since_epoch_to_datetime)(uint64_t ms, const char* format,
-		char* buf, size_t buflen);
+	/* Convert ms-since-epoch to a datetime string. */
+	int (*ms_since_epoch_to_datetime)(uint64_t ms, const struct C_DateTimeOptions* options, char* buf, size_t buflen);
 
 	/* Parse a datetime string to ms-since-epoch. */
-	int (*datetime_to_ms_since_epoch)(const char* datetime, const char* format,
-		uint64_t* out_ms);
+	int (*datetime_to_ms_since_epoch)(const char* datetime, const struct C_DateTimeOptions* options, uint64_t* out_ms);
 
 	/* Binary → hex string. */
 	size_t (*string2hex)(const uint8_t* data, size_t len,
@@ -405,86 +477,56 @@ struct C_ODC_HostAPI
 	const char* (*event_type_to_string)(uint8_t event_type);
 	const char* (*command_status_to_string)(uint8_t status);
 	const char* (*control_code_to_string)(uint8_t code);
-	const char* (*connect_state_to_string)(uint8_t state);
+	const char* (*connect_state_to_string)(int state);
 	int (*quality_flags_to_string)(uint16_t flags, char* buf, size_t buflen);
 
-	/* ---- Translation (C API 1.1) ----
-	   An engine maps events to/from messages with a channel, key and value. It holds the
-	   point map, and builds the serialisers and deserialisers (Template, CBOR, and Lua when
-	   a Lua-enabled module has made it available). */
+	/* ---- Translation ----
+	   A port whose config has a "PointTranslationMap" or "DefaultPayloadCodec" has an engine, which the host builds before
+	   odc_port_build() and drains and destroys. A port with an engine must export odc_port_serialised() and/or
+	   odc_port_deserialised(). These functions fail if the port has no engine. */
 
-	/* Create an engine. config_json is a JSON object with the same translation options and
-	   "PointTranslationMap" as the KafkaPort (TranslationMethod, DefaultTemplate, DefaultCBORStructure,
-	   DefaultKey, KeyTranslationMethod, DefaultKeyTemplate, KeyClashDetection, OctetStringFormat,
-	   DateTimeFormat, PointTranslationSource, etc.), plus "DefaultChannel".
-	   A point map entry's channel is its "Channel" member.
-	   direction: a C_TranslationDirection.
-	   Returns NULL on error: see translation_last_error(). */
-	C_TranslationEngine* (*translation_create)(const char* config_json, int direction);
-
-	/* Destroy an engine created by translation_create(). */
-	void (*translation_destroy)(C_TranslationEngine* engine);
-
-	/* Returns non-zero if the event's point is in the engine's point map (forward engines). */
-	int (*translation_is_mapped)(C_TranslationEngine* engine,
+	/* Returns non-zero if the event's point is in the port's point map. */
+	int (*translation_is_mapped)(void* inst,
 		const struct C_EventInfo* event, const char* sender_name);
 
-	/* Serialise an event to a message (forward engines). Returns 0 on success,
-	   C_TRANSLATION_DEFERRED if the serialiser batches events and has no message yet,
-	   otherwise non-zero: see translation_last_error().
-	   Release the message with translation_free_message(). */
-	int (*translation_serialise)(C_TranslationEngine* engine,
+	/* 0..n messages go to odc_port_serialised(), now or later. dynamic and variant can be NULL.
+	   cookie comes back in those messages. Returns 0 if taken, else non-zero (see translation_last_error()). */
+	int (*translation_serialise)(void* inst,
 		const struct C_EventInfo* event, const char* sender_name,
-		struct C_TranslationMessage* out_message);
+		const struct C_DynamicValue* dynamic, size_t dynamic_count,
+		const char* variant, void* cookie);
 
-	/* Release the memory in a message from translation_serialise(). */
-	void (*translation_free_message)(struct C_TranslationMessage* message);
-
-	/* Deserialise a message to an event (reverse engines). Returns a C_TranslationResult.
-	   If the message holds more than one event, only the first is returned.
-	   On C_TRANSLATION_OK, *out_event is filled in and *out_owner must be released with
-	   translation_release_event(). *out_event's source_port and any octet string payload are
-	   borrowed from the owner, so are valid until then. */
-	int (*translation_deserialise)(C_TranslationEngine* engine,
+	/* The events go to odc_port_deserialised() (or an error to odc_port_translation_error()), now or later.
+	   The key's point is ignored if the message holds more than one event. Returns a C_TranslationResult. */
+	int (*translation_deserialise)(void* inst,
 		const char* channel,
 		const uint8_t* key, size_t key_size,
 		const uint8_t* value, size_t value_size,
-		struct C_EventInfo* out_event, void** out_owner);
+		const char* variant, void* cookie);
 
-	/* Release what translation_deserialise() returned in out_owner. */
-	void (*translation_release_event)(void* owner);
+	/* Ask codecs that hold events back to emit them */
+	void (*translation_flush)(void* inst);
 
-	/* The channels (eg. topics to subscribe to) the engine knows about: the default and any per-point.
-	   The strings are owned by the engine. */
-	size_t (*translation_channel_count)(C_TranslationEngine* engine);
-	const char* (*translation_channel)(C_TranslationEngine* engine, size_t index);
+	/* The engine's channels (eg. topics): the default and any per-point. Strings are owned by the engine. */
+	size_t (*translation_channel_count)(void* inst);
+	const char* (*translation_channel)(void* inst, size_t index);
 
-	/* A description of the last translation error on the calling thread. Never NULL. */
+	/* Error of the calling thread's last failed translation call (empty if none). Never NULL. */
 	const char* (*translation_last_error)(void);
-
-	int (*ms_since_epoch_to_datetime_ex)(uint64_t ms, const struct C_DateTimeOptions* options, char* buf, size_t buflen);
-	int (*datetime_to_ms_since_epoch_ex)(const char* datetime, const struct C_DateTimeOptions* options, uint64_t* out_ms);
 };
 
-/* ------------------------------------------------------------------ */
-/*  Required exports from a C Port library                            */
-/* ------------------------------------------------------------------ */
-
-/* Called exactly once by the host immediately after dlopen/LoadLibrary,
-   before any odc_port_create() calls.  Provides the host API vtable so
-   the library has zero link-time symbol dependencies on the host. */
+/* Optional. Called once by the host after it loads the library, before any odc_<kind>_create().
+   It provides the host API vtable, so the library has no link-time dependency on the host. */
 void odc_library_init(struct C_ODC_HostAPI* odc_host_api);
 
-/* Create a port instance. Returns an opaque handle that is the C
-   code's own per-instance state. The C++ side uses this same pointer
-   as a lookup key for publish helpers.
-   type and name are borrowed — copy if needed.
-   type is the port type from the config (allows one library to
-   handle multiple types). name is the port's unique name. */
-void* odc_port_create(const char* type,
-	const char* name);
+/* ------------------------------------------------------------------ */
+/*  Mandatory functions for implementing a port type                  */
+/* ------------------------------------------------------------------ */
 
-/* Destroy a port instance created by odc_port_create(). */
+/* Create an instance. Returns the library's own per-instance state, as an opaque pointer that the host uses as the key for host calls. */
+void* odc_port_create(const char* type, const char* name, const char* config_json);
+
+/* Destroy an instance created by odc_port_create(). */
 void odc_port_destroy(void* inst);
 
 /* Build/initialise the port (parse config, open sockets, etc.). */
@@ -493,53 +535,45 @@ void odc_port_build(void* inst);
 void odc_port_enable(void* inst);
 void odc_port_disable(void* inst);
 
-/* Receive an event from other ports.
-   cb is an opaque status callback handle. It MUST be invoked exactly
-   once via odc_InvokeStatusCallback(&cb, status).
-   After invocation, *cb is nulled.
-   If C code does not need to report status, invoke with SUCCESS. */
+/* Receive an event from other ports. cb MUST be invoked exactly once via invoke_status_callback(&cb, status)
+   (SUCCESS if there's nothing to report); *cb is then nulled. */
 void odc_port_event(void* inst,
 	const struct C_EventInfo* event,
 	const char* sender,
 	C_StatusCallback* cb);
 
-/* ------------------------------------------------------------------ */
-/*  Optional exports from a C Port library — return JSON strings      */
-/*  allocated by C (malloc/strdup). The C++ side will call            */
-/*  odc_port_free_string() to release them.                           */
-/* ------------------------------------------------------------------ */
+/* Required for a port with an engine, for the direction(s) it translates. Called on the port's strand, never inside the call that caused them. */
+
+/* A message that the engine made: send it. */
+void odc_port_serialised(void* inst, const struct C_TranslationMessage* message);
+
+/* Publish the events with publish_event(). If events->status_callbacks isn't NULL, pass each one to the publish callback (or invoke it with the status). */
+void odc_port_deserialised(void* inst, const struct C_TranslationEvents* events);
+
+/* Optional. Serialising or reading failed; the host has logged it. */
+void odc_port_translation_error(void* inst, const char* error);
+
+/* Optional: JSON strings allocated with malloc/strdup; the host releases them with odc_port_free_string() */
 const char* odc_port_stats_json(void* inst);
 const char* odc_port_state_json(void* inst);
 const char* odc_port_status_json(void* inst);
 void        odc_port_free_string(const char* str);
 
 /* ------------------------------------------------------------------ */
-/*  Required exports from a C Transform library                       */
+/*  Transform                                                         */
 /* ------------------------------------------------------------------ */
 
-void* odc_transform_create(const char* name, const char* params_json);
+/* As odc_port_create(), for a "Transforms" entry of a connector (config_json is its Parameters) */
+void* odc_transform_create(const char* type, const char* name, const char* config_json);
 void  odc_transform_destroy(void* inst);
 void  odc_transform_enable(void* inst);
 void  odc_transform_disable(void* inst);
 
-/* Transform an event. Call pass(pass_ctx, &event) to forward the
-   (possibly modified) event downstream, or skip the call to drop it. */
+/* cb MUST be invoked exactly once, via invoke_pass_callback(&cb, event), to pass the (possibly modified) event
+   downstream, or with a NULL event to drop it. It can be invoked later, from any thread. *cb is then nulled. */
 void odc_transform_event(void* inst,
-	struct C_EventInfo* event,
-	C_PassContext* pass_ctx,
-	void (*pass)(C_PassContext* ctx, struct C_EventInfo* evt));
-
-/* ------------------------------------------------------------------ */
-/*  Required exports from a C Plugin (IUI) library                    */
-/* ------------------------------------------------------------------ */
-
-void* odc_plugin_create(const char* name,
-	const char* conf_filename,
-	const char* conf_overrides_json);
-void  odc_plugin_destroy(void* inst);
-void  odc_plugin_build(void* inst);
-void  odc_plugin_enable(void* inst);
-void  odc_plugin_disable(void* inst);
+	const struct C_EventInfo* event,
+	C_PassCallback* cb);
 
 #ifdef __cplusplus
 }

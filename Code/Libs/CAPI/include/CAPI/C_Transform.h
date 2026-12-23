@@ -21,7 +21,7 @@
  * C_Transform.h
  *
  *  Created on: 23/05/2026
- *      Author: C API auto-generated
+ *      Author: Neil Stephens
  */
 
 #ifndef C_TRANSFORM_H
@@ -31,7 +31,7 @@
 #include <opendatacon/Transform.h>
 #include <opendatacon/asio.h>
 #include <opendatacon/odc_c_api.h>
-#include "CAPI/C_ModuleVersions.h"
+#include "CAPI/C_Instance.h"
 #include <opendatacon/LogHelpers.h>
 #include <opendatacon/Platform.h>
 #include <json/json.h>
@@ -40,10 +40,7 @@
 namespace odc
 {
 
-class C_Transform;
-extern std::unordered_map<void*, C_Transform*> C_Transform_instances;
-
-class C_Transform: public Transform
+class C_Transform: public Transform, public C_Instance
 {
 public:
 	// aLoggerName: name of the spdlog logger to use for messages from the library
@@ -69,24 +66,10 @@ public:
 		pSyncStrand->post([=,this,h{handler_tracker}](){Event_(event,pAllow);});
 	}
 
-	void Log(uint8_t level, const std::string& msg);
-	bool ShouldLog(uint8_t level) const;
-	void* GetCInst() const { return c_inst; }
-	void AddModuleVersion(Json::Value& modules) const { ModuleVersion.AddTo(modules); }
-
 private:
-	std::shared_ptr<void> handler_tracker = std::make_shared<char>();
-	std::shared_ptr<asio_service> pIOS = asio_service::Get();
-	std::shared_ptr<odc::strand_t> pSyncStrand = pIOS->make_strand();
-
 	void Enable_();
 	void Disable_();
 	void Event_(std::shared_ptr<EventInfo> event, EvtHandler_ptr pAllow);
-
-	std::string Type;
-	LogHelpers ModuleLog; //logger for messages from the C library (odc_Log)
-	CAPIModuleVersion ModuleVersion;
-	void* c_inst;
 
 	decltype(&odc_transform_create) p_create;
 	decltype(&odc_transform_destroy) p_destroy;

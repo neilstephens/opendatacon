@@ -21,7 +21,7 @@
  * C_Port.h
  *
  *  Created on: 23/05/2026
- *      Author: C API auto-generated
+ *      Author: Neil Stephens
  */
 
 #ifndef C_PORT_H
@@ -31,10 +31,11 @@
 #include <future>
 #include <opendatacon/DataPort.h>
 #include <opendatacon/odc_c_api.h>
-#include "CAPI/C_ModuleVersions.h"
+#include "CAPI/C_Instance.h"
 #include <opendatacon/LogHelpers.h>
 #include <opendatacon/Platform.h>
 #include <opendatacon/MergeJsonConf.h>
+#include <opendatacon/PortTranslation.h>
 #include <json/json.h>
 #include <string>
 #include <unordered_map>
@@ -42,11 +43,7 @@
 namespace odc
 {
 
-class C_Port;
-
-extern std::unordered_map<void*, C_Port*> C_Port_instances;
-
-class C_Port: public DataPort
+class C_Port: public DataPort, public C_Instance
 {
 public:
 	// aLoggerName: name of the spdlog logger to use for messages from the library
@@ -57,17 +54,14 @@ public:
 	~C_Port() override;
 
 	void Enable() override
-	{ pSyncStrand->post([this,h{handler_tracker}](){Enable_();}); }
+	{ enabled = true; pSyncStrand->post([this,h{handler_tracker}](){Enable_();}); }
 
 	void Disable() override
-	{ pSyncStrand->post([this,h{handler_tracker}](){Disable_();}); }
+	{ enabled = false; pSyncStrand->post([this,h{handler_tracker}](){Disable_();}); }
 
 	void Build() override;
 
 	void ProcessElements(const Json::Value& JSONRoot) override;
-
-	void Log(uint8_t level, const std::string& msg);
-	bool ShouldLog(uint8_t level) const;
 
 	void Event(std::shared_ptr<const EventInfo> event, const std::string& SenderName,
 		SharedStatusCallback_t pStatusCallback) override
@@ -82,13 +76,8 @@ public:
 
 	bool PublicInDemand() const { return InDemand(); }
 
-	// Accessors for C helper functions
-	std::shared_ptr<odc::strand_t> GetStrand() const { return pSyncStrand; }
-	std::shared_ptr<void> GetHandlerTracker() const { return handler_tracker; }
-	void* GetCInst() const { return c_inst; }
-	const std::string& GetConfigStr() const { return configJSONstr; }
-	const std::string& GetType() const { return Type; }
-	void AddModuleVersion(Json::Value& modules) const { ModuleVersion.AddTo(modules); }
+	//The port's engine; null if its config doesn't define translation
+	PortTranslation* Translation() const { return pTranslation.get(); }
 
 	const Json::Value GetStatistics() const override
 	{
@@ -106,9 +95,6 @@ public:
 	}
 
 private:
-	mutable std::shared_ptr<void> handler_tracker = std::make_shared<char>();
-	mutable std::shared_ptr<odc::strand_t> pSyncStrand = pIOS->make_strand();
-
 	template<typename F>
 	Json::Value GetValue(F&& getter) const
 	{
@@ -128,16 +114,19 @@ private:
 	void Event_(std::shared_ptr<const EventInfo> event, const std::string& SenderName,
 		SharedStatusCallback_t pStatusCallback);
 
+	void Serialised_(TranslationEngine::Message&& msg);
+	void Deserialised_(EventsOut&& events);
+
 	const Json::Value GetStatistics_() const;
 	const Json::Value GetCurrentState_() const;
 	const Json::Value GetStatus_() const;
 
-	std::string Type;
-	LogHelpers ModuleLog; //logger for messages from the C library (odc_Log)
-	CAPIModuleVersion ModuleVersion;
+	//strand only: translation is draining before odc_port_disable(); an enable arriving meanwhile waits
+	bool disabling = false;
+	bool enable_pending = false;
+
 	Json::Value configJSON;
-	std::string configJSONstr;
-	void* c_inst;
+	std::unique_ptr<PortTranslation> pTranslation;
 
 	// required function pointers — types derived from odc_c_api.h
 	decltype(&odc_port_create) p_create;
@@ -152,6 +141,9 @@ private:
 	decltype(&odc_port_state_json) p_state_json;
 	decltype(&odc_port_status_json) p_status_json;
 	decltype(&odc_port_free_string) p_free_str;
+	decltype(&odc_port_serialised) p_serialised;
+	decltype(&odc_port_deserialised) p_deserialised;
+	decltype(&odc_port_translation_error) p_translation_error;
 };
 
 } // namespace odc

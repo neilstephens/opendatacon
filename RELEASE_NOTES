@@ -23,6 +23,10 @@
     * Uses the new translation codecs
     * `PublishSequenceGuarantee` and `MaxRecordsInFlight` options
     * Finishes translating and sending before it's disabled
+  * C API 2.0
+    * **Breaking:** 1.x API modules won't load
+    * A Port can access translation engine, the way a LuaPort does
+    * Transforms get logging, config and timers
 
 ## 1.12.0
   * New ICCPPort for IEC 60870-6 TASE.2

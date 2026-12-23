@@ -78,13 +78,13 @@ static inline const char* odc_get_config_json(void* inst)
 	return NULL;
 }
 
-static inline void odc_log(void* inst, uint8_t level, const char* message)
+static inline void odc_log(void* inst, int level, const char* message)
 {
 	if(odc && odc->log)
 		odc->log(inst, level, message);
 }
 
-static inline int odc_should_log(void* inst, uint8_t level)
+static inline int odc_should_log(void* inst, int level)
 {
 	if(odc && odc->should_log)
 		return odc->should_log(inst, level);
@@ -127,18 +127,18 @@ static inline uint64_t odc_ms_since_epoch(void)
 	return 0;
 }
 
-static inline int odc_ms_since_epoch_to_datetime_ex(uint64_t ms,
+static inline int odc_ms_since_epoch_to_datetime(uint64_t ms,
 	const char* zone, const char* format, int style, int ambiguous,
 	char* buf, size_t buflen)
 {
-	if(odc && odc->ms_since_epoch_to_datetime_ex)
+	if(odc && odc->ms_since_epoch_to_datetime)
 	{
 		struct C_DateTimeOptions options = C_DATETIME_OPTIONS_INIT;
 		options.zone = zone;
 		options.format = format;
 		options.style = style;
 		options.ambiguous = ambiguous;
-		return odc->ms_since_epoch_to_datetime_ex(ms, &options, buf, buflen);
+		return odc->ms_since_epoch_to_datetime(ms, &options, buf, buflen);
 	}
 	return -1;
 }
@@ -222,7 +222,7 @@ static inline const char* odc_control_code_to_string(uint8_t code)
 	return "UNKNOWN";
 }
 
-static inline const char* odc_connect_state_to_string(uint8_t state)
+static inline const char* odc_connect_state_to_string(int state)
 {
 	if(odc && odc->connect_state_to_string)
 		return odc->connect_state_to_string(state);
